@@ -190,6 +190,31 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   once, and the webhook URL is a bearer credential, so it is never written to a
   log, to `ticket_events` or to the dashboard. With no webhook configured
   nothing is posted and behaviour is exactly as it was.
+- A failing ticket is read for you (`eng_crew/triage.py`), when
+  `ENG_CREW_TRIAGE_ENABLED` is on. A ticket whose run finishes `failed`, whose
+  review comes back `changes_requested` or is recorded review unavailable, that
+  its budget stops, or whose build is refused for a prerequisite conflict gets
+  one advisory diagnosis written into `ticket_events` by the actor `triage`: a
+  category — exactly one of real_bug, flaky_test, environment,
+  unclear_criteria, budget_exhausted, merge_conflict, unknown — a plain
+  summary, and one suggested next step. The evidence is only what was already
+  recorded: the run's status and the verification gate's own summary, the tail
+  of the run's log (cut to `ENG_CREW_TRIAGE_MAX_LOG_CHARS`), the latest review
+  verdict and the ticket's history. The model is configurable
+  (`ENG_CREW_TRIAGE_PROVIDER`, `ENG_CREW_TRIAGE_MODEL`) and defaults to a local
+  Ollama one, so it costs nothing and is not charged to the ticket's budget; a
+  CLI provider is run with every file and shell tool denied. It is advisory
+  only: it never moves a ticket, starts a run, retries a build or changes a
+  budget. It is best-effort: a model that cannot be reached, errors or answers
+  unreadably records nothing as a verdict, logs the reason and never raises
+  into the transition that triggered it — while a budget stop and a merge
+  conflict are recognised from the recorded events even with no model at all,
+  and a recorded fact overrides the model's guess. The trigger hangs off the
+  same recognition as the Discord push (`notify.ticket_event`), so every
+  surface triages identically and the push carries the category and the next
+  step when a webhook is configured. Off, nothing is called and nothing is
+  recorded. `eng-crew triage <id>` runs it on demand whether or not the
+  automatic hook is on.
 - Every agent CLI call eng-crew makes — builders, repair passes, the ticket
   reviewer, the manager, the discussion agent — runs with an explicit MCP
   configuration and `--strict-mcp-config` (`eng_crew/mcp_policy.py`), so it

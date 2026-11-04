@@ -29,7 +29,15 @@ Four properties make it safe to wire into the lifecycle:
     anything this module reports, including an exception message that
     helpfully quoted it back.
 
-With no webhook configured, nothing here does anything at all.
+With no webhook configured, nothing here does anything at all — except the one
+thing that hangs off the same recognition rather than off the push:
+:mod:`eng_crew.triage`. "Which recorded fact means a ticket is waiting on a
+person" is worked out once, here, for every surface; it is the right place both
+to push that fact and to have it read for them, so :func:`ticket_event` asks
+triage for a diagnosis before composing the message and carries the category
+and suggested next step into it. Triage is off by default and best-effort in
+exactly the way a push is: it cannot delay a transition past its own timeout,
+and it cannot fail one at all.
 """
 from __future__ import annotations
 
@@ -107,7 +115,7 @@ _ZWSP = "​"
 #: One line of reason is a notification; a reviewer's full argument is a wall.
 MAX_REASON_CHARS = 400
 
-#: Transitions already pushed, so one transition is one push even if the
+#: Facts already handled, so one fact is one push and one triage even if the
 #: surface asks twice (a double-clicked Run review, a retried settle).
 _POSTED: OrderedDict[tuple, bool] = OrderedDict()
 _POSTED_MAX = 512
@@ -195,8 +203,14 @@ def ticket_link(ticket: dict, settings: Any = None) -> str:
 
 
 def compose(ticket: dict, kind: str, reason: str = "",
-            settings: Any = None) -> dict:
-    """The webhook payload: what happened, what it cost, why, and where to look."""
+            settings: Any = None, *, diagnosis: dict | None = None) -> dict:
+    """The webhook payload: what happened, what it cost, why, and where to look.
+
+    ``diagnosis`` is the failure triage of this ticket when one was made
+    (:mod:`eng_crew.triage`): its category and suggested next step are the two
+    things that turn "a thing went wrong" into something actionable from a
+    phone. Omitted or None, the message is exactly what it was before triage.
+    """
     cfg = _settings(settings)
     user_id = notify_user_id(cfg)
     spend = _spend_line(ticket, cfg)
@@ -214,6 +228,10 @@ def compose(ticket: dict, kind: str, reason: str = "",
     lines.append(detail)
     if reason:
         lines.append(defang(_one_line(reason)))
+    if diagnosis:
+        from . import triage as triage_mod
+
+        lines.append(defang(_one_line(triage_mod.push_line(diagnosis))))
     trailer = TRAILERS.get(kind)
     if trailer:
         lines.append(trailer.format(id=ticket.get("id")))
@@ -270,21 +288,47 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
     """
     try:
         cfg = _settings(settings)
-        if not enabled(cfg) or kind not in HEADLINES:
+        if kind not in HEADLINES:
             return False
         ticket = tracker.get_backlog_item(ticket_id)
         if not ticket:
             return False
+        # The de-duplication is ahead of the webhook check because triage hangs
+        # off the same recognition: one fact about a ticket is one diagnosis and
+        # one push, whether or not a webhook is configured.
         key = (int(ticket_id), kind, _one_line(reason), run_id or _run_id(ticket_id))
         if key in _POSTED:
             return False
         _POSTED[key] = True
         while len(_POSTED) > _POSTED_MAX:
             _POSTED.popitem(last=False)
-        return post(compose(ticket, kind, reason, cfg), cfg)
+        diagnosis = _triage(ticket_id, kind, reason, cfg)
+        if not enabled(cfg):
+            return False
+        return post(compose(ticket, kind, reason, cfg, diagnosis=diagnosis), cfg)
     except Exception as exc:                                  # pragma: no cover
         log.warning("discord notification failed: %s", redact(exc, settings))
         return False
+
+
+def _triage(ticket_id: int, kind: str, reason: str,
+            settings: Any) -> dict[str, str] | None:
+    """The advisory failure diagnosis of a ticket that needs a person.
+
+    Hung off this function rather than off the lifecycle directly because this
+    is where "a ticket is waiting on you" is already recognised, once, for
+    every surface. It is wrapped because triage is advisory: a diagnosis that
+    could refuse a status change or swallow a notification would be a worse
+    feature than no diagnosis at all.
+    """
+    try:
+        from . import triage as triage_mod
+
+        return triage_mod.on_ticket_event(ticket_id, kind, reason, settings=settings)
+    except Exception as exc:
+        log.warning("triage of ticket %s failed: %s", ticket_id,
+                    redact(exc, settings))
+        return None
 
 
 # -- the lifecycle hooks -------------------------------------------------------

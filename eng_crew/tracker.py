@@ -112,7 +112,7 @@ def _migrate_ticket_statuses(conn) -> None:
         )
 
 
-def _init_db():
+def _init_db() -> None:
     with _connect() as _conn:
         _conn.executescript("""
             CREATE TABLE IF NOT EXISTS runs (
