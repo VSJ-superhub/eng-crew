@@ -200,3 +200,76 @@ def test_branch_diff_reads_non_ascii_changes(repo):
 
     diff = git_skill.branch_diff(repo, "ai-team/test-utf8", base="main")
     assert "“v2 — done”" in diff
+
+
+def test_leftover_directory_from_a_failed_removal_is_discarded(repo):
+    # A removal that dies part-way leaves the dir with git no longer tracking it.
+    wt = git_skill.create_worktree(repo, "eng-crew/resolved/ticket-1")
+    git_skill.link_into_worktree(repo, wt, [".venv"])
+    _git("worktree", "remove", "--force", str(wt), cwd=repo)
+    wt.mkdir()
+    (wt / "debris.txt").write_text("x", encoding="utf-8")
+    _git("branch", "-D", "eng-crew/resolved/ticket-1", cwd=repo)
+
+    assert git_skill.discard_stale_worktree_path(repo, "eng-crew/resolved/ticket-1")
+    assert not wt.exists()
+    assert git_skill.create_worktree(repo, "eng-crew/resolved/ticket-1") == wt
+
+
+def test_a_live_worktree_is_never_discarded(repo):
+    wt = git_skill.create_worktree(repo, "eng-crew/resolved/ticket-2")
+    git_skill.link_into_worktree(repo, wt, [".venv"])
+    assert not git_skill.discard_stale_worktree_path(repo, "eng-crew/resolved/ticket-2")
+    assert wt.is_dir()
+    assert (repo / ".venv" / "marker.txt").exists()
+
+
+def test_pnpm_workspace_gets_a_real_install_not_a_link(repo, monkeypatch):
+    # pnpm 12 refuses a linked root node_modules (ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH).
+    (repo / "node_modules").mkdir()
+    (repo / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    _git("add", "pnpm-lock.yaml", cwd=repo)
+    _git("commit", "-qm", "pnpm", cwd=repo)
+    installed = []
+
+    def fake_install(wt, **_):
+        installed.append(wt)
+        (wt / "node_modules").mkdir()
+        return True
+
+    monkeypatch.setattr(git_skill, "pnpm_install", fake_install)
+    wt = git_skill.create_worktree(repo, "ai-team/pnpm-1")
+    linked = git_skill.link_into_worktree(repo, wt, [".venv", "node_modules"])
+    assert "node_modules" in linked
+    assert installed == [wt]
+    assert not git_skill.is_directory_link(wt / "node_modules")
+    assert git_skill.is_directory_link(wt / ".venv")
+
+
+def test_failed_pnpm_install_falls_back_to_the_link(repo, monkeypatch):
+    (repo / "node_modules").mkdir()
+    (repo / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    _git("add", "pnpm-lock.yaml", cwd=repo)
+    _git("commit", "-qm", "pnpm", cwd=repo)
+    monkeypatch.setattr(git_skill, "pnpm_install", lambda wt, **_: False)
+    wt = git_skill.create_worktree(repo, "ai-team/pnpm-2")
+    git_skill.link_into_worktree(repo, wt, ["node_modules"])
+    assert git_skill.is_directory_link(wt / "node_modules")
+
+
+def test_a_nested_venv_is_linked_and_removal_leaves_the_original(repo):
+    (repo / "api").mkdir()
+    (repo / "api" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "api" / ".venv").mkdir()
+    (repo / "api" / ".venv" / "engine.pyd").write_text("bin", encoding="utf-8")
+    _git("add", "api/main.py", cwd=repo)
+    _git("commit", "-qm", "api", cwd=repo)
+
+    wt = git_skill.create_worktree(repo, "ai-team/nested-1")
+    linked = git_skill.link_into_worktree(repo, wt, [".venv", "node_modules"])
+    assert "api/.venv" in linked
+    assert (wt / "api" / ".venv" / "engine.pyd").is_file()
+
+    git_skill.remove_worktree(repo, wt, force=True)
+    assert (repo / "api" / ".venv" / "engine.pyd").is_file()
+    assert (repo / ".venv" / "marker.txt").is_file()

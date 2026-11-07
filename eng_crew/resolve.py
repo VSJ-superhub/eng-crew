@@ -202,6 +202,10 @@ def _resolve(ticket_id: int, settings: Any, credit: str = ACTOR) -> Resolution:
     cost = 0.0
     accounts: list[str] = []
     try:
+        if git_skill.discard_stale_worktree_path(
+            project_path, branch, worktree_dir=settings.worktree_dir or None,
+        ):
+            log.info("deleted a leftover %s worktree directory from an earlier attempt", branch)
         wt = git_skill.create_worktree(
             project_path, branch, worktree_dir=settings.worktree_dir or None, base="HEAD",
         )

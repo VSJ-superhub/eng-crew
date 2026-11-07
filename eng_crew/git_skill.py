@@ -336,6 +336,38 @@ def create_worktree(
     return target
 
 
+def discard_stale_worktree_path(
+    project_path: str | Path,
+    branch: str,
+    *,
+    worktree_dir: str | Path | None = None,
+) -> bool:
+    """Delete a leftover directory where create_worktree would put ``branch``.
+
+    A ``git worktree remove`` that fails part-way (on Windows, a file held open
+    by a test process) can leave the directory behind with git no longer
+    tracking it, and create_worktree then refuses that path forever. A directory
+    git still lists as a worktree is left alone — that is a live checkout, not
+    debris. Returns True when something was deleted.
+    """
+    root = repo_root(project_path)
+    parent = Path(worktree_dir).expanduser().resolve() if worktree_dir else default_worktree_dir(root)
+    target = parent / branch.replace("/", "_")
+    if not target.exists():
+        return False
+    try:
+        _git(["worktree", "prune"], cwd=root)
+    except GitError:
+        pass
+    registered = {Path(e["path"]).resolve() for e in list_worktrees(root)}
+    if target.resolve() in registered:
+        return False
+
+    unlink_dependency_links(target)   # never follow a junction into the main checkout
+    _rmtree(target)
+    return True
+
+
 def list_worktrees(project_path: str | Path) -> list[dict]:
     """Return [{path, branch}] for every worktree of this repo."""
     root = repo_root(project_path)
@@ -385,7 +417,11 @@ def unlink_dependency_links(worktree: str | Path) -> list[str]:
     unlinked: list[str] = []
     if not wt.is_dir():
         return unlinked
-    for entry in wt.iterdir():
+    # One level down too: link_into_worktree links api/.venv and the like.
+    entries = list(wt.iterdir())
+    entries += [c for p in entries if p.is_dir() and not is_directory_link(p)
+                for c in p.iterdir()]
+    for entry in entries:
         if not is_directory_link(entry):
             continue
         try:
@@ -404,11 +440,93 @@ def remove_worktree(project_path: str | Path, worktree_path: str | Path, *, forc
     root = repo_root(project_path)
     target = Path(worktree_path).expanduser().resolve()
     unlink_dependency_links(target)
-    args = ["worktree", "remove"]
+    # core.longpaths: a real pnpm install nests past MAX_PATH, and without it
+    # git dies part-way with "Filename too long", leaving the directory behind.
+    args = ["-c", "core.longpaths=true", "worktree", "remove"]
     if force:
         args.append("--force")
     args.append(str(target))
-    _git(args, cwd=root)
+    try:
+        _git(args, cwd=root)
+    except GitError as exc:
+        # A refusal (dirty tree, locked) is a decision and is passed on; a
+        # deletion that failed part-way is finished here.
+        if not target.exists() or not _DELETE_FAILED.search(str(exc)):
+            raise
+        log.info("git could not delete %s (%s) — removing it directly", target, exc)
+        _rmtree(target)
+        _git(["worktree", "prune"], cwd=root)
+
+
+_DELETE_FAILED = re.compile(r"failed to delete|too long|Permission denied|not empty", re.I)
+
+
+def _rmtree(target: Path) -> None:
+    """Delete a directory tree, read-only files and over-long paths included.
+
+    Callers unlink dependency links first, so this never follows a junction
+    into the main checkout.
+    """
+    import shutil
+
+    def _writable(func, path, _exc):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    path = str(target)
+    if os.name == "nt" and not path.startswith("\\\\?\\"):
+        path = "\\\\?\\" + path   # extended-length path: no MAX_PATH limit
+    shutil.rmtree(path, onerror=_writable)
+
+
+def pnpm_install(worktree: str | Path, *, timeout: int = 600) -> bool:
+    """A real ``pnpm install`` in a worktree, offline first. True on success.
+
+    Offline uses only what pnpm's store already holds, which is everything the
+    main checkout installed; it falls back to a network install when the
+    worktree's lockfile asks for something the store lacks.
+    """
+    import shutil
+
+    pnpm = shutil.which("pnpm")   # a .cmd shim on Windows; which() applies PATHEXT
+    if not pnpm:
+        return False
+    for mode in ("--offline", "--prefer-offline"):
+        try:
+            proc = subprocess.run(
+                [pnpm, "install", "--frozen-lockfile", mode],
+                cwd=str(worktree), capture_output=True, encoding="utf-8",
+                errors="replace", timeout=timeout,
+                env={**os.environ, "CI": "1"},   # never prompt
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log.warning("pnpm install %s in %s: %s", mode, worktree, exc)
+            continue
+        if proc.returncode == 0:
+            return True
+        log.info("pnpm install %s in %s failed: %s", mode, worktree,
+                 (proc.stderr or proc.stdout).strip()[-500:])
+    return False
+
+
+def _link_candidates(worktree: Path, names: list[str], pnpm_workspace: bool) -> list[str]:
+    """Each name at the root, then one level down (``api/.venv``).
+
+    A monorepo keeps its Python env beside the code that uses it, not at the
+    root. Only directories the worktree checked out are searched, so this is
+    one directory listing, not a walk. In a pnpm workspace the nested
+    node_modules are left to the install, which writes every one of them.
+    """
+    out = [n for n in names]
+    subdirs = sorted(
+        p.name for p in worktree.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and not is_directory_link(p)
+    ) if worktree.is_dir() else []
+    for name in names:
+        if "/" in name or (pnpm_workspace and name == "node_modules"):
+            continue
+        out.extend(f"{d}/{name}" for d in subdirs)
+    return out
 
 
 def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[str]) -> list[str]:
@@ -424,12 +542,22 @@ def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[
     main_root = Path(main_root).expanduser().resolve()
     worktree = Path(worktree).expanduser().resolve()
     linked: list[str] = []
+    pnpm_workspace = (worktree / "pnpm-lock.yaml").is_file()
 
-    for name in names:
+    for name in _link_candidates(worktree, names, pnpm_workspace):
         source = main_root / name
         dest = worktree / name
         if not source.is_dir() or dest.exists():
             continue
+        if name == "node_modules" and pnpm_workspace:
+            # pnpm 12 refuses a linked root node_modules outright
+            # (ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH), and Turbopack will not
+            # compile across one. pnpm installs from its content store by
+            # hard-linking, so a real install costs seconds, not a download.
+            if pnpm_install(worktree):
+                linked.append(name)
+                continue
+            log.warning("pnpm install failed in %s — linking node_modules instead", worktree)
         try:
             os.symlink(source, dest, target_is_directory=True)
             linked.append(name)
