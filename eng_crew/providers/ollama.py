@@ -23,6 +23,23 @@ class OllamaProvider(Provider):
     def get_client(self): return requests
     def count_tokens(self, text): return len(text) // 4
     def call(self, model, prompt, **kwargs):
-        resp = requests.post(f"{OLLAMA_URL}/api/chat", json={"model":model, "messages":[{"role":"user","content":prompt}], "stream":False})
+        """One chat completion from the local daemon.
+
+        ``timeout`` is honoured because a caller may be holding something up
+        while it waits — the failure triage of a ticket runs inside a status
+        change — and a cold local model can take a long time to answer. A reply
+        that is not a completion raises rather than coming back as an empty
+        LLMResult, so the caller can tell "it said nothing" from "it broke".
+        """
+        resp = requests.post(
+            f"{OLLAMA_URL}/api/chat",
+            json={"model": model, "messages": [{"role": "user", "content": prompt}],
+                  "stream": False},
+            timeout=kwargs.get("timeout"),
+        )
+        resp.raise_for_status()
         data = resp.json()
-        return LLMResult(text=data["message"]["content"], provider="ollama", model=model)
+        if not isinstance(data, dict) or "message" not in data:
+            raise RuntimeError(f"ollama returned no completion: {str(data)[:200]}")
+        text = (data.get("message") or {}).get("content") or ""
+        return LLMResult(text=text, provider="ollama", model=model)

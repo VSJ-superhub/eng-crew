@@ -393,6 +393,42 @@ def review(
 
 
 @app.command()
+def triage(
+    ticket_id: int = typer.Argument(..., help="Ticket whose failure you want read."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Diagnose why a ticket failed, from the evidence already recorded.
+
+    A cheap local model (Ollama by default) reads the ticket's runs, the
+    verification gate's summary, the end of the run's log, the review verdict
+    and the ticket's history, and answers with a failure category, a plain
+    summary and one suggested next step. The diagnosis is recorded in the
+    ticket's history and nothing else happens: this moves no ticket, starts no
+    run and retries no build.
+
+    This works whether or not automatic triage is switched on
+    (ENG_CREW_TRIAGE_ENABLED) — asking for it is asking for it.
+    """
+    from eng_crew import triage as triage_mod
+
+    diagnosis = triage_mod.diagnose(ticket_id, settings=load_settings(env_file))
+    if not diagnosis:
+        console.print(
+            "[yellow]no diagnosis[/yellow] — the triage model gave no readable "
+            "answer, or there is no such ticket. Nothing was recorded; see the log."
+        )
+        raise typer.Exit(1)
+    console.print(
+        f"ticket {ticket_id}: [bold]{diagnosis['category']}[/] "
+        f"({triage_mod.LABELS.get(diagnosis['category'], diagnosis['category'])})"
+    )
+    console.print(diagnosis["summary"])
+    console.print(
+        f"[cyan]{triage_mod.NEXT_STEP_PREFIX}[/] {diagnosis['next_step']}"
+    )
+
+
+@app.command()
 def resolve(
     ticket_id: int = typer.Argument(..., help="Ticket whose build was refused for conflicts."),
     env_file: Optional[Path] = typer.Option(None, "--env", help="Path to .env file."),

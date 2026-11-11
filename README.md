@@ -127,6 +127,10 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_HOME` | `~/.eng-crew` | Where an installed eng-crew looks for `.env` and keeps data |
 | `ENG_CREW_TICKET_REVIEWER_PROVIDER` | from the stack | Provider for the independent ticket review |
 | `ENG_CREW_TICKET_REVIEW_ENABLED` | `true` | Set `false` to skip the independent ticket review |
+| `ENG_CREW_TRIAGE_ENABLED` | `false` | Diagnose a failing ticket automatically (advisory only) |
+| `ENG_CREW_TRIAGE_PROVIDER` | `ollama` | Provider for the failure triage model |
+| `ENG_CREW_TRIAGE_MODEL` | `llama3.2` | Model for the failure triage |
+| `ENG_CREW_TRIAGE_MAX_LOG_CHARS` | `8000` | How much of a run's log triage is shown, from the end |
 
 ## Tickets
 
@@ -265,6 +269,46 @@ queue pull all notify the same way. It is best-effort: a webhook that times out
 or errors is logged and dropped, never failing or slowing a build. With no
 webhook configured, nothing is posted and nothing else changes.
 
+### Reading a failure for you
+
+A failing ticket tells you *that* it failed. Switch on triage and a cheap local
+model tells you what *kind* of failure it was, and what to do about it:
+
+```bash
+# in your .env
+ENG_CREW_TRIAGE_ENABLED=true
+ENG_CREW_TRIAGE_PROVIDER=ollama        # the default: free, local, offline
+ENG_CREW_TRIAGE_MODEL=llama3.2
+```
+
+When a ticket's run finishes failed, its review comes back **changes requested**
+or **could not run**, its **budget stops it**, or a build is **refused for a
+prerequisite conflict**, triage reads what is already recorded — the run status,
+the verification gate's own line, the end of the run's log, the review verdict,
+the ticket's history — and writes one diagnosis into the ticket's history,
+credited to `triage`:
+
+```
+triage: flaky_test — two tests failed on a timeout waiting for the dev server,
+not on anything the change did.
+Next step: build the ticket again; if it fails the same way, raise the timeout.
+```
+
+The category is always exactly one of `real_bug`, `flaky_test`, `environment`,
+`unclear_criteria`, `budget_exhausted`, `merge_conflict`, `unknown`. A budget
+stop and a merge conflict are read straight out of the ticket's events, so they
+are right even with no model running. With a webhook configured, the category
+and the next step ride along on the Discord push, so the diagnosis reaches your
+phone with the failure.
+
+Triage is **advisory only**: it never moves a ticket, starts a run, retries a
+build or changes a budget — the only thing it writes is that one note. It is
+**best-effort**: a model that is unreachable, errors or answers with something
+unreadable records nothing, logs why, and never delays or fails the transition
+that triggered it. It is **off by default**, and with it off nothing is called
+and nothing is recorded. `eng-crew triage <ticket_id>` runs it on demand either
+way — asking for it is asking for it.
+
 ## CLI reference
 
 ```
@@ -275,6 +319,7 @@ eng-crew plans    PATH                                 Show run plans for a proj
 eng-crew resume   RUN_ID                               Resume an interrupted run
 eng-crew status                                         Show recent runs
 eng-crew dashboard                                      Open the dashboard
+eng-crew triage   TICKET_ID                            Diagnose why a ticket failed (records nothing else)
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```
 

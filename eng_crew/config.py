@@ -110,6 +110,24 @@ class Settings(BaseSettings):
     # approval that did not see every changed file keeps the ticket in review.
     ticket_review_max_diff_chars: int = 120000
 
+    # --- Failure triage (optional, off by default) ---
+    # When a ticket's run fails, its review asks for changes or cannot run, its
+    # budget stops it, or a build is refused for a prerequisite conflict, a
+    # cheap local model reads the evidence already recorded and writes one
+    # advisory diagnosis into the ticket's history (eng_crew/triage.py): a
+    # failure category, a plain summary, a suggested next step. It never moves,
+    # retries or rebuilds anything. Off: nothing is called and nothing is
+    # recorded. `eng-crew triage <id>` works either way — that is a person
+    # asking. Defaults to Ollama, so triage costs nothing and works offline;
+    # unlike other roles it does not inherit the active stack's model.
+    triage_enabled: bool = False
+    triage_provider: str | None = "ollama"
+    triage_model: str | None = "llama3.2"
+    # How much of a run's log the model is shown, counted from the end.
+    triage_max_log_chars: int = 8000
+    # How long the one call may take. A transition waits on it, so it is bounded.
+    triage_timeout_seconds: float = 60.0
+
     # --- Executor ---
     executor_provider: Optional[str] = None
     executor_model: Optional[str] = None
