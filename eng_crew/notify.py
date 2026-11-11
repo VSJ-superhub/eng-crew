@@ -285,6 +285,10 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
 
     Called from the lifecycle, where a raised exception would refuse a status
     change or fail a build — so nothing in here is allowed to escape.
+
+    True when Discord accepted the push. When the event is triaged, the
+    diagnosis and the push both happen on a triage thread and this returns
+    False at once: nothing was posted *yet*.
     """
     try:
         cfg = _settings(settings)
@@ -302,13 +306,46 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
         _POSTED[key] = True
         while len(_POSTED) > _POSTED_MAX:
             _POSTED.popitem(last=False)
-        diagnosis = _triage(ticket_id, kind, reason, cfg)
+        if _triage_wanted(kind, cfg):
+            # The diagnosis is a model call that can take a minute, so it and
+            # the push that carries it happen off this thread: the transition
+            # returns now, and the message arrives when the diagnosis does.
+            from . import triage as triage_mod
+
+            triage_mod.in_background(_triage_then_post, ticket_id, kind, reason, cfg)
+            return False
         if not enabled(cfg):
             return False
-        return post(compose(ticket, kind, reason, cfg, diagnosis=diagnosis), cfg)
+        return post(compose(ticket, kind, reason, cfg), cfg)
     except Exception as exc:                                  # pragma: no cover
         log.warning("discord notification failed: %s", redact(exc, settings))
         return False
+
+
+def _triage_wanted(kind: str, settings: Any) -> bool:
+    try:
+        from . import triage as triage_mod
+
+        return triage_mod.wanted(kind, settings)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("triage unavailable: %s", redact(exc, settings))
+        return False
+
+
+def _triage_then_post(ticket_id: int, kind: str, reason: str,
+                      settings: Any) -> bool:
+    """On the triage thread: diagnose the ticket, then push with the diagnosis.
+
+    A diagnosis that fails still lets the push go out without one.
+    """
+    diagnosis = _triage(ticket_id, kind, reason, settings)
+    if not enabled(settings):
+        return False
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        return False
+    return post(compose(ticket, kind, reason, settings, diagnosis=diagnosis),
+                settings)
 
 
 def _triage(ticket_id: int, kind: str, reason: str,

@@ -31,10 +31,17 @@ class OllamaProvider(Provider):
         that is not a completion raises rather than coming back as an empty
         LLMResult, so the caller can tell "it said nothing" from "it broke".
         """
+        body = {"model": model, "messages": [{"role": "user", "content": prompt}],
+                "stream": False}
+        # ``think`` switches a reasoning model's thinking phase on or off, and
+        # ``format`` (a JSON schema) constrains the reply to that shape. Both are
+        # only sent when asked for, so every other caller's request is unchanged.
+        for key in ("think", "format"):
+            if kwargs.get(key) is not None:
+                body[key] = kwargs[key]
         resp = requests.post(
             f"{OLLAMA_URL}/api/chat",
-            json={"model": model, "messages": [{"role": "user", "content": prompt}],
-                  "stream": False},
+            json=body,
             timeout=kwargs.get("timeout"),
         )
         resp.raise_for_status()

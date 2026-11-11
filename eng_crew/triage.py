@@ -43,10 +43,12 @@ needed authorising would never arrive.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import prompts, tracker
 
@@ -130,6 +132,20 @@ TRUNCATION_NOTE = "[… earlier output truncated …]"
 MAX_EVENTS = 40
 MAX_EVENT_CHARS = 300
 
+#: The shape an Ollama model's reply is held to. Ollama's structured output
+#: constrains decoding to this schema, so the model cannot preface its answer
+#: with paragraphs of reasoning — which is what made a 30B local model take
+#: over a minute to say three things.
+OLLAMA_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "category": {"type": "string", "enum": list(CATEGORIES)},
+        "summary": {"type": "string"},
+        "next_step": {"type": "string"},
+    },
+    "required": ["category", "summary", "next_step"],
+}
+
 #: Providers that drive an agentic session with file tools. A triage agent that
 #: can edit the code it is diagnosing is not advisory, so a CLI provider is
 #: rerouted onto the sandboxed, tool-less session the ticket reviewer uses
@@ -184,6 +200,54 @@ def triage_config(settings: Any = None) -> dict[str, Any]:
 
 
 # -- the lifecycle hook --------------------------------------------------------
+
+def wanted(kind: str, settings: Any = None) -> bool:
+    """Whether this fact about a ticket will be triaged automatically."""
+    return enabled(settings) and kind in TRIGGERS
+
+
+# A diagnosis is one model call, and a local model can take a minute over it.
+# The transition that triggered it must not wait that long — it may be a
+# dashboard request or a Discord command — so automatic triage runs on a
+# thread of its own. One at a time, because a burst of failures should queue
+# on the local model rather than load it N times over. The threads are not
+# daemons: a CLI process that recorded a failure waits for its diagnosis on
+# the way out instead of dropping it.
+_ONE_AT_A_TIME = threading.Lock()
+_PENDING: set[threading.Thread] = set()
+_PENDING_LOCK = threading.Lock()
+
+
+def in_background(fn: Callable[..., Any], *args: Any) -> threading.Thread:
+    """Run ``fn(*args)`` on a triage thread. Never raises into the caller."""
+    def work() -> None:
+        try:
+            with _ONE_AT_A_TIME:
+                fn(*args)
+        except Exception as exc:
+            log.warning("background triage failed: %s", exc)
+        finally:
+            # The tracker keeps one connection per thread; this thread is done.
+            tracker.close_connection()
+            with _PENDING_LOCK:
+                _PENDING.discard(thread)
+
+    thread = threading.Thread(target=work, name="eng-crew-triage", daemon=False)
+    with _PENDING_LOCK:
+        _PENDING.add(thread)
+    thread.start()
+    return thread
+
+
+def wait(timeout: float | None = None) -> bool:
+    """Block until every queued triage has finished. True if none are left."""
+    with _PENDING_LOCK:
+        threads = list(_PENDING)
+    for thread in threads:
+        thread.join(timeout)
+    with _PENDING_LOCK:
+        return not any(t.is_alive() for t in _PENDING)
+
 
 def on_ticket_event(ticket_id: int, kind: str, reason: str = "",
                     *, settings: Any = None) -> Diagnosis | None:
@@ -498,6 +562,11 @@ def _ask(ticket: Row, events: list[Row], *, kind: str, reason: str,
                           settings=settings),
     )
     extra: dict[str, Any] = {"timeout": timeout_seconds(settings)}
+    if model_cfg["provider"] == "ollama":
+        # A local reasoning model (qwen3, deepseek-r1) left to itself thinks
+        # for thousands of tokens and then answers in prose; with no thinking
+        # phase and the reply held to the schema it answers in seconds.
+        extra.update(think=False, format=OLLAMA_SCHEMA)
     if model_cfg["sandbox"]:
         from . import review as review_mod
 
@@ -546,6 +615,9 @@ def parse(text: str) -> Diagnosis | None:
     nobody can read is not a diagnosis, and :func:`diagnose` records nothing
     rather than inventing one.
     """
+    structured = _parse_json(text)
+    if structured is not None:
+        return structured
     fields: dict[str, str] = {}
     current = ""
     for raw in str(text or "").splitlines():
@@ -562,6 +634,29 @@ def parse(text: str) -> Diagnosis | None:
     category = _category(fields.get("category", ""))
     summary = " ".join(fields.get("summary", "").split())
     next_step = " ".join(fields.get("next_step", "").split())
+    if not category or not summary or not next_step:
+        return None
+    return {"category": category, "summary": summary, "next_step": next_step}
+
+
+def _parse_json(text: str) -> Diagnosis | None:
+    """The diagnosis from a JSON reply (:data:`OLLAMA_SCHEMA`), or None.
+
+    None both for a reply that is not JSON — the labelled-lines reader then
+    gets its turn — and for JSON missing one of the three fields.
+    """
+    raw = str(text or "").strip()
+    if not raw.startswith("{"):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    category = _category(str(data.get("category") or ""))
+    summary = " ".join(str(data.get("summary") or "").split())
+    next_step = " ".join(str(data.get("next_step") or "").split())
     if not category or not summary or not next_step:
         return None
     return {"category": category, "summary": summary, "next_step": next_step}

@@ -43,6 +43,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     tracker._init_db()
     notify.forget_posted()
     yield tmp_path
+    triage.wait(10)
     tracker.close_connection()
     notify.forget_posted()
 
@@ -104,6 +105,7 @@ def settle_failed(ticket_id: int, run_id: int) -> None:
 
 
 def triage_events(ticket_id: int) -> list[dict[str, Any]]:
+    triage.wait(10)  # automatic triage runs on a thread of its own
     return [e for e in tickets.events(ticket_id) if e.get("actor") == triage.ACTOR]
 
 
@@ -484,6 +486,7 @@ def test_the_push_for_a_triaged_ticket_names_the_category_and_next_step(
         posts: list[dict[str, Any]]) -> None:
     ticket_id = make_ticket()
     settle_failed(ticket_id, failed_run(ticket_id))
+    triage.wait(10)
 
     content = str(posts[-1]["payload"]["content"])
     assert "real_bug" in content
@@ -495,6 +498,7 @@ def test_with_triage_off_the_push_is_exactly_what_it_was(
         posts: list[dict[str, Any]]) -> None:
     ticket_id = make_ticket()
     settle_failed(ticket_id, failed_run(ticket_id))
+    triage.wait(10)
 
     content = str(posts[-1]["payload"]["content"])
     assert triage.PUSH_PREFIX not in content
@@ -507,6 +511,84 @@ def test_a_triage_with_no_diagnosis_leaves_the_push_alone(
     model["box"]["text"] = RuntimeError("connection refused")
     ticket_id = make_ticket()
     settle_failed(ticket_id, failed_run(ticket_id))
+    triage.wait(10)
 
     assert len(posts) == 1
     assert triage.PUSH_PREFIX not in str(posts[-1]["payload"]["content"])
+
+
+# -- a slow local model never holds up the transition --------------------------
+
+def test_a_slow_triage_model_does_not_hold_up_the_transition(
+        db: Path, triage_on: Settings, webhook: Settings,
+        posts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    release = threading.Event()
+
+    def slow_call_llm(provider: str, model: str, prompt: str,
+                      **kwargs: Any) -> LLMResult:
+        release.wait(10)
+        return LLMResult(text=REPLY, provider=provider, model=model)
+
+    monkeypatch.setattr(agent_base, "call_llm", slow_call_llm)
+    ticket_id = make_ticket()
+    settle_failed(ticket_id, failed_run(ticket_id))
+
+    # The status change landed while the model is still thinking, and the
+    # push waits for the diagnosis rather than going out without it.
+    assert status_of(ticket_id) == tickets.REJECTED
+    assert posts == []
+
+    release.set()
+    assert triage.wait(10)
+    assert len(triage_events(ticket_id)) == 1
+    assert len(posts) == 1
+    assert "real_bug" in str(posts[-1]["payload"]["content"])
+
+
+def test_an_ollama_triage_turns_thinking_off_and_holds_the_reply_to_a_schema(
+        db: Path, model: dict[str, Any]) -> None:
+    ticket_id = make_ticket()
+    triage.diagnose(ticket_id, kind="run_failed", settings=Settings())
+
+    kwargs = model["calls"][-1]["kwargs"]
+    assert model["calls"][-1]["provider"] == "ollama"
+    assert kwargs["think"] is False
+    assert kwargs["format"] == triage.OLLAMA_SCHEMA
+    assert kwargs["format"]["properties"]["category"]["enum"] == list(triage.CATEGORIES)
+
+
+def test_a_json_reply_is_read_as_a_diagnosis() -> None:
+    reply = ('{"category": "flaky_test", "summary": "a race  in the suite",'
+             ' "next_step": "retry the build"}')
+    assert triage.parse(reply) == {
+        "category": "flaky_test", "summary": "a race in the suite",
+        "next_step": "retry the build",
+    }
+    assert triage.parse('{"category": "invented", "summary": "s", "next_step": "n"}'
+                        )["category"] == "unknown"
+    assert triage.parse('{"category": "real_bug", "summary": ""}') is None
+
+
+def test_the_ollama_provider_sends_think_and_format_only_when_asked(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from eng_crew.providers import ollama
+
+    sent: list[dict[str, Any]] = []
+
+    class Reply:
+        def raise_for_status(self) -> None: ...
+        def json(self) -> dict[str, Any]:
+            return {"message": {"content": "ok"}}
+
+    def fake_post(url: str, json: Any = None, timeout: Any = None) -> Reply:
+        sent.append(json)
+        return Reply()
+
+    monkeypatch.setattr(ollama.requests, "post", fake_post)
+    ollama.OllamaProvider().call("m", "p")
+    ollama.OllamaProvider().call("m", "p", think=False, format={"type": "object"})
+
+    assert "think" not in sent[0] and "format" not in sent[0]
+    assert sent[1]["think"] is False and sent[1]["format"] == {"type": "object"}

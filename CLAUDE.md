@@ -207,7 +207,12 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   only: it never moves a ticket, starts a run, retries a build or changes a
   budget. It is best-effort: a model that cannot be reached, errors or answers
   unreadably records nothing as a verdict, logs the reason and never raises
-  into the transition that triggered it — while a budget stop and a merge
+  into the transition that triggered it. Nor does it hold that transition up:
+  automatic triage runs on a thread of its own, one diagnosis at a time, and
+  the Discord push for a triaged fact goes out from that thread once the
+  diagnosis is in. An Ollama model is asked with thinking off and its reply
+  held to a JSON schema of the three fields, so a local reasoning model
+  answers in seconds rather than minutes — while a budget stop and a merge
   conflict are recognised from the recorded events even with no model at all,
   and a recorded fact overrides the model's guess. The trigger hangs off the
   same recognition as the Discord push (`notify.ticket_event`), so every
