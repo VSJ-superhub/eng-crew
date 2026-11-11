@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from eng_crew import basing, budget, config, notify, review, tickets, tracker, triage
+from eng_crew import basing, budget, config, notify, resolve, review, tickets, tracker, triage
 from eng_crew.agents import base as agent_base
 from eng_crew.config import Settings
 from eng_crew.providers.base import LLMResult
@@ -592,3 +592,152 @@ def test_the_ollama_provider_sends_think_and_format_only_when_asked(
 
     assert "think" not in sent[0] and "format" not in sent[0]
     assert sent[1]["think"] is False and sent[1]["format"] == {"type": "object"}
+
+
+# -- asking for a diagnosis: the Diagnose button and /triage ------------------
+
+def test_what_counts_as_a_failure_worth_diagnosing(db: Path) -> None:
+    fresh = make_ticket()
+    assert triage.failure_kind(fresh) == ""
+
+    building = make_ticket()
+    tickets.move(building, tickets.IN_PROGRESS, "tester")
+    assert triage.failure_kind(building) == ""
+
+    rejected = make_ticket()
+    settle_failed(rejected, failed_run(rejected))
+    assert triage.failure_kind(rejected) == "run_failed"
+
+    asked = make_ticket()
+    trigger_changes_requested(asked)
+    tickets.move(asked, tickets.IN_PROGRESS, "tester")
+    tickets.move(asked, tickets.IN_REVIEW, "cli")
+    trigger_changes_requested(asked)
+    assert triage.failure_kind(asked) == "changes_requested"
+
+    broke = make_ticket()
+    trigger_budget_stop(broke)
+    assert triage.failure_kind(broke) == "budget_stopped"
+
+    conflicted = make_ticket()
+    trigger_conflict(conflicted)
+    assert triage.failure_kind(conflicted) == "conflict"
+    tickets.note(conflicted, "resolver",
+                 f"{resolve.NOTE_PREFIX} resolved the conflicts on a branch")
+    assert triage.failure_kind(conflicted) == ""
+
+    assert triage.failure_kind(999_999) == ""
+
+
+def test_a_ticket_with_nothing_failed_is_refused_with_the_reason(db: Path) -> None:
+    ticket_id = make_ticket()
+    assert "nothing to diagnose" in (triage.refusal(ticket_id) or "")
+    assert "no ticket" in (triage.refusal(999_999) or "")
+    with pytest.raises(triage.TriageRefused):
+        triage.request(ticket_id)
+
+
+def test_asking_works_with_automatic_triage_off_and_records_one_diagnosis(
+        db: Path, model: dict[str, Any]) -> None:
+    ticket_id = make_ticket()
+    settle_failed(ticket_id, failed_run(ticket_id))
+    assert triage_events(ticket_id) == []          # automatic triage is off
+
+    diagnosis = triage.request(ticket_id)
+
+    assert diagnosis and diagnosis["category"] == "real_bug"
+    assert len(triage_events(ticket_id)) == 1
+    assert status_of(ticket_id) == tickets.REJECTED
+    assert not triage.diagnosing(ticket_id)
+    assert triage.latest_diagnosis(ticket_id)["next_step"].startswith("fix the guard")
+
+
+def test_a_second_ask_while_one_runs_is_refused(
+        db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    release = threading.Event()
+
+    def slow_call_llm(provider: str, model: str, prompt: str,
+                      **kwargs: Any) -> LLMResult:
+        release.wait(10)
+        return LLMResult(text=REPLY, provider=provider, model=model)
+
+    monkeypatch.setattr(agent_base, "call_llm", slow_call_llm)
+    ticket_id = make_ticket()
+    settle_failed(ticket_id, failed_run(ticket_id))
+
+    assert triage.start(ticket_id) is None
+    assert triage.diagnosing(ticket_id)
+    assert "already being diagnosed" in (triage.start(ticket_id) or "")
+
+    release.set()
+    assert triage.wait(10)
+    assert not triage.diagnosing(ticket_id)
+    assert len(triage_events(ticket_id)) == 1
+
+
+@pytest.fixture
+def client(db: Path) -> Iterator[Any]:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from eng_crew.dashboard.app import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def test_the_dashboard_diagnose_button_starts_a_diagnosis_and_shows_it(
+        client: Any, model: dict[str, Any], tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    project = client.post("/api/projects", json={
+        "name": "proj", "project_path": str(root)}).json()
+    project_id = (project.get("project") or project).get("id")
+    ticket_id = tracker.add_backlog_item(
+        "Add pagination", "d", str(root), "", project_id=project_id,
+        acceptance_criteria="- 20 rows a page")
+    tickets.move(ticket_id, tickets.READY, "tester")
+    settle_failed(ticket_id, failed_run(ticket_id))
+
+    def card() -> dict[str, Any]:
+        queue = client.get(f"/api/projects/{project_id}/queue").json()
+        return next(t for t in queue["tickets"] if t["id"] == ticket_id)
+
+    assert card()["triageable"] is True and card()["diagnosis"] is None
+
+    assert client.post(f"/api/tickets/{ticket_id}/triage").json()["started"]
+    triage.wait(10)
+
+    shown = card()
+    assert shown["diagnosing"] is False
+    assert shown["diagnosis"]["category"] == "real_bug"
+    assert "fix the guard" in shown["diagnosis"]["next_step"]
+
+    fresh = tracker.add_backlog_item("Nothing wrong", "d", str(root), "",
+                                     project_id=project_id)
+    refused = client.post(f"/api/tickets/{fresh}/triage")
+    assert refused.status_code == 409
+    assert "nothing to diagnose" in refused.json()["error"]
+    assert client.post("/api/tickets/999999/triage").status_code == 404
+
+
+def test_discord_triage_answers_at_once_then_reports_the_diagnosis(
+        db: Path, model: dict[str, Any]) -> None:
+    bot = pytest.importorskip("eng_crew.discord_bot")
+    ticket_id = make_ticket()
+    settle_failed(ticket_id, failed_run(ticket_id))
+    model["box"]["text"] = (
+        "CATEGORY: real_bug\nSUMMARY: @everyone the guard divides by zero.\n"
+        "NEXT STEP: fix paginate().\n")
+
+    started, message = bot.triage_start(ticket_id)
+    assert started and f"#{ticket_id}" in message
+
+    outcome = bot.triage_outcome(ticket_id)
+    assert "Real bug" in outcome and "fix paginate()" in outcome
+    assert "@everyone" not in outcome              # model text pings nobody
+
+    started, message = bot.triage_start(make_ticket())
+    assert not started and "nothing to diagnose" in message

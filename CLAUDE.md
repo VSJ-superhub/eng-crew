@@ -219,7 +219,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   surface triages identically and the push carries the category and the next
   step when a webhook is configured. Off, nothing is called and nothing is
   recorded. `eng-crew triage <id>` runs it on demand whether or not the
-  automatic hook is on.
+  automatic hook is on, and so do the dashboard card's Diagnose failure button
+  and Discord's `/triage <ticket_id>` — those two only for a ticket failing
+  *now* (`triage.failure_kind`: its run failed or it was rejected, its review
+  asked for changes or could not run, its budget stopped it, or a conflict
+  refused its build and nothing has been built or resolved since), refused
+  with the reason otherwise or while one is already running, sharing one
+  pre-flight (`triage.refusal`). The card shows the latest diagnosis — its
+  category, summary and next step — for as long as the ticket is still in
+  that failure, and not once it has moved past it.
 - Every agent CLI call eng-crew makes — builders, repair passes, the ticket
   reviewer, the manager, the discussion agent — runs with an explicit MCP
   configuration and `--strict-mcp-config` (`eng_crew/mcp_policy.py`), so it

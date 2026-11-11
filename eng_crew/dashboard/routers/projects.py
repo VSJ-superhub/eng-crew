@@ -281,6 +281,26 @@ async def api_ticket_resolve(ticket_id: int):
     return JSONResponse({"ok": True, "started": True})
 
 
+@router.post("/tickets/{ticket_id}/triage")
+async def api_ticket_triage(ticket_id: int):
+    """Have the triage model diagnose why this ticket failed.
+
+    Works whether or not automatic triage is on — clicking is asking. Refused
+    up front for a ticket with nothing failed about it or one already being
+    diagnosed; the diagnosis itself runs off the request thread and lands in
+    the ticket's history, which the page re-reads. Costs nothing on the
+    default local model and is never charged to the ticket.
+    """
+    from ... import triage
+
+    if not get_backlog_item(ticket_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    reason = triage.start(ticket_id)
+    if reason:
+        return JSONResponse({"error": reason}, status_code=409)
+    return JSONResponse({"ok": True, "started": True})
+
+
 class TicketAreaIn(BaseModel):
     """Which part of the product a ticket belongs to, and who decided."""
     area: str = ""
@@ -326,7 +346,17 @@ async def api_project_queue(project_id: int):
     p = get_project(project_id)
     if not p:
         return JSONResponse({"error": "not found"}, status_code=404)
-    from ... import resolve, review
+    from ... import resolve, review, triage
+
+    def diagnosis_fields(t: dict) -> dict:
+        # Only a ticket failing *now* carries a diagnosis: one about a failure
+        # it has since moved past would be advice about a problem it no longer has.
+        kind = "" if t["status"] in ("done", "shipped") else triage.failure_kind(t["id"])
+        return {
+            "triageable": bool(kind),
+            "diagnosing": triage.diagnosing(t["id"]),
+            "diagnosis": triage.latest_diagnosis(t["id"]) if kind else None,
+        }
 
     all_tickets = [
         {
@@ -342,6 +372,8 @@ async def api_project_queue(project_id: int):
             "resolving": resolve.resolving(t["id"]),
             "resolution": resolve.latest_note(t["id"])
             if t["status"] in resolve.RESOLVABLE else None,
+            # Why it failed, read by the triage model, and whether one is running.
+            **diagnosis_fields(t),
         }
         for t in list_project_tickets(p["project_path"])
     ]

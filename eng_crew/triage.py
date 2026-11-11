@@ -256,12 +256,160 @@ def on_ticket_event(ticket_id: int, kind: str, reason: str = "",
     Called from :func:`eng_crew.notify.ticket_event`, which is where every
     surface's "this ticket is waiting on you" fact is already recognised.
     Returns None — doing nothing at all — unless triage is switched on and this
-    is one of :data:`TRIGGERS`.
+    is one of :data:`TRIGGERS`, or when the ticket is already being diagnosed
+    because a person asked.
     """
     cfg = _settings(settings)
     if not enabled(cfg) or kind not in TRIGGERS:
         return None
-    return diagnose(ticket_id, kind=kind, reason=reason, settings=cfg)
+    if not _claim(ticket_id):
+        return None
+    try:
+        return diagnose(ticket_id, kind=kind, reason=reason, settings=cfg)
+    finally:
+        _release(ticket_id)
+
+
+# -- asking for a diagnosis ----------------------------------------------------
+#
+# The dashboard's Diagnose button and Discord's /triage. Both share one
+# pre-flight (:func:`refusal`) so they cannot disagree about what can be
+# diagnosed, and both work whether or not automatic triage is switched on:
+# clicking is asking. `eng-crew triage <id>` predates them and is looser — it
+# diagnoses any ticket it is pointed at.
+
+class TriageRefused(Exception):
+    """There is nothing about this ticket to diagnose right now."""
+
+
+#: Tickets past needing a diagnosis: their failures, if any, are history.
+_SETTLED = frozenset({"done", "shipped"})
+
+_diagnosing: set[int] = set()
+_diagnosing_lock = threading.Lock()
+
+
+def diagnosing(ticket_id: int) -> bool:
+    """Whether a diagnosis of this ticket is running in this process."""
+    with _diagnosing_lock:
+        return int(ticket_id) in _diagnosing
+
+
+def _claim(ticket_id: int) -> bool:
+    with _diagnosing_lock:
+        if int(ticket_id) in _diagnosing:
+            return False
+        _diagnosing.add(int(ticket_id))
+        return True
+
+
+def _release(ticket_id: int) -> None:
+    with _diagnosing_lock:
+        _diagnosing.discard(int(ticket_id))
+
+
+def failure_kind(ticket_id: int, settings: Any = None) -> str:
+    """Which of :data:`TRIGGERS` this ticket is in right now, or "" for none.
+
+    The same facts the automatic hook fires on, read from the ticket's present
+    state rather than from the moment they happened — so a failure from before
+    triage was switched on can still be diagnosed, and a ticket that has since
+    been built, reviewed or resolved past its failure is not offered one.
+    """
+    from . import basing, tickets
+    from . import budget as budget_mod
+    from . import resolve as resolve_mod
+    from . import review as review_mod
+
+    row = tracker.get_backlog_item(ticket_id)
+    if not row:
+        return ""
+    status = row.get("status") or ""
+    if status in _SETTLED:
+        return ""
+    state = budget_mod.status(ticket_id, settings)
+    if state and state.get("exhausted"):
+        return "budget_stopped"
+    if status == tickets.IN_REVIEW:
+        verdict = review_mod.latest_verdict(ticket_id) or {}
+        if verdict.get("verdict") == review_mod.CHANGES_REQUESTED:
+            return "changes_requested"
+        if (review_mod.awaiting_review(ticket_id) is not None
+                and review_mod.why_unreviewed(ticket_id)):
+            return "review_unavailable"
+    if status == tickets.IN_PROGRESS:
+        return ""
+    run = tracker.get_ticket_run(ticket_id) or {}
+    if run.get("status") == "failed" or status == tickets.REJECTED:
+        return "run_failed"
+    if status in (tickets.BACKLOG, tickets.READY):
+        # A refused merge is a failure until a build starts or a resolution
+        # lands after it.
+        for event in reversed(tickets.events(ticket_id)):
+            note = (event.get("note") or "").strip()
+            if (event.get("to_status") == tickets.IN_PROGRESS
+                    or note.startswith(f"{resolve_mod.NOTE_PREFIX} resolved")):
+                break
+            if note.startswith(basing.CONFLICT_NOTE_PREFIX):
+                return "conflict"
+    return ""
+
+
+def refusal(ticket_id: int, settings: Any = None) -> str | None:
+    """Why a diagnosis of this ticket cannot start, or None if it can."""
+    row = tracker.get_backlog_item(ticket_id)
+    if not row:
+        return f"there is no ticket {ticket_id}"
+    if diagnosing(ticket_id):
+        return f"#{ticket_id} is already being diagnosed"
+    if not failure_kind(ticket_id, settings):
+        return (f"#{ticket_id} has nothing to diagnose — it is "
+                f"{row.get('status')} and nothing about it has failed")
+    return None
+
+
+def start(ticket_id: int, settings: Any = None) -> str | None:
+    """Diagnose a ticket on a triage thread. The refusal, or None once started.
+
+    For a surface that answers at once and lets the history carry the outcome
+    (the dashboard). The ticket counts as being diagnosed from this call on, so
+    a second click is refused rather than queued.
+    """
+    reason = refusal(ticket_id, settings)
+    if reason:
+        return reason
+    kind = failure_kind(ticket_id, settings)
+    if not _claim(ticket_id):
+        return f"#{ticket_id} is already being diagnosed"
+
+    def work() -> None:
+        try:
+            diagnose(ticket_id, kind=kind, settings=settings)
+        finally:
+            _release(ticket_id)
+
+    in_background(work)
+    return None
+
+
+def request(ticket_id: int, settings: Any = None) -> Diagnosis | None:
+    """Diagnose a ticket now and return the diagnosis (None if none was made).
+
+    For a surface that waits for the answer itself (Discord's /triage, on its
+    executor). Raises :class:`TriageRefused` with :func:`refusal`'s reason.
+    Queues behind any automatic triage running, like every other diagnosis.
+    """
+    reason = refusal(ticket_id, settings)
+    if reason:
+        raise TriageRefused(reason)
+    kind = failure_kind(ticket_id, settings)
+    if not _claim(ticket_id):
+        raise TriageRefused(f"#{ticket_id} is already being diagnosed")
+    try:
+        with _ONE_AT_A_TIME:
+            return diagnose(ticket_id, kind=kind, settings=settings)
+    finally:
+        _release(ticket_id)
 
 
 # -- the diagnosis -------------------------------------------------------------

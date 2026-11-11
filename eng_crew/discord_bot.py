@@ -32,6 +32,10 @@ Thin, single-agent-first bot:
                                       `/build` forks from the resolved branch.
                                       This is what the conflict notification in
                                       your channel tells you to run.
+  /triage ticket_id:<id>              Have the triage model read why a failing
+                                      ticket failed: a category, what went
+                                      wrong and one next step. Free on the
+                                      local model; moves nothing, builds nothing.
   /status                             Recent and active runs
   /projects                           Configured project aliases
   /newtopic                           Forget this channel's conversation
@@ -228,6 +232,42 @@ def resolve_outcome(ticket_id: int, actor: str, settings=None) -> str:
         f"(${outcome.cost_usd:.2f}) — the next build forks from it. "
         f"Build it with `/build {ticket_id}`."
     )
+
+
+# ── Diagnosing a failure from a phone ───────────────────────────────────────────
+# The same diagnosis the dashboard's Diagnose button and `eng-crew triage` make,
+# split like /resolve so the command answers at once and reports when done.
+def triage_start(ticket_id: int, settings=None) -> tuple[bool, str]:
+    """(will it run, what to say now) for `/triage <ticket_id>`."""
+    from . import triage as triage_mod
+
+    reason = triage_mod.refusal(ticket_id, settings)
+    if reason:
+        return False, f"❌ {reason}"
+    return True, (f"🩺 Diagnosing **#{ticket_id}** — reading its run's log, "
+                  f"review and history. I'll report back here.")
+
+
+def triage_outcome(ticket_id: int, settings=None) -> str:
+    """Run the diagnosis and say what it found. The slow half of `/triage`."""
+    from . import triage as triage_mod
+    from .notify import defang  # model text: no @everyone from a diagnosis
+
+    try:
+        diagnosis = triage_mod.request(ticket_id, settings)
+    except triage_mod.TriageRefused as exc:
+        return f"❌ {exc}"
+    except Exception as exc:                                  # pragma: no cover
+        return f"❌ **#{ticket_id}** was not diagnosed — {exc}"
+    if not diagnosis:
+        return (f"❌ **#{ticket_id}** was not diagnosed — the triage model gave no "
+                f"readable answer or could not be reached. Nothing was recorded.")
+    category = diagnosis["category"]
+    label = triage_mod.LABELS.get(category, category)
+    return (f"🩺 **#{ticket_id}: {label}** (`{category}`)\n"
+            f"{defang(diagnosis['summary'])}\n"
+            f"**{triage_mod.NEXT_STEP_PREFIX}** "
+            f"{defang(diagnosis['next_step'])}")
 
 
 # ── Task execution ──────────────────────────────────────────────────────────────
@@ -967,6 +1007,36 @@ async def cmd_resolve(interaction: discord.Interaction, ticket_id: int):
         outcome = await loop.run_in_executor(
             bot.executor, resolve_outcome, ticket_id, actor
         )
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(outcome[:2000])
+
+
+@bot.tree.command(name="triage",
+                  description="Diagnose why a failing ticket failed")
+@app_commands.describe(ticket_id="Ticket ID — one that failed, was rejected, or is stuck in review")
+async def cmd_triage(interaction: discord.Interaction, ticket_id: int):
+    """Have the triage model read a failing ticket and say what kind of failure it is.
+
+    The same diagnosis the dashboard's Diagnose button runs. Advisory only: it
+    moves no ticket and starts no build. The reply is immediate; the
+    diagnosis follows it.
+    """
+    loop = asyncio.get_running_loop()
+    await interaction.response.defer()
+    try:
+        started, message = await loop.run_in_executor(
+            bot.executor, triage_start, ticket_id
+        )
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(message[:2000])
+    if not started:
+        return
+    try:
+        outcome = await loop.run_in_executor(bot.executor, triage_outcome, ticket_id)
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return

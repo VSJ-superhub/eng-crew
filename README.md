@@ -206,6 +206,7 @@ eng-crew discord                        # run it in the foreground
 | `/ticket <id>` | One ticket in full: description, acceptance criteria, spend, the latest review verdict, its runs and its history |
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
 | `/resolve <ticket_id>` | Resolve the merge conflicts that refused a ticket's build: an agent merges its prerequisites onto HEAD on a branch of their own and fixes them there. Charged to the ticket's budget, credited to you, and it starts no build — the next `/build` forks from the resolved branch |
+| `/triage <ticket_id>` | Diagnose why a failing ticket failed: a category (real bug, flaky test, environment, unclear criteria, budget, merge conflict, unknown), what went wrong and one next step. Free on the default local model; moves nothing and starts no build. Same as the dashboard card's **Diagnose failure** button |
 | `/task <project> <task>` | File *new* work as a ticket and build it |
 | `/ideate <project>` | Talk an idea through with the Manager; it ends in a ticket proposal |
 | `/status` | Recent and active runs |

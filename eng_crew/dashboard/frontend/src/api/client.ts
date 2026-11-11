@@ -60,7 +60,10 @@ export interface HealthMetrics {
 export type TicketStatus = 'backlog' | 'ready' | 'in_progress' | 'in_review' | 'in_qa' | 'done' | 'rejected' | 'shipped'
 export const TICKET_STATUSES: TicketStatus[] = ['backlog', 'ready', 'in_progress', 'in_review', 'in_qa', 'done', 'rejected', 'shipped']
 /** A ticket. `BacklogItem` is the legacy name for the same row. */
-export interface BacklogItem { id: number; title: string; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; resolving?: boolean; resolution?: string | null }
+/** The triage model's reading of why a ticket failed (eng_crew/triage.py). */
+export type DiagnosisCategory = 'real_bug' | 'flaky_test' | 'environment' | 'unclear_criteria' | 'budget_exhausted' | 'merge_conflict' | 'unknown'
+export interface Diagnosis { category: DiagnosisCategory | string; summary: string; next_step: string; at?: string }
+export interface BacklogItem { id: number; title: string; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
 
 /** A ticket this one waits on, as the tracker reports it. */
 export interface TicketRef { id: number; title: string; status: string }
@@ -150,6 +153,11 @@ export function runTicket(id: number): Promise<{ ok: boolean }> { return post('/
  *  branch of its own. Charged to the ticket; starts no build. */
 export function resolveConflicts(id: number): Promise<{ ok: boolean; started: boolean }> {
   return post('/api/tickets/' + id + '/resolve', {})
+}
+/** Have the triage model read why this ticket failed. Free on a local model;
+ *  moves nothing and starts no build. The diagnosis lands in its history. */
+export function diagnoseTicket(id: number): Promise<{ ok: boolean; started: boolean }> {
+  return post('/api/tickets/' + id + '/triage', {})
 }
 /** Which part of the product a ticket belongs to. '' clears it. */
 export function setTicketArea(id: number, area: string, actor = 'user'): Promise<{ ok: boolean; area: string }> {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ApiError, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
-  moveTicket, planFromClaudeMd, resolveConflicts, reviewTicket, runQueue, runTicket, setTicketArea,
+  diagnoseTicket, moveTicket, planFromClaudeMd, resolveConflicts, reviewTicket, runQueue, runTicket, setTicketArea,
   setTicketBudget,
   ROADMAP_STATES,
 } from '../api/client';
@@ -19,6 +19,17 @@ const STATUS_BADGE: Record<string, string> = {
   done:        'bg-green-500/20 text-green-300',
   rejected:    'bg-red-500/20 text-red-300',
   shipped:     'bg-emerald-500/20 text-emerald-300',
+}
+
+/** What the triage model calls each kind of failure, and how it is tinted. */
+const DIAGNOSIS: Record<string, { label: string; tone: string }> = {
+  real_bug:         { label: 'Real bug',         tone: 'bg-red-500/15 text-red-300' },
+  flaky_test:       { label: 'Flaky test',       tone: 'bg-amber-500/15 text-amber-300' },
+  environment:      { label: 'Environment',      tone: 'bg-sky-500/15 text-sky-300' },
+  unclear_criteria: { label: 'Unclear criteria', tone: 'bg-violet-500/15 text-violet-300' },
+  budget_exhausted: { label: 'Budget exhausted', tone: 'bg-red-500/15 text-red-300' },
+  merge_conflict:   { label: 'Merge conflict',   tone: 'bg-indigo-500/15 text-indigo-300' },
+  unknown:          { label: 'Unknown',          tone: 'bg-gray-500/20 text-gray-400' },
 }
 
 /** The lifecycle, in order, for the column layout. */
@@ -168,7 +179,7 @@ function money(n: number): string {
   return '$' + n.toFixed(2)
 }
 
-function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve }: {
+function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose }: {
   ticket: Ticket
   busy: boolean
   focus?: boolean
@@ -179,6 +190,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   onArea: (id: number, area: string) => void
   onReview: (id: number) => void
   onResolve: (id: number) => void
+  onDiagnose: (id: number) => void
 }) {
   const [open, setOpen] = useState(focus)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -197,6 +209,8 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   const prereqs = ticket.prerequisites ?? []
   const unmet = ticket.unmet_prerequisites ?? []
   const blocked = ticket.blocked === true
+  const diagnosis = ticket.diagnosis ?? null
+  const kind = diagnosis ? (DIAGNOSIS[diagnosis.category] ?? DIAGNOSIS.unknown) : null
 
   return (
     <div ref={cardRef}
@@ -273,6 +287,34 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
                 : 'An agent merges the prerequisites onto HEAD on its own branch and fixes the conflicts. Charged to this ticket; your checkout is not touched.'}
               className='text-[11px] px-2 py-1 rounded bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-40'>
               Resolve conflicts
+            </button>
+          )}
+        </div>
+      )}
+
+      {(ticket.triageable || ticket.diagnosing) && (
+        <div className='mt-2 space-y-1.5'>
+          {ticket.diagnosing ? (
+            <p className='text-[11px] text-gray-400'>Diagnosing — reading the run’s log and history…</p>
+          ) : diagnosis && kind ? (
+            <div className='rounded border border-white/5 bg-white/[0.02] px-2 py-1.5 space-y-1'>
+              <div className='flex items-center gap-2'>
+                <span className={'text-[10px] px-1.5 py-0.5 rounded font-semibold ' + kind.tone}>
+                  {kind.label}
+                </span>
+                <span className='text-[10px] text-gray-600'>triage</span>
+              </div>
+              <p className='text-xs text-gray-400'>{diagnosis.summary}</p>
+              <p className='text-xs text-gray-300'>
+                <span className='text-gray-500'>Next step: </span>{diagnosis.next_step}
+              </p>
+            </div>
+          ) : null}
+          {!ticket.diagnosing && (
+            <button disabled={busy} onClick={() => onDiagnose(ticket.id)}
+              title='A local model reads the run’s log, the review and the history and says what kind of failure this is. Costs nothing, moves nothing.'
+              className='text-[11px] px-2 py-1 rounded bg-white/5 text-gray-300 hover:bg-white/10 disabled:opacity-40'>
+              {diagnosis ? 'Diagnose again' : 'Diagnose failure'}
             </button>
           )}
         </div>
@@ -529,7 +571,7 @@ export default function ProjectTasks() {
   // Planning, builds and the review a landed build starts all finish out of
   // band; poll while any of them is live.
   const live = planning || tickets.some(t => t.status === 'in_progress'
-    || (t.awaiting_review && !t.review_stopped) || t.resolving)
+    || (t.awaiting_review && !t.review_stopped) || t.resolving || t.diagnosing)
   useEffect(() => {
     if (!live) return
     const iv = setInterval(load, 4000)
@@ -684,7 +726,8 @@ export default function ProjectTasks() {
                       onBudget={(tid, amount) => act(tid, () => setTicketBudget(tid, amount))}
                       onArea={(tid, area) => act(tid, () => setTicketArea(tid, area))}
                       onReview={tid => act(tid, () => reviewTicket(tid))}
-                      onResolve={tid => act(tid, () => resolveConflicts(tid))} />
+                      onResolve={tid => act(tid, () => resolveConflicts(tid))}
+                      onDiagnose={tid => act(tid, () => diagnoseTicket(tid))} />
                   ))}
             </div>
           ))}
