@@ -55,6 +55,12 @@ def posts(monkeypatch):
 def webhook(monkeypatch):
     monkeypatch.setattr(config.settings, "discord_webhook_url", WEBHOOK)
     monkeypatch.setattr(config.settings, "discord_notify_user_id", "")
+    # The message carries a dashboard link, and where the dashboard is comes
+    # from the environment's own config. Pin it, so what the link looks like
+    # is a property of the code and not of whoever's .env ran the suite.
+    monkeypatch.setattr(config.settings, "dashboard_url", "")
+    monkeypatch.setattr(config.settings, "dashboard_host", "127.0.0.1")
+    monkeypatch.setattr(config.settings, "dashboard_port", 9000)
     return config.settings
 
 

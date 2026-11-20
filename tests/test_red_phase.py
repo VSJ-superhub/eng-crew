@@ -274,3 +274,134 @@ def test_red_phase_timeout_is_reported_as_it_is_today():
 
     assert result.status == SKIPPED
     assert "timed out after 7s" in result.output
+
+
+# --- inline tests inside changed source files ---------------------------
+#
+# Rust keeps its unit tests in a `#[cfg(test)]` module inside the source
+# file, so path-based detection sees a run that wrote twenty tests as a run
+# that wrote none. The untested-criteria check reads the added lines instead.
+
+RUST_SOURCE = "pub fn compute() -> i32 {\n    1\n}\n"
+RUST_INLINE_TESTS = """
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_is_one() {
+        assert_eq!(compute(), 1);
+    }
+
+    #[tokio::test]
+    async fn compute_is_one_async() {
+        assert_eq!(compute(), 1);
+    }
+}
+"""
+
+
+def _rust_repo() -> Path:
+    """A git repo with a committed Rust source file and no tests in it."""
+    root = Path(tempfile.mkdtemp(prefix="engcrew_rust_"))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+    (root / "Cargo.toml").write_text("[package]\nname = \"p\"\n", encoding="utf-8")
+    _write(root, "core/src/project.rs", RUST_SOURCE)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
+    return root
+
+
+def test_inline_rust_tests_in_a_changed_source_are_found() -> None:
+    """Criterion 1: #[test]/#[tokio::test] added to a .rs source counts."""
+    root = _rust_repo()
+    try:
+        _write(root, "core/src/project.rs", RUST_SOURCE + RUST_INLINE_TESTS)
+        assert verify.inline_test_sources(root) == ["core/src/project.rs"]
+    finally:
+        _cleanup(root)
+
+
+def test_a_changed_rust_source_with_no_test_functions_is_not_a_test() -> None:
+    """Criterion 2: source changes alone stay untested."""
+    root = _rust_repo()
+    try:
+        _write(root, "core/src/project.rs", "pub fn compute() -> i32 {\n    2\n}\n")
+        assert verify.inline_test_sources(root) == []
+    finally:
+        _cleanup(root)
+
+
+def test_inline_tests_that_already_existed_do_not_count() -> None:
+    """Criterion 3: detection reads the lines the run added, not the file."""
+    root = Path(tempfile.mkdtemp(prefix="engcrew_rust_"))
+    try:
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+        _write(root, "core/src/project.rs", RUST_SOURCE + RUST_INLINE_TESTS)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
+
+        _write(
+            root,
+            "core/src/project.rs",
+            "pub fn compute() -> i32 {\n    2\n}\n" + RUST_INLINE_TESTS,
+        )
+        assert verify.inline_test_sources(root) == []
+    finally:
+        _cleanup(root)
+
+
+def test_an_untracked_rust_file_with_inline_tests_counts() -> None:
+    root = _rust_repo()
+    try:
+        _write(root, "core/src/extra.rs", RUST_SOURCE + RUST_INLINE_TESTS)
+        assert verify.inline_test_sources(root) == ["core/src/extra.rs"]
+    finally:
+        _cleanup(root)
+
+
+def test_a_test_attribute_lookalike_is_not_a_test() -> None:
+    root = _rust_repo()
+    try:
+        _write(
+            root,
+            "core/src/project.rs",
+            RUST_SOURCE + "\n#[test_case(1)]\nfn helper() {}\n",
+        )
+        assert verify.inline_test_sources(root) == []
+    finally:
+        _cleanup(root)
+
+
+def test_the_red_phase_still_replays_only_path_identified_tests() -> None:
+    """Criterion 4: inline tests never stage a source file into the base tree."""
+    root = _repo()
+    try:
+        _write(root, "core/src/project.rs", RUST_SOURCE + RUST_INLINE_TESTS)
+        assert new_test_files(root) == []
+        assert verify_red(root, timeout=120).status == SKIPPED
+    finally:
+        _cleanup(root)
+
+
+def test_path_identified_rust_tests_are_detected_as_before() -> None:
+    """Criterion 5: *_test.rs and tests/ keep being found by path."""
+    root = _rust_repo()
+    try:
+        _write(root, "core/src/project_test.rs", RUST_INLINE_TESTS)
+        _write(root, "tests/integration.rs", RUST_INLINE_TESTS)
+        assert new_test_files(root) == ["core/src/project_test.rs", "tests/integration.rs"]
+    finally:
+        _cleanup(root)
+
+
+def test_inline_detection_on_a_non_repo_is_empty_not_an_error() -> None:
+    root = Path(tempfile.mkdtemp(prefix="engcrew_norepo_"))
+    try:
+        assert verify.inline_test_sources(root) == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

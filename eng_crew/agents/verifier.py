@@ -250,17 +250,25 @@ class VerifierAgent(BaseAgent):
 
         Only asked of projects that have a test suite: with nowhere to put a
         test, "no tests" is not the builder skipping the step.
+
+        A test counts whether it arrived as a test file or as a `#[cfg(test)]`
+        module inside a source file the run changed — Rust writes most of its
+        unit tests the second way.
         """
         if not tickets.acceptance_criteria_of(state.get("raw_task", "")):
             return False
+        base = self._base(state)
         try:
             if not any(c.kind == "test" for c in verify_mod.detect_checks(project_path)):
                 return False
-            changed = verify_mod.new_test_files(project_path, self._base(state))
+            changed = verify_mod.new_test_files(project_path, base)
+            if [p for p in changed if p.rsplit("/", 1)[-1] != "conftest.py"]:
+                return False
+            inline = verify_mod.inline_test_sources(project_path, base)
         except Exception as exc:  # an unanswerable question never fails the gate
             print(f"[verify] untested-criteria check errored: {exc}", file=sys.stderr)
             return False
-        return not [p for p in changed if p.rsplit("/", 1)[-1] != "conftest.py"]
+        return not inline
 
     def _base(self, state: TeamState) -> str:
         """The commit this run started from; HEAD for runs that never recorded one.

@@ -798,6 +798,53 @@ def changed_paths(project_path: str | Path, base: str = "HEAD") -> list[str]:
     return sorted(p for p in paths if (root / p).is_file())
 
 
+def added_lines(project_path: str | Path, base: str = "HEAD") -> dict[str, list[str]]:
+    """The lines this working tree added since ``base``, per repo-relative path.
+
+    Companion to :func:`changed_paths` for a question a path cannot answer:
+    *what* did the run write into a file it already had. An untracked file is
+    wholly new, so every line of it is an added line. Removed lines and
+    deleted files are omitted.
+    """
+    root = repo_root(project_path)
+    added: dict[str, list[str]] = {}
+
+    # --unified=0 drops the context lines, so every "+" line is really new.
+    diff = _git(
+        ["diff", "--unified=0", "--no-color", "--diff-filter=d", base],
+        cwd=root,
+    )
+    current: list[str] | None = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].strip()
+            if path == "/dev/null":
+                current = None
+            else:
+                if path.startswith('"') and path.endswith('"'):
+                    path = path[1:-1]
+                rel = path[2:] if path[:2] in ("a/", "b/") else path
+                current = added.setdefault(rel, [])
+        elif line.startswith(("diff --git ", "--- ", "index ", "@@ ")):
+            continue
+        elif current is not None and line.startswith("+"):
+            current.append(line[1:])
+
+    for line in _git(["status", "--porcelain", "-uall"], cwd=root).splitlines():
+        if not line.startswith("?? "):
+            continue
+        rel = line[3:].strip().strip('"')
+        full = root / rel
+        if not full.is_file():
+            continue
+        try:
+            added[rel] = full.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            log.info("added_lines: could not read %s (%s)", rel, exc)
+
+    return added
+
+
 def create_detached_worktree(
     project_path: str | Path,
     base: str = "HEAD",

@@ -13,6 +13,8 @@ Three things here are load-bearing:
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from eng_crew import tickets, tracker, verify
@@ -150,7 +152,7 @@ CRITERIA_TASK = tickets.task_text(
 
 
 @pytest.fixture
-def green_gate(monkeypatch, tmp_path):
+def green_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inline: list[str]) -> list[str]:
     """A verifier whose checks pass, with the test-file answer under test control."""
     changed: list[str] = []
     monkeypatch.setattr(verify, "verify", lambda *a, **k: verify.VerificationResult(
@@ -161,7 +163,14 @@ def green_gate(monkeypatch, tmp_path):
     monkeypatch.setattr(verify, "detect_checks", lambda *a, **k: [
         verify.Check("pytest", ["pytest"], "test")])
     monkeypatch.setattr(verify, "new_test_files", lambda *a, **k: list(changed))
+    monkeypatch.setattr(verify, "inline_test_sources", lambda *a, **k: list(inline))
     return changed
+
+
+@pytest.fixture
+def inline() -> list[str]:
+    """Source files the gate should see inline tests in, under test control."""
+    return []
 
 
 def _gate(task: str, mode: str = verify.RED_STRICT) -> dict:
@@ -199,6 +208,41 @@ def test_the_gate_looks_for_tests_from_the_run_base_commit(green_gate, monkeypat
 def test_a_conftest_alone_does_not_count_as_a_test(green_gate):
     green_gate.append("tests/conftest.py")
     assert _gate(CRITERIA_TASK)["verification_passed"] is False
+
+
+def test_inline_tests_in_a_changed_source_satisfy_the_gate(
+    green_gate: list[str], inline: list[str]
+) -> None:
+    """A Rust run whose tests live in a #[cfg(test)] module is not untested."""
+    inline.append("core/src/project.rs")
+    out = _gate(CRITERIA_TASK)
+    assert out["verification_passed"] is True
+    assert "added no tests" not in out["verification_summary"]
+
+
+def test_source_changes_without_inline_tests_still_fail_the_gate(
+    green_gate: list[str], inline: list[str]
+) -> None:
+    out = _gate(CRITERIA_TASK)
+    assert out["verification_passed"] is False
+    assert "added no tests" in out["verification_summary"]
+
+
+def test_inline_detection_reads_from_the_run_base_commit(
+    green_gate: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = {}
+
+    def inline_sources(path: str, base: str = "HEAD") -> list[str]:
+        seen["base"] = base
+        return ["core/src/project.rs"]
+
+    monkeypatch.setattr(verify, "inline_test_sources", inline_sources)
+    out = VerifierAgent(Settings()).run(
+        {"raw_task": CRITERIA_TASK, "project_path": ".", "run_id": 0, "base_commit": "abc123"}
+    )
+    assert out["verification_passed"] is True
+    assert seen["base"] == "abc123"
 
 
 def test_a_bare_task_with_no_new_tests_still_passes(green_gate):

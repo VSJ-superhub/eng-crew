@@ -846,6 +846,57 @@ def new_test_files(project_path: str | Path, base: str = "HEAD") -> list[str]:
     ]
 
 
+# ----------------------------------------------------------------------
+# Tests that live inside a source file
+#
+# Rust keeps its unit tests in a `#[cfg(test)]` module in the file under
+# test, so a run can write twenty tests without touching a single path
+# `is_test_path` recognises. Asking "did this run add any tests?" by path
+# alone failed such a run as untested. So read the lines the run *added*
+# and look for test functions in them.
+#
+# This feeds the untested-criteria check only. The red phase still replays
+# path-identified test files: copying a source file into the pre-change
+# checkout would carry the implementation along with the test, which is
+# the one thing that phase must not do.
+# ----------------------------------------------------------------------
+
+# `#[test]`, `#[tokio::test]`, `#[tokio::test(flavor = "...")]`,
+# `#[actix_web::test]` — but not `#[test_case(1)]`, which is not a test.
+_RUST_TEST_ATTR = re.compile(r"#\s*\[\s*(?:[A-Za-z0-9_]+\s*::\s*)*test\s*(?:\]|\()")
+
+# Per file extension, what an added test function looks like in that language.
+_INLINE_TEST_MARKERS = {
+    ".rs": _RUST_TEST_ATTR,
+}
+
+
+def inline_test_sources(project_path: str | Path, base: str = "HEAD") -> list[str]:
+    """Source files this run added inline test functions to.
+
+    Only the added lines count, so tests the file already carried are not
+    this run's. Files `is_test_path` already recognises are left out: they
+    are counted by path, and counting them twice would say nothing new.
+    """
+    from . import git_skill
+
+    try:
+        added = git_skill.added_lines(project_path, base)
+    except Exception as exc:  # not a repo, git missing, detached weirdness
+        log.info("inline tests: cannot read added lines (%s)", exc)
+        return []
+
+    found = []
+    for rel, lines in added.items():
+        rel_posix = rel.replace("\\", "/")
+        if is_test_path(rel_posix):
+            continue
+        marker = _INLINE_TEST_MARKERS.get(Path(rel_posix).suffix.lower())
+        if marker and any(marker.search(line) for line in lines):
+            found.append(rel_posix)
+    return sorted(found)
+
+
 def _copy_into(worktree: Path, project_root: Path, rel_paths: list[str]) -> list[str]:
     """Copy the run's versions of these files over the pre-change checkout."""
     copied = []
