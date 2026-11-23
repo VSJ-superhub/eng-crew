@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -96,24 +97,118 @@ def _feed(stdin, text: str) -> None:
             pass
 
 
-def tool_target(block: dict) -> str:
+#: How much of a target a traced row keeps. Long enough that a real command —
+#: a pytest invocation naming a few files, a pnpm script with its flags — is
+#: read rather than guessed at.
+MAX_TARGET_CHARS = 200
+
+#: How much of a target the one-line progress text keeps. That line lands in
+#: the runs table and in Discord, where a long line is worse than a short one.
+PROGRESS_TARGET_CHARS = 60
+
+#: The tools whose target is a shell command rather than a path or a pattern.
+_SHELL_TOOLS = {"bash", "powershell", "shell"}
+
+# `cd <worktree> && …`, `cd <worktree>; …`, `Set-Location <worktree>; …`: the
+# builder puts one of these in front of nearly every command it runs, because
+# the shell it is given is not the run's worktree. It is the same path on every
+# row, it says nothing about the call, and at 60 characters it was the whole
+# target.
+_CD_PREFIX = re.compile(
+    r"""^\s*
+        (?:cd|chdir|Set-Location|sl|pushd)\s+   # the change-directory verb
+        (?:"[^"]*"|'[^']*'|[^\s;&|]+)           # its argument, quoted or bare
+        \s*(?:&&|\|\||;|&)\s*                   # the separator before the work
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+# A heredoc. Everything after the first line is a script, not the command.
+_HEREDOC = re.compile(r"""<<-?\s*(?:["']|\\|\w)""")
+
+# A variable whose name says its value is a credential. The value goes; the
+# name stays, because *which* credential the command needed is the readable
+# part. Matched without regard to case, so `--api-key=…` is covered too.
+_SECRET_ASSIGNMENT = re.compile(
+    r"""(?P<name>[A-Za-z_][A-Za-z0-9_]*
+                 (?:KEY|TOKEN|SECRET|PASSWORD)
+                 [A-Za-z0-9_]*)
+        \s*=\s*
+        (?P<value>"[^"]*"|'[^']*'|[^\s;&|]+)
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+def _path_variants(path: str) -> list[str]:
+    """One directory spelled every way a command could carry it."""
+    seen: list[str] = []
+    for form in (path, path.replace("\\", "/"), path.replace("/", "\\")):
+        form = form.rstrip("/\\")
+        if form and form not in seen:
+            seen.append(form)
+    return seen
+
+
+def _shorten_paths(text: str, cwd: str) -> str:
+    """The run's own worktree path, wherever it appears, read as `.`."""
+    for form in _path_variants(cwd):
+        text = re.sub(re.escape(form), ".", text, flags=re.IGNORECASE)
+    return text
+
+
+def clean_command(command: str, cwd: str = "") -> str:
+    """A shell command as it is worth recording: the work, not the plumbing.
+
+    Drops the leading change-directory prefix, shortens the run's own worktree
+    path to `.`, keeps only the first line of a heredoc, and redacts the value
+    of any variable whose name says it is a credential.
+    """
+    text = str(command)
+
+    # The prefix can be stacked (`cd x && cd y && …`); take them all.
+    for _ in range(3):
+        shorter = _CD_PREFIX.sub("", text, count=1)
+        if shorter == text:
+            break
+        text = shorter
+
+    if _HEREDOC.search(text):
+        text = text.split("\n", 1)[0]
+
+    if cwd:
+        text = _shorten_paths(text, cwd)
+
+    return _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group('name')}=***", text)
+
+
+def tool_target(block: dict[str, Any], cwd: str = "",
+                limit: int = MAX_TARGET_CHARS) -> str:
     """What one tool_use block acted on: the file, the command, the pattern.
 
     The single place this is derived, so a progress line, a traced row and the
     run page all name the same thing. '' when the tool took nothing worth
-    naming.
+    naming. ``cwd`` is the run's worktree, which reads as `.` in the result.
     """
     inp = block.get("input") or {}
     if not isinstance(inp, dict):
         return ""
-    target = (
-        inp.get("file_path")
-        or inp.get("pattern")
-        or inp.get("command")
-        or inp.get("description")
-        or ""
-    )
-    return str(target).replace("\n", " ")[:60].strip()
+    command = inp.get("command")
+    name = str(block.get("name") or "").lower()
+    if command and (name in _SHELL_TOOLS or not inp.get("file_path")):
+        target = clean_command(command, cwd)
+    else:
+        target = str(
+            inp.get("file_path")
+            or inp.get("pattern")
+            or command
+            or inp.get("description")
+            or ""
+        )
+        if cwd:
+            target = _shorten_paths(target, cwd)
+
+    return " ".join(target.split())[:limit].strip()
 
 
 def narration_text(evt: dict) -> str:
@@ -133,11 +228,12 @@ def narration_text(evt: dict) -> str:
     return "\n".join(t for t in said if t)[:2000]
 
 
-def summarize_event(evt: dict) -> str:
+def summarize_event(evt: dict[str, Any], cwd: str = "") -> str:
     """One human-readable progress line for a stream event, '' if uninteresting.
 
     Kept deliberately terse: this text lands in the runs table and the dashboard,
-    where a long line is worse than no line.
+    where a long line is worse than no line. The traced row keeps more of the
+    same target (MAX_TARGET_CHARS); this line keeps PROGRESS_TARGET_CHARS.
     """
     etype = evt.get("type")
 
@@ -149,7 +245,8 @@ def summarize_event(evt: dict) -> str:
         for block in blocks:
             if block.get("type") == "tool_use":
                 name = block.get("name", "tool")
-                return f"{name}: {tool_target(block)}".strip().rstrip(":")
+                target = tool_target(block, cwd, limit=PROGRESS_TARGET_CHARS)
+                return f"{name}: {target}".strip().rstrip(":")
         for block in blocks:
             if block.get("type") == "text":
                 text = (block.get("text") or "").strip().replace("\n", " ")
@@ -194,7 +291,9 @@ class ToolCallTimeline:
     A call still open when the stream ends is reported as `incomplete`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, cwd: str = "") -> None:
+        # The run's worktree, so a command naming it reads as `.`.
+        self._cwd = cwd
         # tool_use_id -> (tool name, what it acted on, monotonic start,
         # wall-clock start)
         self._open: dict[str, tuple[str, str, float, str]] = {}
@@ -207,7 +306,7 @@ class ToolCallTimeline:
                 if block.get("type") == "tool_use" and block.get("id"):
                     self._open[str(block["id"])] = (
                         str(block.get("name") or "tool"),
-                        tool_target(block),
+                        tool_target(block, self._cwd),
                         time.monotonic(),
                         _utcnow(),
                     )
@@ -362,7 +461,7 @@ class ClaudeCLIProvider(Provider):
             "got_result": False,
             "is_error": False,
         }
-        timeline = ToolCallTimeline()
+        timeline = ToolCallTimeline(cwd)
 
         try:
             for evt in self._stream(cmd, cwd, prompt):
