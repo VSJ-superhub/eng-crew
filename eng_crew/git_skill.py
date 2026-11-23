@@ -307,6 +307,62 @@ def head_commit(project_path: str | Path) -> str:
     return _git(["rev-parse", "HEAD"], cwd=repo_root(project_path))
 
 
+def rev_parse(project_path: str | Path, ref: str) -> str | None:
+    """Full SHA of ``ref``, or None when this repo has no such ref.
+
+    "Is there a branch called that?" and "what commit is it?" are one question
+    for anything asking whether a branch's work has landed, so they are one
+    call. Raises :class:`GitError` only when git itself failed — a ref that is
+    simply not there is an answer, not a failure.
+    """
+    root = Path(project_path).expanduser().resolve()
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        cwd=root, capture_output=True, encoding="utf-8", errors="replace",
+    )
+    sha = (result.stdout or "").strip()
+    if result.returncode == 0 and sha:
+        return sha
+    if result.returncode == 1 and not (result.stderr or "").strip():
+        return None             # --quiet: "no such ref", which is an answer
+    raise GitError((result.stderr or result.stdout or "").strip()
+                   or f"git rev-parse {ref} failed")
+
+
+#: Field and record separators for a --format that has to carry a whole commit
+#: message: anything a human would type is fair game inside one.
+_FIELD = "\x1f"
+_RECORD = "\x1e"
+
+
+def search_commits(project_path: str | Path, ref: str, patterns: list[str],
+                   *, limit: int = 500) -> list[tuple[str, str]]:
+    """``(sha, message)`` for commits on ``ref`` matching any of ``patterns``.
+
+    How a run's own commit is found wherever it ended up — on the branch, on
+    the trunk after a merge, or as the squashed commit that carries its
+    message. The patterns are extended regular expressions and git ORs them,
+    so one call answers for every run a sweep is asking about rather than one
+    git process per ticket.
+    """
+    if not patterns:
+        return []
+    root = Path(project_path).expanduser().resolve()
+    out = _git(
+        ["log", f"--max-count={int(limit)}",
+         f"--format=%H{_FIELD}%B{_RECORD}", "--extended-regexp",
+         *[f"--grep={p}" for p in patterns], ref],
+        cwd=root,
+    )
+    found: list[tuple[str, str]] = []
+    for record in out.split(_RECORD):
+        sha, _, message = record.partition(_FIELD)
+        sha = sha.strip()
+        if sha:
+            found.append((sha, message))
+    return found
+
+
 def default_worktree_dir(project_path: str | Path) -> Path:
     """Where worktrees live: a sibling of the repo, never inside it.
 

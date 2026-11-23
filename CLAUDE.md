@@ -24,7 +24,29 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   ticket it attempts.
 - There are no sprints. Tickets form one continuous queue ordered by priority,
   bounded by a WIP limit (`ENG_CREW_WIP_LIMIT`, default 3) on how many are in
-  flight (in_progress/in_review/in_qa) per project.
+  flight (in_progress/in_review/in_qa) per project. A project is one project
+  however its path is spelled: the WIP count and every per-project ticket
+  query match forward slashes, backslashes, a trailing separator and — on
+  Windows — any letter case (`tracker.project_path_clause`), because a path
+  spelled two ways used to count one project's tickets as two.
+- A ticket whose work somebody merged by hand is shipped by eng-crew itself
+  (`eng_crew/shipping.py`), so it stops holding a WIP slot for ever. A ticket
+  in in_review, in_qa or done ships when its run's commit is reachable from
+  the project's default branch (main or master, local or origin), or when a
+  commit on that branch carries the run's `Run <id>` line — which is what
+  survives a squash merge or a cherry-pick. It goes up the lifecycle through
+  `tickets.move`, with the actor `system` and a note naming the commit, so the
+  retro and the history are the same as a person's ship; nobody is pushed
+  about it, because the person it would reach is the one who did the merging.
+  A ticket whose work is not on the default branch is left exactly where it
+  was. The check runs by itself wherever a project's tickets are listed (the
+  dashboard's queue, `tickets.board`, `tickets.queue`, `tickets.roadmap`),
+  rate-limited to one git check per project per
+  `ENG_CREW_SHIPPED_CHECK_INTERVAL_SECONDS` (60) so a page load does not run
+  git, and on demand with `eng-crew shipped <project>`. It is read-only about
+  git and best-effort: a project that is not a repository, that has no main
+  branch, or whose git command fails is skipped with a log line and no ticket
+  changes.
 - A ticket can record the tickets it waits on (`depends_on`, parsed and
   enforced in `eng_crew/tickets.py`). A prerequisite counts as met once it is
   `done` or `shipped`. The planner emits dependencies between the tickets it

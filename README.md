@@ -122,6 +122,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_DASHBOARD_PORT` | `9000` | Dashboard port |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
+| `ENG_CREW_SHIPPED_CHECK_INTERVAL_SECONDS` | `60` | How often a ticket listing may check git for work merged by hand |
 | `ENG_CREW_CODER_PARALLELISM` | `2` | Number of parallel coder agents (1–8) |
 | `ENG_CREW_DATA_DIR` | `.eng-crew` in a checkout, else `~/.eng-crew` | Directory for the database, logs, and run artifacts |
 | `ENG_CREW_HOME` | `~/.eng-crew` | Where an installed eng-crew looks for `.env` and keeps data |
@@ -173,7 +174,12 @@ backlog -> ready -> in_progress -> in_review -> in_qa -> done -> shipped
   evidence about the work. The ticket stays in `in_review` and its history says
   the review was **unavailable** and why, rather than recording a verdict
   nothing actually reached.
-- **`done -> shipped` is a human action.** No eng-crew actor can make that move.
+- **`done -> shipped` is a human action.** No agent decides a ticket is live.
+  eng-crew makes that move in one case only, and it is still the person's act:
+  when a ticket's run has been merged into the project's default branch, the
+  ticket is shipped with a note naming the commit, so it stops holding a WIP
+  slot. The ticket listings run that check themselves (rate-limited), and
+  `eng-crew shipped /path/to/project` runs it now.
 - **There are no sprints.** Tickets form one continuous queue ordered by
   priority; `ENG_CREW_WIP_LIMIT` bounds how many are in flight at once. Nothing
   enters `in_progress` past the limit.
@@ -183,6 +189,7 @@ Planning a project produces tickets — it does not build the goal text:
 ```bash
 # On the dashboard: open a project -> "Plan project"
 eng-crew queue  /path/to/project        # see the queue and the WIP count
+eng-crew shipped /path/to/project       # ship the tickets already merged into main
 eng-crew ticket 42                      # build one ticket
 ```
 

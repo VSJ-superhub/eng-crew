@@ -10,6 +10,9 @@ is the ticket's build with the base branch intact.
 """
 from __future__ import annotations
 
+import subprocess
+from typing import Any
+
 import pytest
 
 from eng_crew import dispatch, git_skill, manager, tickets, tracker
@@ -32,6 +35,14 @@ def project(tmp_path):
     return root
 
 
+_REAL_POPEN = subprocess.Popen
+
+
+def _is_git(cmd: Any) -> bool:
+    """A read-only git query, not a build being launched."""
+    return bool(cmd) and str(cmd[0]).lower().replace(".exe", "").endswith("git")
+
+
 @pytest.fixture
 def launched(monkeypatch):
     """Capture the build command instead of running it. Set .fail to break it."""
@@ -42,6 +53,12 @@ def launched(monkeypatch):
             self.fail = False
 
         def __call__(self, cmd, **kwargs):
+            if _is_git(cmd):
+                # Listing a project's tickets asks git whether any of them
+                # have been merged by hand (eng_crew/shipping.py). A read-only
+                # query is not a build, so it goes to the real git and is not
+                # recorded as a launch.
+                return _REAL_POPEN(cmd, **kwargs)
             if self.fail:
                 raise OSError("no such executable")
             self.calls.append(list(cmd))

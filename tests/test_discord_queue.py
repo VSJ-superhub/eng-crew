@@ -11,6 +11,9 @@ functions tested below.
 """
 from __future__ import annotations
 
+import subprocess
+from typing import Any
+
 import pytest
 
 from eng_crew import budget, dispatch, tickets, tracker
@@ -45,12 +48,22 @@ def project(tmp_path):
 
 @pytest.fixture
 def launched(monkeypatch):
-    """Capture the build command instead of running it."""
+    """Capture the build command instead of running it.
+
+    A read-only `git` query passes through to the real git: listing a
+    project's tickets asks it whether any of them have been merged by hand
+    (eng_crew/shipping.py), and that is not a build being launched.
+    """
+    real_popen = subprocess.Popen
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        dispatch.subprocess, "Popen",
-        lambda cmd, **kw: calls.append(list(cmd)) or object(),
-    )
+
+    def launcher(cmd: Any, **kw: Any) -> Any:
+        if cmd and str(cmd[0]).lower().replace(".exe", "").endswith("git"):
+            return real_popen(cmd, **kw)
+        calls.append(list(cmd))
+        return object()
+
+    monkeypatch.setattr(dispatch.subprocess, "Popen", launcher)
     return calls
 
 

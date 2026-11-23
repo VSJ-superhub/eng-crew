@@ -1664,17 +1664,51 @@ def get_ticket_events(ticket_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def path_variants(project_path: str) -> list[str]:
+    """Every spelling of a path that names the same project.
+
+    The same project arrives spelled "C:/x/y" from the dashboard, "C:\\x\\y"
+    from a Windows CLI, and with a trailing separator from whatever joined a
+    path onto it. Stored rows keep whichever spelling filed them, so a query
+    comparing the string exactly counts one project as two — and the WIP limit
+    then refuses work on behalf of tickets it cannot see.
+    """
+    raw = str(project_path or "").strip()
+    if not raw:
+        return [""]
+    trimmed = raw.rstrip("/\\") or raw
+    forms = {raw}
+    for core in (trimmed, trimmed.replace("\\", "/"), trimmed.replace("/", "\\")):
+        forms.update({core, core + "/", core + "\\"})
+    return sorted(forms)
+
+
+def project_path_clause(project_path: str,
+                        column: str = "project_path") -> tuple[str, list[str]]:
+    """SQL matching ``column`` against every spelling of one project path.
+
+    Returns the parenthesised condition and its parameters. Letter case is
+    folded only where the filesystem folds it (Windows): on Linux "/a/One"
+    and "/a/one" really are two directories.
+    """
+    variants = path_variants(project_path)
+    collate = " COLLATE NOCASE" if os.path.normcase("A") == "a" else ""
+    clause = "(" + " OR ".join(f"{column}=?{collate}" for _ in variants) + ")"
+    return clause, variants
+
+
 def count_tickets_in_flight(project_path: str) -> int:
     """How many of a project's tickets currently hold a WIP slot."""
     from .tickets import IN_FLIGHT
 
     placeholders = ",".join("?" * len(IN_FLIGHT))
+    where, params = project_path_clause(project_path)
     con = _connect()
     row = con.execute(
         f"""SELECT COUNT(*) FROM backlog_items
-            WHERE project_path=? AND COALESCE(type,'') != 'subtask'
+            WHERE {where} AND COALESCE(type,'') != 'subtask'
               AND status IN ({placeholders})""",
-        (project_path, *IN_FLIGHT),
+        (*params, *IN_FLIGHT),
     ).fetchone()
     return int(row[0]) if row else 0
 
@@ -1683,10 +1717,11 @@ def list_ready_tickets(project_path: str, limit: int | None = None) -> list[dict
     """The continuous queue: tickets in `ready`, highest priority first."""
     from .tickets import READY
 
-    query = ("SELECT * FROM backlog_items WHERE project_path=? AND status=?"
+    where, path_params = project_path_clause(project_path)
+    query = (f"SELECT * FROM backlog_items WHERE {where} AND status=?"
              " AND COALESCE(type,'') != 'subtask'"
              " ORDER BY priority ASC, created_at ASC, id ASC")
-    params: list = [project_path, READY]
+    params: list = [*path_params, READY]
     if limit is not None:
         query += " LIMIT ?"
         params.append(limit)
@@ -1732,9 +1767,10 @@ def get_ticket_run(ticket_id: int) -> dict | None:
 
 def list_project_tickets(project_path: str, status: str | None = None) -> list[dict]:
     """Every ticket for a project — subtasks excluded."""
-    query = ("SELECT * FROM backlog_items WHERE project_path=?"
+    where, path_params = project_path_clause(project_path)
+    query = (f"SELECT * FROM backlog_items WHERE {where}"
              " AND COALESCE(type,'') != 'subtask'")
-    params: list = [project_path]
+    params: list = [*path_params]
     if status:
         query += " AND status=?"
         params.append(status)
@@ -1752,7 +1788,8 @@ def list_backlog_items(status: str = None, project_path: str = None,
             if status:
                 query += " AND status=?"; params.append(status)
             if project_path:
-                query += " AND project_path=?"; params.append(project_path)
+                where, path_params = project_path_clause(project_path)
+                query += f" AND {where}"; params.extend(path_params)
             if type:
                 query += " AND type=?"; params.append(type)
             query += " ORDER BY priority ASC, created_at ASC"
@@ -2020,8 +2057,9 @@ def get_project(project_id: int) -> dict | None:
 
 
 def get_project_by_path(project_path: str) -> dict | None:
+    where, params = project_path_clause(project_path)
     con = _connect()
-    row = con.execute("SELECT * FROM projects WHERE project_path=?", (project_path,)).fetchone()
+    row = con.execute(f"SELECT * FROM projects WHERE {where}", params).fetchone()
     return _project_row(row) if row else None
 
 

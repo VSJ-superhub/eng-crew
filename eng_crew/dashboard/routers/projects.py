@@ -346,7 +346,13 @@ async def api_project_queue(project_id: int):
     p = get_project(project_id)
     if not p:
         return JSONResponse({"error": "not found"}, status_code=404)
-    from ... import resolve, review, triage
+    from ... import resolve, review, shipping, triage
+
+    # A ticket whose run somebody merged by hand is shipped before the cards
+    # are built, so it stops showing as in flight and gives its WIP slot back.
+    # Rate-limited (:func:`eng_crew.shipping.sweep`): polling this endpoint
+    # does not mean a git process per request.
+    shipping.sweep(p["project_path"])
 
     def diagnosis_fields(t: dict) -> dict:
         # Only a ticket failing *now* carries a diagnosis: one about a failure
