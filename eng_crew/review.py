@@ -498,6 +498,15 @@ def _note(verdict: str, reasons: str) -> str:
     return f"{_NOTE_PREFIX} {verdict} — {reasons}".strip()
 
 
+#: Why a review stopped when the run's branch yielded nothing to read: no
+#: branch recorded, a worktree already swept away, or a diff that came back
+#: empty. Nothing was judged, so no verdict is recorded.
+EMPTY_DIFF = (
+    "the run's diff is empty — there is nothing to review, so no reviewer was "
+    "asked. Check that the run's branch still exists and carries its commits."
+)
+
+
 #: Tickets with a review running in this process. A second request for the
 #: same ticket — a double click on Run review, a budget raise landing while a
 #: review runs — would see the ticket still waiting and pay for a second
@@ -583,6 +592,13 @@ def _review_ticket(
         diff = run_diff(run, max_chars=max_diff_chars(cfg))
     if files is None:
         files = changed_files(run)
+
+    # No diff is nothing to judge. A reviewer handed an empty diff answers on
+    # the criteria and the prose alone, and that answer reads as a verdict on
+    # the build — so the review stops here instead, and the ticket waits for
+    # one that can see the code.
+    if not (diff or "").strip():
+        raise _unavailable(ticket_id, EMPTY_DIFF)
 
     # Resolving a reviewer and reaching it are the two ways a review simply does
     # not happen. Either way the ticket's history says so, and nothing is judged.

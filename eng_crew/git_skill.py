@@ -732,6 +732,22 @@ def prune_spent_worktrees(
 TRUNCATION_NOTE = "\n... [diff truncated]"
 
 
+def _merged_through(root: Path, branch: str, base: str) -> str | None:
+    """What to read a merged branch's work against, or None if it is not merged.
+
+    Once ``branch`` is merged into ``base`` the merge base *is* the branch tip,
+    so ``base...branch`` is empty — the normal state once somebody merges a
+    run's branch. The branch's work is then read off the merge commit that
+    brought it in, against that merge's first parent: ``base`` as it stood
+    before the merge.
+    """
+    merges = _git(
+        ["rev-list", "--merges", "--ancestry-path", "--reverse", f"{branch}..{base}"],
+        cwd=root,
+    ).split()
+    return f"{merges[0]}^1" if merges else None
+
+
 def branch_diff(
     project_path: str | Path,
     branch: str,
@@ -744,9 +760,17 @@ def branch_diff(
     Three dots, not two: the comparison is against the merge base, so commits
     that landed on ``base`` after the run forked do not show up as the run's
     work. ``max_chars`` truncates, for a reader with a context window.
+
+    A branch already merged into ``base`` falls back to the merge commit's
+    first parent, like :func:`branch_files` — otherwise a review that runs
+    after the merge judges an empty diff.
     """
     root = repo_root(project_path)
     text = _git(["diff", f"{base}...{branch}"], cwd=root)
+    if not text:
+        merged = _merged_through(root, branch, base)
+        if merged:
+            text = _git(["diff", f"{merged}...{branch}"], cwd=root)
     if max_chars and len(text) > max_chars:
         return text[:max_chars] + TRUNCATION_NOTE
     return text
@@ -767,12 +791,9 @@ def branch_files(project_path: str | Path, branch: str, base: str = "HEAD") -> l
     root = repo_root(project_path)
     text = _git(["diff", "--name-only", f"{base}...{branch}"], cwd=root)
     if not text:
-        merges = _git(
-            ["rev-list", "--merges", "--ancestry-path", "--reverse", f"{branch}..{base}"],
-            cwd=root,
-        ).split()
-        if merges:
-            text = _git(["diff", "--name-only", f"{merges[0]}^1...{branch}"], cwd=root)
+        merged = _merged_through(root, branch, base)
+        if merged:
+            text = _git(["diff", "--name-only", f"{merged}...{branch}"], cwd=root)
     return sorted({line.strip() for line in text.splitlines() if line.strip()})
 
 
