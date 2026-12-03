@@ -71,7 +71,8 @@ def test_shipping_writes_a_retro_into_the_lessons_store(db):
     assert len(stored) == 1, "shipping a ticket should leave exactly one retro"
     note = stored[0]
     assert "add pagination to the runs table" in note["title"]
-    assert note["project_path"] == "/proj"
+    # A project path is stored in one spelling, whichever one the caller used.
+    assert note["project_path"] == tracker.normalize_project_path("/proj")
     assert note["lesson"].strip(), "a retro with no lesson teaches nothing"
     assert str(ticket_id) in note["raw_text"]
 
