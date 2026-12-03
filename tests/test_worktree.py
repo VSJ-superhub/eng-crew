@@ -7,13 +7,14 @@ that a run leaves the developer's branch, working tree, and stash alone.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from eng_crew import git_skill
 
 
-def _git(*args, cwd):
+def _git(*args: str, cwd: str | Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
 
 
@@ -202,7 +203,7 @@ def test_branch_diff_reads_non_ascii_changes(repo):
     assert "“v2 — done”" in diff
 
 
-def test_branch_diff_still_reads_the_change_after_the_branch_is_merged(repo):
+def test_branch_diff_still_reads_the_change_after_the_branch_is_merged(repo: Path) -> None:
     """A review can run after somebody merges the run's branch. By then
     base...branch is empty, and the reviewer was handed nothing to judge. The
     branch's work is read off the merge commit's first parent instead."""
@@ -220,7 +221,7 @@ def test_branch_diff_still_reads_the_change_after_the_branch_is_merged(repo):
     assert "feature.py" in diff
 
 
-def test_branch_diff_on_an_unmerged_branch_reads_what_it_always_did(repo):
+def test_branch_diff_on_an_unmerged_branch_reads_what_it_always_did(repo: Path) -> None:
     """The contrast case: nothing about the ordinary path changes."""
     wt = git_skill.create_worktree(repo, "ai-team/unmerged")
     (wt / "feature.py").write_text("FEATURE = 2\n", encoding="utf-8")
