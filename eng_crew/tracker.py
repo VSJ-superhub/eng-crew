@@ -7,8 +7,10 @@ import os
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
@@ -81,6 +83,109 @@ def _alter(conn, sql: str) -> None:
     except sqlite3.OperationalError as e:
         if "duplicate column name" not in str(e).lower():
             print(f"[tracker] MIGRATION WARNING: {sql[:70]}: {e}", file=sys.stderr)
+
+
+# ── Project paths ─────────────────────────────────────────────────────────────
+#
+# Windows gives one directory two spellings — "C:/x" and "C:\x" — and callers
+# pass whichever they have. Stored as-is, a ticket filed with one spelling was
+# invisible to a filter asking with the other, so /api/backlog?project= and the
+# ticket queue missed work. Everything that writes or compares a project path
+# goes through these two functions.
+
+def normalize_project_path(path: str | Path | None) -> str:
+    """The one spelling of a project path that gets stored.
+
+    Separators are folded to the platform's own and the path is collapsed
+    (".." , "." and a trailing separator go). Case is kept: it is what a person
+    reads. An empty or missing path stays empty rather than becoming ".".
+    """
+    if path is None:
+        return ""
+    text = str(path).strip()
+    if not text:
+        return ""
+    return os.path.normpath(text.replace("\\", "/"))
+
+
+def project_path_key(path: str | Path | None) -> str:
+    """The comparison key for a project path: slash style and case folded.
+
+    Both are folded on every platform, exactly as the dashboard frontend does,
+    so the backend and the UI cannot disagree about which project a ticket
+    belongs to. The trade is that two POSIX directories differing only in case
+    — or one with a literal backslash in its name — count as one project. A
+    project path is a checkout root a person typed, so that is a price worth
+    paying for one answer per project.
+    """
+    return normalize_project_path(path).replace("\\", "/").lower()
+
+
+#: Matches `backlog_items.project_path` against :func:`project_path_key`.
+_PATH_KEY_SQL = r"LOWER(REPLACE(project_path, '\', '/'))"
+
+
+def _project_id_for_path(conn: sqlite3.Connection, path: str | Path | None) -> int | None:
+    """The id of the registered project at `path`, however either is spelled."""
+    key = project_path_key(path)
+    if not key:
+        return None
+    for row in conn.execute("SELECT id, project_path FROM projects").fetchall():
+        if project_path_key(row["project_path"]) == key:
+            return int(row["id"])
+    return None
+
+
+def _project_clause(conn: sqlite3.Connection, path: str | Path | None) -> tuple[str, list[Any]]:
+    """SQL matching one project's tickets, by path key or by project_id.
+
+    The id is the stronger match — a ticket linked to the project belongs to it
+    whatever its path says — so both are tried.
+    """
+    params: list[Any] = [project_path_key(path)]
+    clause = f"{_PATH_KEY_SQL} = ?"
+    project_id = _project_id_for_path(conn, path)
+    if project_id is not None:
+        clause += " OR project_id = ?"
+        params.append(project_id)
+    return f"({clause})", params
+
+
+def _backfill_project_paths(conn: sqlite3.Connection) -> int:
+    """Give every existing ticket one spelling of its path, and its project_id.
+
+    Rows written before normalization carry either spelling and most carry no
+    project_id at all. Returns how many rows changed; nothing changes on a
+    second pass.
+    """
+    projects = {
+        project_path_key(r["project_path"]): r["id"]
+        for r in conn.execute("SELECT id, project_path FROM projects").fetchall()
+    }
+    changed = 0
+    for row in conn.execute(
+        "SELECT id, project_path, project_id FROM backlog_items"
+    ).fetchall():
+        raw = row["project_path"]
+        if not raw:
+            continue
+        normalized = normalize_project_path(raw)
+        project_id = row["project_id"] or projects.get(project_path_key(raw))
+        if normalized == raw and project_id == row["project_id"]:
+            continue
+        conn.execute(
+            "UPDATE backlog_items SET project_path=?, project_id=? WHERE id=?",
+            (normalized, project_id, row["id"]),
+        )
+        changed += 1
+    return changed
+
+
+def backfill_project_paths() -> int:
+    """Run the project-path backfill on demand. Returns the rows changed."""
+    with _lock:
+        with _connect() as con:
+            return _backfill_project_paths(con)
 
 
 def _migrate_ticket_statuses(conn) -> None:
@@ -417,6 +522,14 @@ def _init_db() -> None:
                            ORDER BY b.id ASC LIMIT 1
                        ) WHERE ticket_id IS NULL"""
                 )
+            # One spelling per project path, and the project_id that goes with
+            # it, for the rows written before normalization. Idempotent, so it
+            # needs no marker of its own: a database already backfilled gets
+            # one read and no writes.
+            repaired = _backfill_project_paths(_mig)
+            if repaired:
+                print(f"[tracker] normalized the project path of {repaired} ticket(s)",
+                      file=sys.stderr)
             _mig.commit()
             # NB: no close() — the handle is pooled and reused (see _connect).
         except Exception as e:
@@ -583,15 +696,18 @@ def create_run(task_text: str, project_path: str, log_path: str | None = None,
     ``ticket_id`` links the run to the ticket it attempts, so a ticket's history
     includes every run that tried it.
     """
+    # One spelling of the path here too, so a run and its ticket agree about
+    # which project they belong to.
+    project_path = normalize_project_path(project_path) or str(project_path)
     with _lock:
         with _connect() as conn:
             cur = conn.execute(
                 "INSERT INTO runs (task_text, project_path, started_at, log_path, ticket_id) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (task_text, str(project_path), _now(), log_path, ticket_id),
+                (task_text, project_path, _now(), log_path, ticket_id),
             )
             run_id = cur.lastrowid
-    ensure_project(str(project_path))
+    ensure_project(project_path)
     return run_id
 
 
@@ -1466,6 +1582,11 @@ def add_backlog_item(title: str, description: str, project_path: str,
 
     with _lock:
         with _connect() as con:
+            # One spelling of the path, and the registered project it names, so
+            # a filter finds this ticket however the caller asked.
+            project_path = normalize_project_path(project_path)
+            if project_id is None:
+                project_id = _project_id_for_path(con, project_path)
             cur = con.execute(
                 "INSERT INTO backlog_items (title, description, project_path, claude_md_path,"
                 " priority, project_id, type, status, acceptance_criteria, plan_id, budget_usd,"
@@ -1539,7 +1660,7 @@ def set_ticket_area(ticket_id: int, area: str) -> bool:
             return cur.rowcount > 0
 
 
-def get_ticket_dependency_map(ticket_ids=None) -> dict:
+def get_ticket_dependency_map(ticket_ids: Iterable[int] | None = None) -> dict:
     """{ticket id: [ids it depends on]} — the whole dependency graph, or a slice.
 
     Cycle detection needs the edges of tickets it is not looking at, so this
@@ -1562,7 +1683,7 @@ def get_ticket_dependency_map(ticket_ids=None) -> dict:
     }
 
 
-def get_ticket_summaries(ticket_ids) -> dict:
+def get_ticket_summaries(ticket_ids: Iterable[int]) -> dict:
     """{ticket id: {id, title, status}} for the ids that exist."""
     ids = [int(i) for i in ticket_ids]
     if not ids:
@@ -1670,11 +1791,12 @@ def count_tickets_in_flight(project_path: str) -> int:
 
     placeholders = ",".join("?" * len(IN_FLIGHT))
     con = _connect()
+    clause, params = _project_clause(con, project_path)
     row = con.execute(
         f"""SELECT COUNT(*) FROM backlog_items
-            WHERE project_path=? AND COALESCE(type,'') != 'subtask'
+            WHERE {clause} AND COALESCE(type,'') != 'subtask'
               AND status IN ({placeholders})""",
-        (project_path, *IN_FLIGHT),
+        (*params, *IN_FLIGHT),
     ).fetchone()
     return int(row[0]) if row else 0
 
@@ -1683,14 +1805,15 @@ def list_ready_tickets(project_path: str, limit: int | None = None) -> list[dict
     """The continuous queue: tickets in `ready`, highest priority first."""
     from .tickets import READY
 
-    query = ("SELECT * FROM backlog_items WHERE project_path=? AND status=?"
+    con = _connect()
+    clause, params = _project_clause(con, project_path)
+    query = (f"SELECT * FROM backlog_items WHERE {clause} AND status=?"
              " AND COALESCE(type,'') != 'subtask'"
              " ORDER BY priority ASC, created_at ASC, id ASC")
-    params: list = [project_path, READY]
+    params = [*params, READY]
     if limit is not None:
         query += " LIMIT ?"
         params.append(limit)
-    con = _connect()
     return [dict(r) for r in con.execute(query, params).fetchall()]
 
 
@@ -1732,14 +1855,14 @@ def get_ticket_run(ticket_id: int) -> dict | None:
 
 def list_project_tickets(project_path: str, status: str | None = None) -> list[dict]:
     """Every ticket for a project — subtasks excluded."""
-    query = ("SELECT * FROM backlog_items WHERE project_path=?"
+    con = _connect()
+    clause, params = _project_clause(con, project_path)
+    query = (f"SELECT * FROM backlog_items WHERE {clause}"
              " AND COALESCE(type,'') != 'subtask'")
-    params: list = [project_path]
     if status:
         query += " AND status=?"
         params.append(status)
     query += " ORDER BY priority ASC, created_at ASC, id ASC"
-    con = _connect()
     return [dict(r) for r in con.execute(query, params).fetchall()]
 
 
@@ -1752,7 +1875,8 @@ def list_backlog_items(status: str = None, project_path: str = None,
             if status:
                 query += " AND status=?"; params.append(status)
             if project_path:
-                query += " AND project_path=?"; params.append(project_path)
+                clause, path_params = _project_clause(con, project_path)
+                query += f" AND {clause}"; params.extend(path_params)
             if type:
                 query += " AND type=?"; params.append(type)
             query += " ORDER BY priority ASC, created_at ASC"
@@ -1760,7 +1884,7 @@ def list_backlog_items(status: str = None, project_path: str = None,
             return [dict(r) for r in rows]
 
 
-def update_backlog_item(item_id: int, **fields) -> None:
+def update_backlog_item(item_id: int, **fields: Any) -> None:
     if not fields:
         return
     with _lock:
@@ -1801,6 +1925,7 @@ def create_subtask_backlog_items(
     project_id: int | None,
 ) -> None:
     """Save each approved subtask as a backlog item so the project task view shows them."""
+    project_path = normalize_project_path(project_path)
     try:
         with _lock:
             with _connect() as con:
@@ -1961,6 +2086,7 @@ def add_project(name: str, project_path: str, claude_md_path: str,
                 tech_stack: list = None, test_command: str = "pytest",
                 description: str = "") -> int:
     con = _connect()
+    project_path = normalize_project_path(project_path)
     cur = con.execute(
         """INSERT INTO projects
            (name, project_path, claude_md_path, repo_url, default_branch,
@@ -1974,8 +2100,8 @@ def add_project(name: str, project_path: str, claude_md_path: str,
 
 
 def _same_path(a: str, b: str) -> bool:
-    # Stored paths mix "C:/x" and "C:\\x" spellings; compare them as the OS would.
-    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+    # Stored paths mix "C:/x" and "C:\\x" spellings; one key per project folds them.
+    return project_path_key(a) == project_path_key(b)
 
 
 def ensure_project(project_path: str) -> int | None:
@@ -1992,7 +2118,7 @@ def ensure_project(project_path: str) -> int | None:
         con = _connect()
         for row in con.execute("SELECT id, project_path FROM projects").fetchall():
             if _same_path(row["project_path"], str(path)):
-                return row["id"]
+                return int(row["id"])
         resolved = str(path.resolve())
         return add_project(
             name=path.resolve().name,
@@ -2020,12 +2146,18 @@ def get_project(project_id: int) -> dict | None:
 
 
 def get_project_by_path(project_path: str) -> dict | None:
+    """The registered project at this path, however either spelling reads."""
     con = _connect()
     row = con.execute("SELECT * FROM projects WHERE project_path=?", (project_path,)).fetchone()
+    if row is None:
+        project_id = _project_id_for_path(con, project_path)
+        if project_id is None:
+            return None
+        row = con.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
     return _project_row(row) if row else None
 
 
-def update_project(project_id: int, **fields) -> None:
+def update_project(project_id: int, **fields: Any) -> None:
     if not fields:
         return
     if "tech_stack" in fields and isinstance(fields["tech_stack"], list):
@@ -2057,6 +2189,8 @@ def add_memory(
     raw_text: str,
 ) -> int:
     """Insert a structured memory lesson and return its ID."""
+    # Keyed by project path, so it gets the same one spelling as a ticket.
+    project_path = normalize_project_path(project_path)
     with _lock:
         with _connect() as con:
             cur = con.execute(
@@ -2155,7 +2289,7 @@ def get_active_plan(project_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def update_project_plan(plan_id: int, **fields) -> None:
+def update_project_plan(plan_id: int, **fields: Any) -> None:
     if not fields:
         return
     try:
@@ -2184,15 +2318,17 @@ def get_memories(
     try:
         with _connect() as con:
             if project_path:
+                # A lesson is this project's however its path is spelled.
+                key = project_path_key(project_path)
                 project_rows = con.execute(
-                    """SELECT * FROM memories WHERE project_path=?
+                    f"""SELECT * FROM memories WHERE {_PATH_KEY_SQL} = ?
                        ORDER BY id DESC LIMIT ?""",
-                    (project_path, limit_project),
+                    (key, limit_project),
                 ).fetchall()
                 global_rows = con.execute(
-                    """SELECT * FROM memories WHERE project_path!=?
+                    f"""SELECT * FROM memories WHERE {_PATH_KEY_SQL} != ?
                        ORDER BY id DESC LIMIT ?""",
-                    (project_path, limit_global),
+                    (key, limit_global),
                 ).fetchall()
                 return [dict(r) for r in project_rows] + [dict(r) for r in global_rows]
             else:
