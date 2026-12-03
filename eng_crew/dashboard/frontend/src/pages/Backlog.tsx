@@ -100,11 +100,20 @@ export default function Backlog() {
     })
   }
 
+  // Ticket paths are stored with either slash style (C:/x vs C:\x), so an
+  // exact string compare drops tickets. Match on project_id first, then on a
+  // normalized path for tickets that carry no project_id.
+  const normPath = (p?: string | null) => (p ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const selectedProject = projects.find(p => p.project_path === projectFilter)
+  const inProject = (i: BacklogItem) =>
+    (selectedProject != null && i.project_id === selectedProject.id) ||
+    (!!i.project_path && normPath(i.project_path) === normPath(projectFilter))
+
   const filtered = items.filter(i =>
     (filter === 'all' || i.status === filter) &&
     (typeFilter === 'all' || (i.type ?? 'feature') === typeFilter) &&
     (projectFilter === 'all' ||
-     (projectFilter === '__adhoc__' ? !i.project_path : i.project_path === projectFilter))
+     (projectFilter === '__adhoc__' ? !i.project_path : inProject(i)))
   )
 
   const projectName = (item: BacklogItem) => {
