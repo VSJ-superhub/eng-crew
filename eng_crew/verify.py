@@ -912,6 +912,105 @@ def _copy_into(worktree: Path, project_root: Path, rel_paths: list[str]) -> list
     return copied
 
 
+_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+
+
+def _ref_label(ref: str) -> str:
+    """How a base reads in a log line: a branch by name, a commit shortened."""
+    return ref[:12] if _SHA.match(ref) else ref
+
+
+def _mainline_fallback(project_path: Path, base: str) -> tuple[str, str] | None:
+    """Where else to compare a run whose tests pass against its own base.
+
+    A follow-up ticket is built on an earlier ticket's unmerged branch, so
+    that base already carries the earlier work — including, often, whatever
+    the follow-up's tests cover. "The tests pass there" says nothing about
+    the follow-up then. What does say something is the point where that
+    branch left the project's mainline: the last commit neither ticket had
+    reached.
+
+    Returns that commit and the mainline it was found from, or None when
+    there is nothing to fall back to — no identifiable mainline, or a base
+    the mainline already contains, which is an ordinary run.
+    """
+    from . import git_skill
+
+    try:
+        mainline = git_skill.mainline_branch(project_path)
+        if not mainline:
+            log.info("red: no mainline branch found — nothing to fall back to")
+            return None
+        if git_skill.is_contained_in(project_path, base, mainline):
+            return None
+        fork = git_skill.merge_base(project_path, base, mainline)
+    except Exception as exc:  # a guess that cannot be made is simply not made
+        log.info("red: cannot locate a mainline fork point (%s)", exc)
+        return None
+    if not fork:
+        return None
+    return fork, mainline
+
+
+def _replay_at(
+    project_path: Path,
+    ref: str,
+    *,
+    tests: list[str],
+    replayed: list[str],
+    cmd: list[str],
+    timeout: int,
+    printable: str,
+) -> CheckResult | tuple[bool, str]:
+    """Run ``replayed`` against the tree as it stands at ``ref``.
+
+    Returns ``(failed_there, output)`` — ``failed_there`` True being the red
+    we want — or a finished CheckResult for an outcome the gate cannot judge
+    at all (no worktree, no staging, a timeout, a broken toolchain).
+    """
+    from . import git_skill
+
+    name = "red phase"
+    try:
+        worktree = git_skill.create_detached_worktree(project_path, ref)
+    except Exception as exc:
+        # A scratch checkout is a convenience, not a guarantee. Never fail a
+        # run because we could not build one.
+        log.info("red: worktree unavailable (%s)", exc)
+        return CheckResult(name, RED, SKIPPED, f"could not create base worktree: {exc}", printable)
+
+    try:
+        git_skill.link_into_worktree(project_path, worktree, _LINK_DIRS)
+        staged = _copy_into(worktree, project_path, tests)
+        if not any(not _is_support_file(s) for s in staged):
+            return CheckResult(
+                name, RED, SKIPPED, "could not stage tests into base tree", printable
+            )
+
+        try:
+            proc = _launch(cmd, worktree, timeout)
+        except subprocess.TimeoutExpired:
+            return CheckResult(name, RED, SKIPPED, f"timed out after {timeout}s", printable)
+        except OSError as exc:
+            return CheckResult(
+                name, RED, FAILED, _launch_failure(printable, exc), printable,
+                launch_error=True,
+            )
+
+        output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        if proc.returncode == 0:
+            return False, output
+        # Exit 5 is "no tests collected" — at base that usually means the test
+        # file imports something this run created, which is a legitimate red.
+        detail = "collected nothing" if proc.returncode == 5 else "failed"
+        return True, detail
+    finally:
+        try:
+            git_skill.remove_worktree(project_path, worktree, force=True)
+        except Exception as exc:
+            log.info("red: worktree cleanup failed for %s (%s)", worktree, exc)
+
+
 def verify_red(
     project_path: str | Path,
     *,
@@ -922,9 +1021,13 @@ def verify_red(
 
     PASSED means they failed there, which is what we want: the tests
     discriminate. FAILED means they passed without the change.
-    """
-    from . import git_skill
 
+    "Pre-change code" is normally the run's own base. For a run stacked on an
+    earlier ticket's unmerged branch it cannot be: that base carries the
+    earlier ticket's work, so tests covering it pass there however good they
+    are. Such a run gets a second comparison, against the fork point with the
+    project's mainline, and is judged on that.
+    """
     root = Path(project_path).expanduser().resolve()
     name = "red phase"
 
@@ -938,62 +1041,66 @@ def verify_red(
 
     replayed = [t for t in tests if not _is_support_file(t)]
     cmd = [python_for(root), "-m", "pytest", "-q", "--no-header", "--tb=line", *replayed]
-    printable = "python -m pytest " + " ".join(replayed) + f"  (against {base})"
+
+    def printable_for(ref: str) -> str:
+        return "python -m pytest " + " ".join(replayed) + f"  (against {_ref_label(ref)})"
 
     # Probe before building a worktree, so a project without pytest installed
     # is skipped here as it is in every other path — and so a launch failure
     # after this point can only mean a broken environment.
     if not _tool_available(Check(name=name, cmd=cmd, kind=RED)):
         log.info("red: pytest unavailable — skipping")
-        return CheckResult(name, RED, SKIPPED, "toolchain not installed", printable)
+        return CheckResult(name, RED, SKIPPED, "toolchain not installed", printable_for(base))
 
-    worktree = None
-    try:
-        worktree = git_skill.create_detached_worktree(root, base)
-    except Exception as exc:
-        # A scratch checkout is a convenience, not a guarantee. Never fail a
-        # run because we could not build one.
-        log.info("red: worktree unavailable (%s)", exc)
-        return CheckResult(name, RED, SKIPPED, f"could not create base worktree: {exc}", printable)
+    # At most two comparisons: the run's own base, then — only if the tests
+    # passed there and the base is an unmerged branch — the fork point with
+    # mainline. The second is bounded by construction: a fork point is
+    # contained in mainline, so it never yields a third.
+    compared: list[tuple[str, str]] = [(base, _ref_label(base))]
+    passed_output = ""
 
-    try:
-        git_skill.link_into_worktree(root, worktree, _LINK_DIRS)
-        staged = _copy_into(worktree, root, tests)
-        if not any(not _is_support_file(s) for s in staged):
-            return CheckResult(name, RED, SKIPPED, "could not stage tests into base tree", printable)
+    while True:
+        ref, label = compared[-1]
+        log.info("red: comparing %d new test file(s) against %s", len(replayed), label)
+        outcome = _replay_at(
+            root, ref, tests=tests, replayed=replayed, cmd=cmd,
+            timeout=timeout, printable=printable_for(ref),
+        )
+        if isinstance(outcome, CheckResult):
+            return outcome
 
-        try:
-            proc = _launch(cmd, worktree, timeout)
-        except subprocess.TimeoutExpired:
-            return CheckResult(name, RED, SKIPPED, f"timed out after {timeout}s", printable)
-        except OSError as exc:
+        failed_there, detail = outcome
+        if failed_there:
             return CheckResult(
-                name, RED, FAILED, _launch_failure(printable, exc), printable,
-                launch_error=True,
+                name, RED, PASSED,
+                f"{len(replayed)} new test file(s) {detail} against {label}",
+                printable_for(ref),
             )
 
-        output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        passed_output = detail
+        if len(compared) > 1:
+            break
+        fallback = _mainline_fallback(root, ref)
+        if fallback is None:
+            break
+        fork, mainline = fallback
+        log.info(
+            "red: these tests pass against %s, which %s does not contain yet — "
+            "comparing against %s, where that branch left %s",
+            label, mainline, _ref_label(fork), mainline,
+        )
+        compared.append((fork, f"{_ref_label(fork)} (where {_ref_label(ref)} left {mainline})"))
 
-        if proc.returncode == 0:
-            return CheckResult(
-                name,
-                RED,
-                FAILED,
-                "These tests pass against the code as it was before this run, so "
-                "they do not demonstrate the change works:\n  "
-                + "\n  ".join(replayed)
-                + "\n\nWrite a test that fails without the change.\n\n"
-                + output[:2000],
-                printable,
-            )
-
-        # Exit 5 is "no tests collected" — at base that usually means the test
-        # file imports something this run created, which is a legitimate red.
-        detail = "collected nothing at base" if proc.returncode == 5 else "failed at base"
-        return CheckResult(name, RED, PASSED, f"{len(replayed)} new test file(s) {detail}", printable)
-    finally:
-        if worktree is not None:
-            try:
-                git_skill.remove_worktree(root, worktree, force=True)
-            except Exception as exc:
-                log.info("red: worktree cleanup failed for %s (%s)", worktree, exc)
+    ref = compared[-1][0]
+    where = " and ".join(lbl for _, lbl in compared)
+    return CheckResult(
+        name,
+        RED,
+        FAILED,
+        f"These tests pass against {where} — the code as it was before this "
+        "run — so they do not demonstrate the change works:\n  "
+        + "\n  ".join(replayed)
+        + "\n\nWrite a test that fails without the change.\n\n"
+        + passed_output[:2000],
+        printable_for(ref),
+    )
