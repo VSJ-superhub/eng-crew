@@ -104,7 +104,10 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   through the Claude CLI with every file and shell tool disabled. The diff is
   measured against the branch the run was built on (`runs.base_branch`), so a
   run stacked on an unmerged prerequisite is not judged on the prerequisite's
-  code, and is cut at `ENG_CREW_TICKET_REVIEW_MAX_DIFF_CHARS` (120000). The
+  code, and is cut at `ENG_CREW_TICKET_REVIEW_MAX_DIFF_CHARS` (120000). A
+  branch somebody has already merged into that base still reads as the change
+  it made, off the merge commit's first parent (`git_skill.branch_diff`), like
+  the file list beside it. The
   verdict and its reasons go into `ticket_events`. An approved ticket whose run
   also passed the verification gate moves in_review → in_qa → done, credited to
   `reviewer` and `qa` — unless the diff was truncated: an approval that did not
@@ -112,7 +115,8 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   the ticket in in_review for a person. A changes-requested verdict leaves the
   ticket in in_review with the reasons attached and starts no new build. A
   review that could not run at all — no API key, a provider error, an empty
-  reply, a spent budget, or a reviewer answering `UNABLE_TO_JUDGE` because a
+  reply, a spent budget, a diff that came back empty (nothing to judge, so no
+  reviewer is asked), or a reviewer answering `UNABLE_TO_JUDGE` because a
   criterion turns on a file the truncated diff never showed it — is not a
   verdict: the ticket stays in_review with a "review unavailable" event saying
   why, never `changes_requested`, and is *waiting on a review*

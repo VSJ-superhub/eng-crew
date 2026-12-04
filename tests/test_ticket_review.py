@@ -12,6 +12,9 @@ own bookkeeping — the cost event, the run total — stays real and asserted.
 """
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from eng_crew import review, tickets, tracker
@@ -96,6 +99,20 @@ def in_review_ticket(criteria="- it works") -> int:
 
 def notes_of(ticket_id: int) -> str:
     return "\n".join(e["note"] for e in tickets.events(ticket_id))
+
+
+def status_of(ticket_id: int) -> str:
+    """Where the ticket sits now. Typed, so a test reads a name not a dict."""
+    item = tracker.get_backlog_item(ticket_id)
+    assert item is not None, f"ticket {ticket_id} is not in the tracker"
+    return str(item["status"])
+
+
+def verdict_of(ticket_id: int) -> str:
+    """The latest recorded review verdict. Typed, like status_of."""
+    verdict = review.latest_verdict(ticket_id)
+    assert verdict is not None, f"ticket {ticket_id} has no recorded review"
+    return str(verdict["verdict"])
 
 
 # --- criterion 1: a verdict, with reasons, in the ticket's history -------
@@ -460,7 +477,7 @@ def test_a_usage_limit_reply_is_review_unavailable_not_a_rejection(db, reviewer,
     ticket_id = in_review_ticket()
 
     with pytest.raises(review.ReviewUnavailable):
-        review.review_ticket(ticket_id)
+        review.review_ticket(ticket_id, diff=DIFF)
     assert tracker.get_backlog_item(ticket_id)["status"] == tickets.IN_REVIEW
     assert review.latest_verdict(ticket_id)["verdict"] == review.UNAVAILABLE
     assert "changes_requested" not in notes_of(ticket_id)
@@ -818,6 +835,34 @@ def test_an_unable_to_judge_reply_is_recorded_as_a_review_that_could_not_run(
         "a 'review:' verdict note was recorded for a review that gave no verdict"
     assert "tracker.py" in notes, "the history does not say what was missing"
     assert review.latest_verdict(ticket_id)["verdict"] == review.UNAVAILABLE
+
+
+# --- nothing to judge is not a judgement ---------------------------------
+#
+# git_skill.branch_diff compared base...branch, which is empty once the branch
+# is merged into its base. The reviewer was called with "(the diff could not be
+# read)" in place of the change and answered with a verdict on nothing.
+
+
+def test_a_review_with_an_empty_diff_calls_nobody_and_is_unavailable(
+    db: Path, reviewer: dict[str, Any]
+) -> None:
+    ticket_id = in_review_ticket()
+
+    with pytest.raises(review.ReviewUnavailable, match="diff"):
+        review.review_ticket(ticket_id, diff="", settings=Settings())
+
+    assert reviewer["calls"] == [], "the reviewer was called with an empty diff"
+    assert status_of(ticket_id) == tickets.IN_REVIEW
+    notes = notes_of(ticket_id)
+    assert "review unavailable" in notes.lower(), \
+        "the history does not say the review was unavailable"
+    assert "empty" in notes.lower(), "the history does not name the empty diff"
+    assert review.CHANGES_REQUESTED not in notes, \
+        "an empty diff was recorded as a rejection of the build"
+    assert f"{review._NOTE_PREFIX} " not in notes, \
+        "a 'review:' verdict note was recorded for a review that gave no verdict"
+    assert verdict_of(ticket_id) == review.UNAVAILABLE
 
 
 def test_a_changes_requested_reply_is_still_a_verdict_not_an_outage(db, reviewer):

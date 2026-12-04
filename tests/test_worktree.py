@@ -7,13 +7,14 @@ that a run leaves the developer's branch, working tree, and stash alone.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from eng_crew import git_skill
 
 
-def _git(*args, cwd):
+def _git(*args: str, cwd: str | Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
 
 
@@ -200,6 +201,39 @@ def test_branch_diff_reads_non_ascii_changes(repo):
 
     diff = git_skill.branch_diff(repo, "ai-team/test-utf8", base="main")
     assert "“v2 — done”" in diff
+
+
+def test_branch_diff_still_reads_the_change_after_the_branch_is_merged(repo: Path) -> None:
+    """A review can run after somebody merges the run's branch. By then
+    base...branch is empty, and the reviewer was handed nothing to judge. The
+    branch's work is read off the merge commit's first parent instead."""
+    wt = git_skill.create_worktree(repo, "ai-team/merged")
+    (wt / "feature.py").write_text("FEATURE = 1\n", encoding="utf-8")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "feat", cwd=wt)
+
+    assert "FEATURE = 1" in git_skill.branch_diff(repo, "ai-team/merged", base="main")
+
+    _git("merge", "-q", "--no-ff", "--no-edit", "ai-team/merged", cwd=repo)
+
+    diff = git_skill.branch_diff(repo, "ai-team/merged", base="main")
+    assert "FEATURE = 1" in diff, "a merged branch's diff came back empty"
+    assert "feature.py" in diff
+
+
+def test_branch_diff_on_an_unmerged_branch_reads_what_it_always_did(repo: Path) -> None:
+    """The contrast case: nothing about the ordinary path changes."""
+    wt = git_skill.create_worktree(repo, "ai-team/unmerged")
+    (wt / "feature.py").write_text("FEATURE = 2\n", encoding="utf-8")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "feat", cwd=wt)
+    # main moves on without the branch, the way a checkout does during a run.
+    _git("commit", "-qam", "unrelated work on main", cwd=repo)
+
+    expected = _git("diff", "main...ai-team/unmerged", cwd=repo).stdout.strip()
+    assert "FEATURE = 2" in expected
+
+    assert git_skill.branch_diff(repo, "ai-team/unmerged", base="main") == expected
 
 
 def test_leftover_directory_from_a_failed_removal_is_discarded(repo):
