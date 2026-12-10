@@ -19,7 +19,7 @@ from eng_crew.agents.simple_executor import SimpleExecutorAgent
 from eng_crew.agents.verifier import VerifierAgent
 from eng_crew.agents.single_agent import SingleAgentEngineer
 from eng_crew.config import Settings
-from eng_crew.project_context import load_project_context
+from eng_crew.project_context import load_project_context, prompt_context
 from eng_crew import entroly_integration, retro
 from eng_crew.state import TeamState
 
@@ -383,7 +383,12 @@ def run_pipeline(
         log.warning("entroly indexing failed: %s", exc)
 
     ctx = load_project_context(work_path)
-    project_context = ctx.render()
+    # The builder's own CLI discovers the project's CLAUDE.md in the directory
+    # the session runs in, so carrying it in the prompt as well would send it
+    # twice and spend the orientation block's token budget on a copy.
+    project_context = prompt_context(
+        ctx, work_path, settings.get_agent_config("single_agent")["provider"]
+    )
     try:
         project_context = entroly_integration.compress_context(
             project_context, query=task
@@ -412,6 +417,7 @@ def run_pipeline(
         "retro_lessons": retro_lessons,
         "git_branch": branch,
         "base_commit": base_commit,
+        "base_branch": base_branch or "HEAD",
         "subtasks": [],
         "current_subtask_idx": 0,
         "active_subtask_ids": [],

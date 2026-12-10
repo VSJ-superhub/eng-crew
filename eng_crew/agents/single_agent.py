@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from .. import prompts, tickets, tracker
+from .. import hooks, prompts, tickets, tracker
 from ..providers import call_llm
 from ..state import TeamState
 from .base import BaseAgent
@@ -179,6 +179,10 @@ class SingleAgentEngineer(BaseAgent):
             max_turns=self._max_turns(test_first=bool(test_first_block)),
             cwd=project_path,
             on_event=_progress_reporter(run_id, "single-agent"),
+            # What the session's own hooks need: the checkout a run must not
+            # touch, and the ticket to put back after a compaction.
+            main_project_path=state.get("main_project_path"),
+            ticket_brief=hooks.ticket_brief(task, state.get("base_branch")),
         )
 
         if run_id:

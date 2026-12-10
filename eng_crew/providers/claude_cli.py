@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-from .. import mcp_policy
+from .. import hooks, mcp_policy
 from .base import LLMResult, Provider, calculate_cost
 
 # Prefix applied to output from a run that exhausted its turn budget. The
@@ -399,6 +399,14 @@ class ClaudeCLIProvider(Provider):
         allow = not kwargs.get("no_mcp")
         extra = _extra_mcp_servers(kwargs.get("cwd") or ".") if allow else {}
         cmd.extend(mcp_policy.cli_args(allow_servers=allow, extra=extra))
+        # Project settings only — the user's own settings and hooks are not this
+        # session's to run — plus eng-crew's own hooks: the safety guard, and the
+        # reminder that puts a ticket back after a compaction. See eng_crew.hooks.
+        cmd.extend(hooks.cli_args(
+            kwargs.get("cwd") or ".",
+            main_project_path=kwargs.get("main_project_path"),
+            ticket=kwargs.get("ticket_brief"),
+        ))
         resume_session = kwargs.get("resume_session")
         if resume_session:
             cmd.extend(["--resume", str(resume_session)])

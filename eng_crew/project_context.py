@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +33,44 @@ class ProjectContext:
 
     def __bool__(self) -> bool:
         return bool(self.claude_md or self.architecture_md or self.readme_md)
+
+
+#: The context file an agent CLI discovers for itself, from the directory the
+#: session runs in.
+CONTEXT_MD = "CLAUDE.md"
+
+#: Providers whose CLI loads that file itself. For them, putting it in the
+#: prompt as well sends the project's instructions twice — once as memory the
+#: CLI loaded, once as "orientation" — and the orientation block is the one
+#: with a token budget, so the duplicate crowds out the rest of the context.
+#: Every other provider is handed a prompt and nothing else, so it still needs
+#: the file's content.
+_CONTEXT_MD_PROVIDERS = frozenset({"claude_cli"})
+
+
+def cli_loads_context_md(provider: str, work_dir: str | Path) -> bool:
+    """Will the session's own CLI load the project's CLAUDE.md from ``work_dir``?
+
+    False when the file is not there — the CLI cannot discover what is absent,
+    so eng-crew must inject whatever it loaded itself (a project may have its
+    CLAUDE.md configured elsewhere).
+    """
+    if str(provider) not in _CONTEXT_MD_PROVIDERS:
+        return False
+    try:
+        return (Path(work_dir).expanduser() / CONTEXT_MD).is_file()
+    except OSError:
+        return False
+
+
+def prompt_context(
+    ctx: ProjectContext, work_dir: str | Path, provider: str = "claude_cli"
+) -> str:
+    """The context block for the prompt: everything ``ctx`` holds, minus the
+    CLAUDE.md the session's CLI will load itself from ``work_dir``."""
+    if cli_loads_context_md(provider, work_dir):
+        ctx = replace(ctx, claude_md="")
+    return ctx.render()
 
 
 def _read_file(path: Path, max_bytes: int = _MAX_FILE_BYTES) -> str:
