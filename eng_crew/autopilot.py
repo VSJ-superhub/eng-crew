@@ -1,0 +1,407 @@
+"""Autopilot — the queue pulls its own next ticket.
+
+A ticket queue that needs a person to type ``/build`` once per ticket is a queue
+only as fast as that person's attention. Planning writes twenty tickets in a
+minute; building them was twenty messages. Autopilot closes that gap without
+moving either place a person actually decides something:
+
+  - **Approval stays at ``ready``.** Autopilot pulls from the *ready* queue and
+    never approves anything into it. A ``backlog`` ticket is still a human's
+    call, which is why this never calls :func:`eng_crew.dispatch.build_ticket`
+    on one (that function would approve it, credited to the caller).
+  - **Approval stays at merge.** A run's output is a branch, as it always was.
+    Autopilot never merges, never pushes and — because ``autopilot`` is one of
+    :data:`eng_crew.tickets.ROBOTS` — cannot move a ticket to ``shipped``.
+
+What it does is exactly what ``/build`` does, so nothing new can go wrong on the
+way: :func:`eng_crew.dispatch.build_ticket`, under the same lifecycle, the same
+WIP limit, the same per-ticket budget, the same independent review.
+
+It is bounded in four ways, because an agent that spends money unattended needs
+to be:
+
+  - **The switch is per project and off by default** (``projects.autopilot_enabled``),
+    set from the CLI (``eng-crew autopilot <path> on``) or Discord (``/autopilot``).
+  - **A daily spend cap, per project.** What autopilot's own builds may cost in
+    one day (``projects.autopilot_daily_cap_usd``, else
+    ``ENG_CREW_AUTOPILOT_DAILY_CAP_USD``). At the cap autopilot switches itself
+    off and says so. A build a person started is their spend, not the cap's
+    business.
+  - **Any failure switches it off.** A failed run, a rejection, a prerequisite
+    conflict or a budget stop stops the whole project's autopilot and posts the
+    cause. It never retries a ticket: a thing that failed is a thing a person
+    should look at, and an agent that retries unattended is how a budget
+    disappears overnight.
+  - **It only ever fills a free slot.** The pull runs when one frees (a ticket
+    reached ``done``, a claim came off) and on a periodic sweep in case that
+    signal was lost; both go through the WIP limit, and a blocked ticket is
+    passed over rather than refused over and over.
+
+Nothing here raises into its caller. The hooks are in the ticket lifecycle
+(:func:`eng_crew.tickets.move`) and in the one place every surface's "this
+ticket needs a person" fact is already recognised
+(:func:`eng_crew.notify.ticket_event`), beside the budget check, the retro and
+triage, and for the same reason: every surface then behaves identically and the
+Discord bot does not have to be running.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from typing import Any
+
+from . import tracker
+
+log = logging.getLogger(__name__)
+
+#: Who the ticket's history credits for a build autopilot started. Not a
+#: person — see :data:`eng_crew.tickets.ROBOTS` — which is what keeps it out of
+#: ``shipped``.
+ACTOR = "autopilot"
+
+#: Every note this module writes starts here, so a history is greppable.
+NOTE_PREFIX = "autopilot:"
+
+#: What autopilot's builds may cost one project in a day when nothing is
+#: configured. Roughly three default ticket budgets: enough for a night's work,
+#: not enough for a surprise.
+DEFAULT_DAILY_CAP_USD = 45.0
+
+#: How often the periodic check sweeps, when nothing is configured.
+DEFAULT_POLL_SECONDS = 300.0
+
+
+def _settings(settings: Any = None) -> Any:
+    if settings is not None:
+        return settings
+    from .config import settings as _default
+    return _default
+
+
+# ── The switch and the cap ────────────────────────────────────────────────────
+
+def project_row(project_path: str) -> dict[str, Any] | None:
+    return tracker.get_project_by_path(tracker.normalize_project_path(project_path))
+
+
+def enabled(project_path: str) -> bool:
+    """True when this project's queue pulls its own work. Default False."""
+    row = project_row(project_path) or {}
+    return bool(row.get("autopilot_enabled"))
+
+
+def cap_for(project_path: str, settings: Any = None) -> float:
+    """What autopilot may spend on this project in a day."""
+    row = project_row(project_path) or {}
+    own = row.get("autopilot_daily_cap_usd")
+    if own is not None:
+        return float(own)
+    return float(getattr(_settings(settings), "autopilot_daily_cap_usd",
+                         DEFAULT_DAILY_CAP_USD))
+
+
+def spend_today(project_path: str) -> float:
+    """What autopilot's own builds have cost this project today."""
+    return tracker.autopilot_spend_today(project_path)
+
+
+def state(project_path: str, settings: Any = None) -> dict[str, Any]:
+    """The switch, the cap and today's spend against it — for any surface."""
+    row = project_row(project_path) or {}
+    cap = cap_for(project_path, settings)
+    spent = spend_today(project_path)
+    return {
+        "project_path": tracker.normalize_project_path(project_path),
+        "project_id": row.get("id"),
+        "name": row.get("name") or "",
+        "registered": bool(row),
+        "enabled": bool(row.get("autopilot_enabled")),
+        "cap_usd": cap,
+        "spent_usd": spent,
+        "remaining_usd": cap - spent,
+        "at_cap": spent >= cap,
+    }
+
+
+def set_enabled(project_path: str, on: bool, actor: str = "user", *,
+                settings: Any = None) -> dict[str, Any]:
+    """Turn a project's autopilot on or off. Returns the new state.
+
+    Turning it on starts nothing by itself — the next freed slot or the
+    periodic sweep does the first pull — so switching it on is cheap and
+    switching it off is immediate.
+    """
+    path = tracker.normalize_project_path(project_path)
+    if not tracker.get_project_by_path(path):
+        # A project nobody registered has no row to hold the switch. Registering
+        # it is what every other surface does with a path it is handed.
+        tracker.ensure_project(path)
+    tracker.set_project_autopilot(path, enabled=bool(on))
+    log.info("autopilot %s for %s (by %s)", "on" if on else "off", path, actor)
+    return state(path, settings)
+
+
+def set_cap(project_path: str, amount: float, actor: str = "user", *,
+            settings: Any = None) -> dict[str, Any]:
+    """Change a project's daily spend cap for autopilot builds."""
+    path = tracker.normalize_project_path(project_path)
+    if not tracker.get_project_by_path(path):
+        tracker.ensure_project(path)
+    tracker.set_project_autopilot(path, daily_cap_usd=max(0.0, float(amount)))
+    log.info("autopilot daily cap for %s set to $%.2f (by %s)",
+             path, float(amount), actor)
+    return state(path, settings)
+
+
+# ── Stopping ──────────────────────────────────────────────────────────────────
+
+def stop(project_path: str, cause: str, *, ticket_id: int | None = None,
+         settings: Any = None) -> bool:
+    """Switch a project's autopilot off and post why. True if it was on.
+
+    Called for every stop condition, so there is one sentence for all of them:
+    autopilot is off, this is what stopped it, and a person decides what
+    happens next. The cause is also recorded on the ticket that caused it,
+    where the rest of that ticket's history already is.
+    """
+    path = tracker.normalize_project_path(project_path)
+    if not enabled(path):
+        return False
+    cfg = _settings(settings)
+    try:
+        tracker.set_project_autopilot(path, enabled=False)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot could not be switched off for %s: %s", path, exc)
+        return False
+    log.warning("autopilot off for %s — %s", path, cause)
+
+    if ticket_id:
+        try:
+            from . import tickets
+
+            tickets.note(ticket_id, ACTOR, f"{NOTE_PREFIX} off — {cause}")
+        except Exception as exc:                              # pragma: no cover
+            log.warning("autopilot stop not recorded on ticket %s: %s",
+                        ticket_id, exc)
+    try:
+        from . import notify
+
+        notify.autopilot_off(path, cause, ticket_id=ticket_id, settings=cfg)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot stop not posted for %s: %s", path, exc)
+    return True
+
+
+# ── The pull ──────────────────────────────────────────────────────────────────
+
+@dataclass
+class Pull:
+    """What one pull did. ``started`` is the only thing a caller usually wants."""
+    project_path: str
+    started: bool = False
+    ticket_id: int | None = None
+    detail: str = ""
+
+
+#: Projects with a pull in flight. A pull can move tickets, and a move calls
+#: :func:`on_transition`, so without this one broken launcher would walk the
+#: whole ready queue: launch fails, the claim comes back off, the freed slot
+#: triggers the next pull. One pull per project at a time instead.
+_pulling: set[str] = set()
+_pulling_lock = threading.Lock()
+
+
+def pull(project_path: str, *, settings: Any = None) -> Pull:
+    """Start the first unblocked ticket in this project's ready queue.
+
+    Everything that could refuse it is checked in the order that makes the
+    refusal cheapest and the history cleanest: the switch, the daily cap (which
+    switches the switch off), the WIP limit, then the queue itself. The build is
+    :func:`eng_crew.dispatch.build_ticket` — the path ``/build`` takes.
+    """
+    path = tracker.normalize_project_path(project_path)
+    cfg = _settings(settings)
+    with _pulling_lock:
+        if path in _pulling:
+            return Pull(path, detail="a pull is already in flight for this project")
+        _pulling.add(path)
+    try:
+        return _pull(path, cfg)
+    finally:
+        with _pulling_lock:
+            _pulling.discard(path)
+
+
+def _pull(path: str, cfg: Any) -> Pull:
+    try:
+        if not enabled(path):
+            return Pull(path, detail="autopilot is off for this project")
+
+        spent = spend_today(path)
+        cap = cap_for(path, cfg)
+        if spent >= cap:
+            stop(path,
+                 f"the daily spend cap is reached — ${spent:.2f} of ${cap:.2f} "
+                 f"spent on autopilot builds today",
+                 settings=cfg)
+            return Pull(path, detail=f"daily cap reached (${spent:.2f} of ${cap:.2f})")
+
+        from . import tickets
+
+        wip = tickets.wip(path, cfg)
+        if wip["slots"] <= 0:
+            return Pull(path, detail=(
+                f"WIP limit reached ({wip['in_flight']}/{wip['limit']} in flight) — "
+                f"nothing was started"
+            ))
+
+        # `queue` passes over a ticket whose prerequisites are unfinished, so
+        # the head of this list is the first ticket that can actually start.
+        waiting = tickets.queue(path, limit=1)
+        if not waiting:
+            return Pull(path, detail="no unblocked ticket is ready")
+        ticket_id = int(waiting[0]["id"])
+
+        from . import dispatch
+
+        result = dispatch.build_ticket(ticket_id, actor=ACTOR, settings=cfg)
+        if not result.ok:
+            # The build could not even be launched — a missing interpreter, an
+            # unwritable log directory. That is the machine's problem, not this
+            # ticket's, and trying the rest of the queue would only repeat it.
+            stop(path, f"a build of #{ticket_id} could not be started — {result.detail}",
+                 ticket_id=ticket_id, settings=cfg)
+        return Pull(path, started=bool(result.started), ticket_id=ticket_id,
+                    detail=result.detail)
+    except Exception as exc:
+        # A pull is a background convenience. It must not break the transition,
+        # the sweep or the process that triggered it.
+        log.warning("autopilot pull for %s failed: %s", path, exc)
+        return Pull(path, detail=f"pull failed: {exc}")
+
+
+# ── The hooks ─────────────────────────────────────────────────────────────────
+#
+# Two, and both in places every surface already passes through: the lifecycle
+# itself, and the classification of "this ticket needs a person".
+
+def on_transition(ticket_id: int, from_status: str, to_status: str, *,
+                  settings: Any = None) -> Pull | None:
+    """A ticket moved. Pull the next one when this freed a WIP slot.
+
+    "Reached done" is the usual case; a claim coming back off (in_progress →
+    backlog) frees a slot too, and so does a rejection — which has already
+    switched autopilot off by the time this runs, so the pull finds it off.
+    """
+    try:
+        from . import tickets
+
+        if from_status not in tickets.IN_FLIGHT or to_status in tickets.IN_FLIGHT:
+            return None
+        row = tracker.get_backlog_item(ticket_id) or {}
+        path = row.get("project_path") or ""
+        if not path or not enabled(path):
+            return None
+        return pull(path, settings=settings)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot transition hook failed for ticket %s: %s",
+                    ticket_id, exc)
+        return None
+
+
+def on_ticket_event(ticket_id: int, kind: str, reason: str = "", *,
+                    settings: Any = None) -> bool:
+    """A ticket needs a person. Switch this project's autopilot off if so.
+
+    Called from :func:`eng_crew.notify.ticket_event`, which is where that fact
+    is recognised once for every surface. Only the four failures stop
+    autopilot; a ticket reaching ``done`` is the lifecycle working.
+    """
+    try:
+        from . import notify
+
+        if kind not in notify.AUTOPILOT_STOP_KINDS:
+            return False
+        row = tracker.get_backlog_item(ticket_id) or {}
+        path = row.get("project_path") or ""
+        if not path:
+            return False
+        headline = notify.HEADLINES.get(kind, kind)
+        cause = f"#{ticket_id} {headline}"
+        if reason:
+            cause += f" — {reason}"
+        return stop(path, cause, ticket_id=ticket_id, settings=settings)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot failure hook failed for ticket %s: %s",
+                    ticket_id, exc)
+        return False
+
+
+# ── The periodic check ────────────────────────────────────────────────────────
+#
+# A signal can be lost: a run killed with its process, a transition made by a
+# hand-written UPDATE, a slot freed while nothing was listening. The sweep is
+# the cheap insurance — it reads the same switch and does the same pull.
+
+def sweep(settings: Any = None) -> list[Pull]:
+    """Pull once for every project whose autopilot is on."""
+    results: list[Pull] = []
+    try:
+        projects = tracker.list_autopilot_projects()
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot sweep could not read its projects: %s", exc)
+        return results
+    for project in projects:
+        path = project.get("project_path") or ""
+        if not path:
+            continue
+        results.append(pull(path, settings=settings))
+    return results
+
+
+_poller: threading.Thread | None = None
+_poller_stop = threading.Event()
+
+
+def poll_seconds(settings: Any = None) -> float:
+    return max(5.0, float(getattr(_settings(settings), "autopilot_poll_seconds",
+                                  DEFAULT_POLL_SECONDS)))
+
+
+def start_poller(settings: Any = None, interval: float | None = None) -> threading.Thread:
+    """Sweep on a daemon thread until :func:`stop_poller`. Idempotent.
+
+    Started by the long-lived processes — the dashboard and the Discord bot —
+    so a machine with either running keeps its queues moving. A CLI process is
+    too short-lived to be worth a thread; ``eng-crew autopilot --sweep`` is the
+    one-shot equivalent.
+    """
+    global _poller
+    if _poller is not None and _poller.is_alive():
+        return _poller
+    cfg = _settings(settings)
+    wait = float(interval) if interval else poll_seconds(cfg)
+    _poller_stop.clear()
+
+    def loop() -> None:
+        try:
+            while not _poller_stop.is_set():
+                try:
+                    sweep(cfg)
+                except Exception as exc:                      # pragma: no cover
+                    log.warning("autopilot sweep failed: %s", exc)
+                _poller_stop.wait(wait)
+        finally:
+            # The tracker keeps one connection per thread; this one is done.
+            tracker.close_connection()
+
+    _poller = threading.Thread(target=loop, name="eng-crew-autopilot", daemon=True)
+    _poller.start()
+    log.info("autopilot sweeps every %.0fs", wait)
+    return _poller
+
+
+def stop_poller() -> None:
+    """Ask the periodic check to finish. Returns without waiting for it."""
+    _poller_stop.set()

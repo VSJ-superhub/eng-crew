@@ -77,7 +77,7 @@ LEGACY_STATUS = {
 ROBOTS: frozenset[str] = frozenset({
     "queue", "cleanup", "system", "migration", "planner", "manager",
     "architect", "builder", "reviewer", "qa", "budget", "retro",
-    "basing", "resolver", "triage",
+    "basing", "resolver", "triage", "autopilot",
 })
 
 
@@ -462,6 +462,15 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
     from . import notify as notify_mod
     notify_mod.on_transition(ticket_id, from_status, to_status, note,
                              settings=settings)
+
+    # And, last, the queue: a move that freed a WIP slot is the moment the next
+    # ticket could start. Autopilot is off for every project by default, and it
+    # reads the failure above before it reads the freed slot, so a project
+    # whose ticket just failed finds its own switch already off
+    # (:mod:`eng_crew.autopilot`). It never raises here either.
+    from . import autopilot as autopilot_mod
+    autopilot_mod.on_transition(ticket_id, from_status, to_status,
+                                settings=settings)
 
     return tracker.get_backlog_item(ticket_id) or ticket
 

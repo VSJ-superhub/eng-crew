@@ -210,6 +210,16 @@ class Settings(BaseSettings):
     # for the project.
     wip_limit: int = 3
 
+    # --- Autopilot (per project, off by default) ---
+    # Whether a project's queue pulls its own next ready ticket is stored per
+    # project (projects.autopilot_enabled) and set from the CLI or Discord;
+    # these two bound it. The cap is what autopilot's own builds may cost one
+    # project in a day — at it, autopilot switches that project off and posts
+    # why. The poll interval is the periodic check that catches a lost signal.
+    # Overridable per project (projects.autopilot_daily_cap_usd).
+    autopilot_daily_cap_usd: float = 45.0
+    autopilot_poll_seconds: float = 300.0
+
     # --- Ticket spend authority ---
     # What a ticket is authorised to spend across all of its runs — builds,
     # repair passes, and reviews together. Work proceeds within it; reaching it

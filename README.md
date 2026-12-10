@@ -122,6 +122,8 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_DASHBOARD_PORT` | `9000` | Dashboard port |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
+| `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
+| `ENG_CREW_AUTOPILOT_POLL_SECONDS` | `300` | How often autopilot's periodic check sweeps
 | `ENG_CREW_CODER_PARALLELISM` | `2` | Number of parallel coder agents (1–8) |
 | `ENG_CREW_DATA_DIR` | `.eng-crew` in a checkout, else `~/.eng-crew` | Directory for the database, logs, and run artifacts |
 | `ENG_CREW_HOME` | `~/.eng-crew` | Where an installed eng-crew looks for `.env` and keeps data |
@@ -186,6 +188,34 @@ eng-crew queue  /path/to/project        # see the queue and the WIP count
 eng-crew ticket 42                      # build one ticket
 ```
 
+### Autopilot
+
+A queue that needs `/build` typed once per ticket moves only as fast as your
+attention. Autopilot pulls the next ticket itself, per project and off by
+default:
+
+```bash
+eng-crew autopilot /path/to/project on          # the queue pulls its own work
+eng-crew autopilot /path/to/project --cap 20    # a daily spend cap for it
+eng-crew autopilot /path/to/project             # where it stands today
+```
+
+Both approvals stay with you. Autopilot pulls from the `ready` queue, so
+approving a ticket into it is still your move, and a run's output is still a
+branch to merge — it never merges, never pushes, and cannot ship a ticket.
+
+- It starts the first *unblocked* `ready` ticket whenever a WIP slot frees (a
+  ticket reached `done`, a claim came off), and on a periodic check in case that
+  signal was lost. A blocked ticket is passed over, and the WIP limit binds.
+- The build is the one `/build` runs, so the independent review, the ticket
+  budget and the retro all apply.
+- **Any failure switches it off** for that project and posts the cause: a failed
+  run, a rejection, a prerequisite conflict, or a budget stop. It never retries a
+  ticket by itself.
+- At the project's daily spend cap it switches itself off and posts that too.
+  Only autopilot's own builds count against the cap — what you start is your
+  spend.
+
 ## Discord
 
 The bot is an optional surface for the same ticket queue, so a plan made at a
@@ -207,6 +237,7 @@ eng-crew discord                        # run it in the foreground
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
 | `/resolve <ticket_id>` | Resolve the merge conflicts that refused a ticket's build: an agent merges its prerequisites onto HEAD on a branch of their own and fixes them there. Charged to the ticket's budget, credited to you, and it starts no build — the next `/build` forks from the resolved branch |
 | `/triage <ticket_id>` | Diagnose why a failing ticket failed: a category (real bug, flaky test, environment, unclear criteria, budget, merge conflict, unknown), what went wrong and one next step. Free on the default local model; moves nothing and starts no build. Same as the dashboard card's **Diagnose failure** button |
+| `/autopilot <project> [on\|off]` | Let that project's queue pull its own next `ready` ticket whenever a WIP slot frees, or show where it stands. Off by default. It approves nothing, merges nothing and ships nothing; a failure, a conflict, a budget stop or the daily spend cap switches it off and posts the cause |
 | `/task <project> <task>` | File *new* work as a ticket and build it |
 | `/ideate <project>` | Talk an idea through with the Manager; it ends in a ticket proposal |
 | `/status` | Recent and active runs |
@@ -321,6 +352,7 @@ eng-crew resume   RUN_ID                               Resume an interrupted run
 eng-crew status                                         Show recent runs
 eng-crew dashboard                                      Open the dashboard
 eng-crew triage   TICKET_ID                            Diagnose why a ticket failed (records nothing else)
+eng-crew autopilot PATH [on|off] [--cap N] [--sweep]   Show or set whether the queue pulls its own next ticket
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```
 

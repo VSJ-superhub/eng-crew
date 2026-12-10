@@ -36,6 +36,14 @@ Thin, single-agent-first bot:
                                       ticket failed: a category, what went
                                       wrong and one next step. Free on the
                                       local model; moves nothing, builds nothing.
+  /autopilot project:<alias> state:on|off
+                                      Let that project's queue pull its own
+                                      next ready ticket whenever a WIP slot
+                                      frees. Off by default. It approves
+                                      nothing, merges nothing and ships
+                                      nothing; a failure, a conflict, a budget
+                                      stop or the daily spend cap switches it
+                                      off and posts the cause.
   /status                             Recent and active runs
   /projects                           Configured project aliases
   /newtopic                           Forget this channel's conversation
@@ -58,6 +66,7 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from .config import load_env_into_environ
 
@@ -170,6 +179,42 @@ def queue_lines(cfg: dict, settings=None) -> list[str]:
         lines.append(f"_…and {len(rows) - _QUEUE_ROWS} more — see the dashboard._")
     lines.append("Build one with `/build <ticket_id>`.")
     return lines
+
+
+def autopilot_reply(cfg: dict[str, Any], switch: str, actor: str,
+                    settings: Any = None) -> str:
+    """Show or set a project's autopilot, as one Discord line.
+
+    `/autopilot project:<alias> state:on` is the whole interface: the queue then
+    pulls its own next ready ticket whenever a slot frees. It approves nothing —
+    a `ready` ticket is still a person's decision — and any failure switches it
+    back off with the cause posted here.
+    """
+    from . import autopilot as autopilot_mod
+
+    path = cfg["path"]
+    name = cfg.get("name") or path
+    wanted = (switch or "").strip().lower()
+    if wanted and wanted not in ("on", "off"):
+        return f"❓ `{switch}` is not `on` or `off`."
+    if wanted:
+        autopilot_mod.set_enabled(path, wanted == "on", actor, settings=settings)
+
+    state = autopilot_mod.state(path, settings)
+    if not state["registered"]:
+        return (f"❌ eng-crew has no project at `{path}` to switch — plan it, or "
+                f"build one ticket on it first.")
+    icon = "🟢" if state["enabled"] else "⚪"
+    line = (
+        f"{icon} Autopilot is **{'on' if state['enabled'] else 'off'}** for "
+        f"**{name}** — ${state['spent_usd']:.2f} of today's "
+        f"${state['cap_usd']:.2f} cap spent."
+    )
+    if state["enabled"]:
+        line += (" It starts the first unblocked `ready` ticket whenever a WIP "
+                 "slot frees. It approves nothing, merges nothing, and switches "
+                 "off on any failure.")
+    return line
 
 
 def build_reply(ticket_id: int, actor: str, settings=None) -> str:
@@ -747,6 +792,16 @@ class EngCrewBot(discord.Client):
         await self.tree.sync()
 
     async def on_ready(self):
+        # A long-lived process is the right place for autopilot's periodic
+        # check: it pulls for every project whose autopilot is on, in case a
+        # freed-slot signal was lost. Projects are off by default, so on a
+        # machine nobody switched on this does nothing at all.
+        try:
+            from . import autopilot as autopilot_mod
+
+            autopilot_mod.start_poller()
+        except Exception as e:                                # pragma: no cover
+            print(f"[discord_bot] autopilot poller not started: {e}", file=sys.stderr)
         print(f"[discord_bot] Logged in as {self.user} (id: {self.user.id})")
         print("[discord_bot] Slash commands synced. Ready.")
         print("[discord_bot] @mention or DM to talk. Name a project + a directive to build.")
@@ -974,6 +1029,44 @@ async def cmd_build(interaction: discord.Interaction, ticket_id: int):
     actor = str(getattr(interaction.user, "name", None) or interaction.user)
     try:
         message = await loop.run_in_executor(bot.executor, build_reply, ticket_id, actor)
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(message[:2000])
+
+
+@bot.tree.command(name="autopilot",
+                  description="Let a project's queue pull its own next ready ticket")
+@app_commands.describe(
+    project="Project alias (see /projects)",
+    state="on or off. Leave empty to see where it stands.",
+)
+@app_commands.choices(state=[
+    app_commands.Choice(name="on", value="on"),
+    app_commands.Choice(name="off", value="off"),
+])
+async def cmd_autopilot(interaction: discord.Interaction, project: str,
+                        state: str | None = None) -> None:
+    """Switch a project's autopilot, or show it.
+
+    On, eng-crew starts the first unblocked `ready` ticket whenever a WIP slot
+    frees, and on a periodic check. It approves nothing, merges nothing, pushes
+    nothing and ships nothing; a failure, a rejection, a conflict, a budget stop
+    or the daily spend cap switches it off and says so here.
+    """
+    projects = load_projects()
+    if project not in projects:
+        await interaction.response.send_message(
+            _unknown_project(project, projects), ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    loop = asyncio.get_running_loop()
+    actor = str(getattr(interaction.user, "name", None) or interaction.user)
+    try:
+        message = await loop.run_in_executor(
+            bot.executor, autopilot_reply, projects[project], state or "", actor
+        )
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return
