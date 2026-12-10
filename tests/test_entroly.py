@@ -218,6 +218,10 @@ def test_the_context_a_run_hands_agents_is_compressed_to_the_budget(
     project = tmp_path / "proj2"
     project.mkdir()
     (project / "CLAUDE.md").write_text("# long original context\n" * 50, encoding="utf-8")
+    # The builder's own CLI loads CLAUDE.md from the directory it runs in, so
+    # eng-crew leaves that file out of the prompt (see project_context
+    # .prompt_context). The context under compression here is the rest.
+    (project / "README.md").write_text("# long original readme\n" * 50, encoding="utf-8")
 
     captured: dict = {}
 

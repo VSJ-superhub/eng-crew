@@ -13,7 +13,7 @@ import sys
 from dataclasses import replace as dc_replace
 
 from .base import BaseAgent
-from .. import budget, prompts, tickets, tracker, verify as verify_mod
+from .. import budget, hooks, prompts, tickets, tracker, verify as verify_mod
 from ..providers import call_llm
 from ..providers.base import LLMResult
 from ..state import TeamState
@@ -345,6 +345,8 @@ class VerifierAgent(BaseAgent):
                 cwd=project_path,
                 resume_session=session_id or None,
                 on_event=self._progress(run_id, f"repair {attempt}"),
+                main_project_path=state.get("main_project_path"),
+                ticket_brief=hooks.ticket_brief(task, state.get("base_branch")),
                 max_budget_usd=(
                     None if max_budget_usd is None else spent_before + max_budget_usd
                 ),

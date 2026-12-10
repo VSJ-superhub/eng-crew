@@ -241,6 +241,31 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   plan or build other eng-crew work from inside itself. What agents do get is
   `ENG_CREW_AGENT_MCP_SERVERS` — inline JSON or a path to a JSON file, empty by
   default — and a sandboxed call (the reviewer) gets none at all.
+- Every such session also loads **project settings only**
+  (`--setting-sources project`), so it does not inherit the user's own settings
+  or hooks — a personal SessionStart brief, a Stop hook that posts somewhere —
+  and does not pay for them on every call eng-crew makes. The project's own
+  CLAUDE.md and `.claude/skills` are memory and skills, not settings, and are
+  still loaded (which is why `--bare` is not what is used). What a session does
+  get is eng-crew's *own* hooks, handed to it through eng-crew's own settings
+  file (`--settings`, written under `<data dir>/agent-sessions`, so the target
+  project receives no files): a **PreToolUse guard** (`eng_crew/hooks.py`) that
+  refuses `git push`, a git command that would move `main`/`master` or point at
+  another checkout, an Edit/Write outside the session's working directory, and a
+  write to a `.env` — each with a reason the agent reads, while leaving a run's
+  ordinary work, the conflict resolver's merges inside its worktree included,
+  alone; and a **SessionStart `compact` hook** that puts the ticket's title,
+  acceptance criteria and base branch back after a compaction, which is exactly
+  when an agent forgets what it was asked for. A session with no ticket gets no
+  such hook. The hooks are the standard library and this interpreter — no
+  bash-only syntax, so they work on Windows — and the guard fails *closed* (a
+  guard that cannot decide refuses) while the compaction hook fails open with a
+  warning.
+- The project's CLAUDE.md is not carried in the prompt when the session's own
+  CLI will discover that file in the directory it runs in
+  (`project_context.prompt_context`): it would arrive twice, and the copy spends
+  the orientation block's token budget. It is still injected when the file is
+  absent there, or for a provider that reads no CLAUDE.md of its own.
 - Agent prompts live in `.claude/skills/<name>/SKILL.md` (frontmatter + template),
   loaded by `eng_crew/prompts.py` — edit a prompt without touching agent code.
 - Runs execute in their own git worktree and branch (`worktree_isolation`, on by
