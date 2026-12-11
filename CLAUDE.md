@@ -126,7 +126,7 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   refused for every eng-crew actor (`tickets.ROBOTS`) — shipping is a human
   action.
 - Every ticket carries a spending budget (`eng_crew/budget.py`) — the
-  configured default (`ENG_CREW_TICKET_BUDGET_USD`, $15) unless the ticket
+  configured default (`ENG_CREW_TICKET_BUDGET_USD`, $20) unless the ticket
   overrides it. A ticket's spend is the total of every run charged to it,
   repair passes and reviews included. Because a model call cannot be
   interrupted mid-flight, the budget is enforced where a *new* paid step would

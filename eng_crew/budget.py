@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 #: Fallback when nothing is configured. ENG_CREW_TICKET_BUDGET_USD overrides it,
 #: and a ticket's own ``budget_usd`` overrides that.
-DEFAULT_BUDGET_USD = 15.0
+DEFAULT_BUDGET_USD = 20.0
 
 #: Who the ticket's history credits for a budget stop. Not a person — see
 #: tickets.ROBOTS — which is the point: it escalates *to* one.

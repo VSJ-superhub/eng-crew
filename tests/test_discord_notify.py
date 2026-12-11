@@ -233,7 +233,7 @@ def test_the_message_names_the_ticket_project_spend_reason_and_link(db, webhook,
     assert "Add pagination to the runs table" in content
     assert "/proj" in content
     assert "changes requested" in content
-    assert "$3.25" in content and "$15.00" in content
+    assert "$3.25" in content and "$20.00" in content
     assert "criterion 3 is untested" in content
     assert f"http://127.0.0.1:9000/projects/7/tasks?ticket={ticket_id}" in content
 

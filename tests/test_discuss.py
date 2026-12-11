@@ -241,7 +241,7 @@ def test_a_project_puts_its_tracker_in_the_prompt(fake_llm, db):
     # The latest review verdict for a ticket in review.
     assert review_mod.CHANGES_REQUESTED in prompt
     # Spend against budget.
-    assert "$0.00/$15.00" in prompt
+    assert "$0.00/$20.00" in prompt
 
 
 def test_the_tracker_summary_comes_from_the_backlog_view(fake_llm, db, monkeypatch):

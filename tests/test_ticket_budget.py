@@ -89,7 +89,7 @@ class Repairs(list):
 
 def test_every_ticket_has_a_budget_that_defaults_and_is_overridable(db):
     plain = ready_ticket()
-    assert budget.status(plain)["budget_usd"] == pytest.approx(15.0)
+    assert budget.status(plain)["budget_usd"] == pytest.approx(20.0)
 
     configured = Settings(ticket_budget_usd=25.0)
     assert budget.status(plain, settings=configured)["budget_usd"] == pytest.approx(25.0)
@@ -113,8 +113,8 @@ def test_a_tickets_spend_totals_every_run_charged_to_it(db):
 
     state = budget.status(ticket_id)
     assert state["spent_usd"] == pytest.approx(8.0)
-    assert state["budget_usd"] == pytest.approx(15.0)
-    assert state["remaining_usd"] == pytest.approx(7.0)
+    assert state["budget_usd"] == pytest.approx(20.0)
+    assert state["remaining_usd"] == pytest.approx(12.0)
     assert state["exhausted"] is False
 
 

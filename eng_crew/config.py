@@ -227,7 +227,7 @@ class Settings(BaseSettings):
     # repair passes, and reviews together. Work proceeds within it; reaching it
     # stops the next paid step and escalates to a person, rather than carrying
     # on spending. Overridable per ticket (backlog_items.budget_usd).
-    ticket_budget_usd: float = 15.0
+    ticket_budget_usd: float = 20.0
 
     # --- General ---
     budget_usd: float = 5.0

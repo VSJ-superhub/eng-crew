@@ -51,7 +51,7 @@ def test_the_backlog_shows_each_ticket_with_its_status_and_spend(db):
     assert f"#{first}" in body and "add pagination" in body
     assert f"#{second}" in body and "fix the footer" in body
     assert "ready" in body and "backlog" in body
-    assert "$0.00/$15.00" in body
+    assert "$0.00/$20.00" in body
     # A ticket with no criteria can never be made ready, so the view says so.
     assert "no criteria" in body
 
