@@ -205,6 +205,15 @@ class Settings(BaseSettings):
     # changed. A project with none configured is unaffected either way.
     verification_lint: bool = True
 
+    # --- Calibration ---
+    # The golden set: shipped tickets that calibration rebuilds with a chosen
+    # model and effort (eng_crew/calibrate.py), each named by its ticket id and
+    # the commit its build started from. Inline ("100857@0c3561a,100865@0c3561a")
+    # or a path to a YAML/JSON file holding a list of {ticket_id, base_commit}.
+    # Empty: the set shipped with eng-crew (eng_crew/golden_tickets.yaml), which
+    # names eng-crew's own tickets — point this at your own for your projects.
+    calibration_golden_set: str = ""
+
     # --- Ticket queue ---
     # There are no sprints: tickets form one continuous queue, and this is the
     # only thing bounding how much work is in flight at once. A ticket cannot

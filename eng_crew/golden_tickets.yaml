@@ -1,0 +1,23 @@
+# The golden set calibration replays (eng_crew/calibrate.py) when
+# ENG_CREW_CALIBRATION_GOLDEN_SET says nothing.
+#
+# Each entry is a shipped eng-crew ticket and the commit of this repository its
+# build forked from, so a replay starts from exactly what that build saw. The
+# ticket ids are the ones in eng-crew's own tracker; for another project, point
+# ENG_CREW_CALIBRATION_GOLDEN_SET at a file like this one naming your tickets.
+#
+# Pinned to full commit SHAs, not branches: a branch moves, and a replay
+# against a moved base measures something else.
+
+- ticket_id: 100788   # the gate launches npm .cmd shims on Windows
+  base_commit: 5f2a810578390ebddfa383f8742ae10d4e2adca8
+- ticket_id: 100830   # a failure triage agent for tickets that need a person
+  base_commit: b695ab512e3764a9b0c083fe6266be0ad62b185d
+- ticket_id: 100853   # ticket project paths stored in mixed slash styles
+  base_commit: 528a28a413049503dd23aa439d61a524ac5747bf
+- ticket_id: 100857   # the red-phase gate false-fails stacked follow-ups
+  base_commit: 0c3561a10faf24820f0daae91690e13266d89ad3
+- ticket_id: 100865   # agent CLI sessions safer and leaner
+  base_commit: 0c3561a10faf24820f0daae91690e13266d89ad3
+- ticket_id: 100866   # autopilot pulls the next ready ticket (stacked on #100865)
+  base_commit: 634cba15c079358965f6a7fb70682cc9b18c2ab1

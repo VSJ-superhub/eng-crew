@@ -660,23 +660,44 @@ def _ask(ticket: dict, run: dict | None, diff: str, *, run_id: int,
          settings: Any, reviewer: dict,
          files: list[str] | None = None) -> tuple[str, str]:
     """The one model call. A reviewer that cannot be reached returns no verdict."""
+    verdict, reasons, _cost = judge(
+        ticket, diff, verification=_verification_note(run), files=files,
+        settings=settings, reviewer=reviewer, run_id=run_id,
+    )
+    return verdict, reasons
+
+
+def judge(ticket: dict[str, Any], diff: str, *, verification: str, files: list[str] | None = None,
+          settings: Any = None, reviewer: dict[str, Any] | None = None,
+          run_id: int = 0) -> tuple[str, str, float]:
+    """(verdict, reasons, cost in USD) for a diff against a ticket's criteria.
+
+    The reviewer's judgement and nothing else: it records nothing on the ticket
+    and moves nothing, so a caller that is only measuring — calibration
+    replaying a shipped ticket (eng_crew/calibrate.py) — can ask it too.
+    Raises :class:`ReviewUnavailable` when no verdict came back.
+    """
     from .agents.base import BaseAgent
 
+    if reviewer is None:
+        reviewer = reviewer_config(settings)
     prompt = prompts.render(
         "review-ticket",
         title=str(ticket.get("title") or "").strip(),
         description=str(ticket.get("description") or "").strip(),
         criteria=str(ticket.get("acceptance_criteria") or "").strip()
         or "(none recorded — say so and request changes)",
-        verification=_verification_note(run),
+        verification=verification,
         diff=(diff or "").strip() or "(the diff could not be read)",
         file_context=_file_context(diff, files),
     )
     # The review is a CLI call like any other, so its tool calls are traced
     # against the run it judges — a sandboxed reviewer that somehow reached a
-    # tool is exactly the thing worth being able to see afterwards.
+    # tool is exactly the thing worth being able to see afterwards. A judgement
+    # with no run (a calibration replay) has nothing to trace against.
     extra = dict(SANDBOX_KWARGS) if reviewer.get("sandbox") else {}
-    extra["on_event"] = tracing.run_event_handler(run_id, subtask_idx=REVIEW_EVENT_IDX)
+    if run_id:
+        extra["on_event"] = tracing.run_event_handler(run_id, subtask_idx=REVIEW_EVENT_IDX)
     try:
         result = BaseAgent(settings).call(
             prompt, role=REVIEWER_ROLE, run_id=run_id, subtask_idx=REVIEW_EVENT_IDX,
@@ -697,7 +718,7 @@ def _ask(ticket: dict, run: dict | None, diff: str, *, run_id: int,
             f"the reviewer could not judge the criteria from the diff it was "
             f"shown: {reasons}"
         )
-    return verdict, reasons
+    return verdict, reasons, float(result.cost_usd or 0.0)
 
 
 def _verification_note(run: dict | None) -> str:

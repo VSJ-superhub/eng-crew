@@ -22,6 +22,7 @@ class LLMResult:
     provider: str = ""
     model: str = ""
     session_id: str = ""   # CLI session, for --resume continuity
+    num_turns: int = 0     # agent turns the CLI session took; 0 when not reported
 class Provider(ABC):
     @abstractmethod
     def has_credentials(self): pass

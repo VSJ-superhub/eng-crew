@@ -490,6 +490,7 @@ class ClaudeCLIProvider(Provider):
             "truncated": False,
             "got_result": False,
             "is_error": False,
+            "num_turns": 0,
         }
         timeline = ToolCallTimeline(cwd)
 
@@ -512,6 +513,7 @@ class ClaudeCLIProvider(Provider):
                 collected["output_tokens"] = int(usage.get("output_tokens", 0) or 0)
                 cost = evt.get("total_cost_usd")
                 collected["cost_usd"] = float(cost) if cost is not None else 0.0
+                collected["num_turns"] = int(evt.get("num_turns") or 0)
                 if evt.get("subtype") in ("error_max_turns", _BUDGET_STOP):
                     # Stopped by a limit eng-crew set, not broken: partial work,
                     # marked as such — and not retried, which would spend again.
@@ -536,6 +538,7 @@ class ClaudeCLIProvider(Provider):
         session_id = ""
         input_tokens = output_tokens = 0
         cost_usd = 0.0
+        num_turns = 0
 
         for attempt in range(_MAX_RETRIES):
             try:
@@ -553,6 +556,7 @@ class ClaudeCLIProvider(Provider):
             input_tokens = got["input_tokens"]
             output_tokens = got["output_tokens"]
             cost_usd = got["cost_usd"] or calculate_cost(model, input_tokens, output_tokens)
+            num_turns = got.get("num_turns", 0)
             text = got["text"]
 
             if got["is_error"]:
@@ -589,6 +593,7 @@ class ClaudeCLIProvider(Provider):
             provider="claude_cli",
             model=model,
             session_id=session_id,
+            num_turns=num_turns,
         )
 
 
