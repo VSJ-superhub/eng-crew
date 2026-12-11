@@ -70,6 +70,14 @@ CONFLICT = "conflict"
 RESOLVED = "resolved"
 RESOLVE_FAILED = "resolve_failed"
 
+#: The facts that switch a project's autopilot off (:mod:`eng_crew.autopilot`).
+#: Each one is a ticket nobody should rebuild unattended, so the queue stops
+#: pulling until a person has looked. A ticket reaching `done` is not one of
+#: them — that is the lifecycle working, and it is what frees the next slot.
+AUTOPILOT_STOP_KINDS: tuple[str, ...] = (
+    RUN_FAILED, REJECTED, CONFLICT, BUDGET_STOPPED,
+)
+
 #: How each reads in the message's first line.
 HEADLINES: dict[str, str] = {
     DONE: "is done",
@@ -306,6 +314,10 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
         _POSTED[key] = True
         while len(_POSTED) > _POSTED_MAX:
             _POSTED.popitem(last=False)
+        # The same recognition the push and the triage hang off also answers
+        # "should the queue keep pulling work by itself?". It must run whether
+        # or not a webhook is configured, and before the triage branch returns.
+        _autopilot(ticket_id, kind, reason, cfg)
         if _triage_wanted(kind, cfg):
             # The diagnosis is a model call that can take a minute, so it and
             # the push that carries it happen off this thread: the transition
@@ -320,6 +332,77 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
     except Exception as exc:                                  # pragma: no cover
         log.warning("discord notification failed: %s", redact(exc, settings))
         return False
+
+
+def _autopilot(ticket_id: int, kind: str, reason: str, settings: Any) -> bool:
+    """Let autopilot read this fact. Never raises into a transition."""
+    try:
+        from . import autopilot as autopilot_mod
+
+        return autopilot_mod.on_ticket_event(ticket_id, kind, reason,
+                                             settings=settings)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot not notified of ticket %s: %s", ticket_id,
+                    redact(exc, settings))
+        return False
+
+
+def autopilot_off(project_path: str, cause: str, *, ticket_id: int | None = None,
+                  settings: Any = None) -> bool:
+    """Post that a project's autopilot switched itself off, and why.
+
+    The one push that is about a project rather than a ticket: autopilot is a
+    per-project switch, and the thing a person needs to know is that the queue
+    has stopped pulling. Best-effort and de-duplicated like every other push.
+    """
+    try:
+        cfg = _settings(settings)
+        key = ("autopilot_off", str(project_path), _one_line(cause))
+        if key in _POSTED:
+            return False
+        _POSTED[key] = True
+        while len(_POSTED) > _POSTED_MAX:
+            _POSTED.popitem(last=False)
+        if not enabled(cfg):
+            return False
+        return post(compose_autopilot_off(project_path, cause, cfg,
+                                          ticket_id=ticket_id), cfg)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot notification failed: %s", redact(exc, settings))
+        return False
+
+
+def compose_autopilot_off(project_path: str, cause: str, settings: Any = None, *,
+                          ticket_id: int | None = None) -> dict[str, Any]:
+    """The payload for an autopilot that switched itself off."""
+    cfg = _settings(settings)
+    user_id = notify_user_id(cfg)
+    project = tracker.get_project_by_path(str(project_path)) or {}
+    name = str(project.get("name") or project_path)
+
+    lines = []
+    if user_id:
+        lines.append(f"<@{user_id}>")
+    lines.append(f"**Autopilot is off — {defang(name)}**")
+    lines.append(f"`{defang(str(project_path))}`")
+    if cause:
+        lines.append(defang(_one_line(cause)))
+    lines.append(
+        "The queue pulls nothing until you switch it back on: "
+        "`/autopilot project:<alias> state:on`."
+    )
+    base = dashboard_base(cfg)
+    if ticket_id and project.get("id"):
+        lines.append(f"<{base}/projects/{project['id']}/tasks?ticket={ticket_id}>")
+    elif project.get("id"):
+        lines.append(f"<{base}/projects/{project['id']}/tasks>")
+    else:
+        lines.append(f"<{base}/projects>")
+
+    return {
+        "content": "\n".join(lines),
+        "allowed_mentions": {"parse": [], "users": [user_id] if user_id else []},
+    }
 
 
 def _triage_wanted(kind: str, settings: Any) -> bool:

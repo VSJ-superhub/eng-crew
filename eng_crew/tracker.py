@@ -357,6 +357,11 @@ def _init_db() -> None:
                 tech_stack      TEXT DEFAULT '[]',
                 test_command    TEXT DEFAULT 'pytest',
                 description     TEXT DEFAULT '',
+                -- Whether eng-crew pulls this project's next ready ticket by
+                -- itself (eng_crew/autopilot.py), and what those builds may
+                -- spend in one day. NULL reads as the configured default cap.
+                autopilot_enabled       INTEGER DEFAULT 0,
+                autopilot_daily_cap_usd REAL,
                 active          INTEGER DEFAULT 1,
                 created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
@@ -522,6 +527,15 @@ def _init_db() -> None:
                            ORDER BY b.id ASC LIMIT 1
                        ) WHERE ticket_id IS NULL"""
                 )
+            # Whether the queue pulls this project's next ready ticket by
+            # itself, and what it may spend doing so in one day. 0 and NULL for
+            # every existing project: autopilot is off until somebody asks for
+            # it, and NULL reads as the configured default cap.
+            proj_cols = [r[1] for r in _mig.execute("PRAGMA table_info(projects)").fetchall()]
+            if "autopilot_enabled" not in proj_cols:
+                _alter(_mig, "ALTER TABLE projects ADD COLUMN autopilot_enabled INTEGER DEFAULT 0")
+            if "autopilot_daily_cap_usd" not in proj_cols:
+                _alter(_mig, "ALTER TABLE projects ADD COLUMN autopilot_daily_cap_usd REAL")
             # One spelling per project path, and the project_id that goes with
             # it, for the rows written before normalization. Idempotent, so it
             # needs no marker of its own: a database already backfilled gets
@@ -2166,6 +2180,78 @@ def update_project(project_id: int, **fields: Any) -> None:
     set_clause = ", ".join(f"{k}=?" for k in fields)
     con.execute(f"UPDATE projects SET {set_clause} WHERE id=?", [*fields.values(), project_id])
     con.commit()
+
+
+# ── Autopilot, per project ───────────────────────────────────────────────────
+#
+# The switch and the daily cap live on the project row, so they survive a
+# restart and are the same fact for the CLI, Discord, the queue and the
+# periodic check. The rules are in eng_crew/autopilot.py; these are its reads
+# and writes.
+
+def set_project_autopilot(project_path: str, *, enabled: bool | None = None,
+                          daily_cap_usd: float | None = None) -> bool:
+    """Set a project's autopilot switch and/or its daily cap. False if unknown."""
+    project = get_project_by_path(normalize_project_path(project_path))
+    if not project:
+        return False
+    fields: dict[str, Any] = {}
+    if enabled is not None:
+        fields["autopilot_enabled"] = 1 if enabled else 0
+    if daily_cap_usd is not None:
+        fields["autopilot_daily_cap_usd"] = float(daily_cap_usd)
+    if fields:
+        update_project(int(project["id"]), **fields)
+    return True
+
+
+def list_autopilot_projects() -> list[dict[str, Any]]:
+    """Every project whose autopilot is on, for the periodic check."""
+    con = _connect()
+    rows = con.execute(
+        "SELECT * FROM projects WHERE COALESCE(autopilot_enabled, 0) = 1 ORDER BY name ASC"
+    ).fetchall()
+    return [_project_row(r) for r in rows]
+
+
+def autopilot_spend_today(project_path: str, day: str | None = None) -> float:
+    """What autopilot's own builds have cost this project today.
+
+    "Autopilot's own" means a run whose ticket autopilot claimed — the
+    ``in_progress`` event credited to it — on the same day. A build a person
+    started is their decision to spend and is none of the cap's business. Cost
+    is read the way :func:`ticket_spend` reads it: whichever of the stored
+    total and the charged events is larger, since paid steps land after a run
+    is closed.
+    """
+    from .autopilot import ACTOR
+
+    day = day or _now()[:10]
+    try:
+        con = _connect()
+        # The ticket's project, not the run's: a run's path is whatever the
+        # caller handed it, while the ticket is the thing filed against a
+        # project. Both spellings and the project_id are matched, as everywhere.
+        clause, params = _project_clause(con, project_path)
+        rows = con.execute(
+            f"""SELECT COALESCE(r.total_cost_usd, 0.0) AS stored,
+                       COALESCE((SELECT SUM(cost_usd) FROM subtask_events
+                                 WHERE run_id = r.id), 0.0) AS charged
+                FROM runs r
+                WHERE r.ticket_id IN (
+                        SELECT id FROM backlog_items WHERE {clause}
+                      )
+                  AND substr(r.started_at, 1, 10) = ?
+                  AND EXISTS (SELECT 1 FROM ticket_events e
+                              WHERE e.ticket_id = r.ticket_id AND e.actor = ?
+                                AND e.to_status = 'in_progress'
+                                AND substr(e.created_at, 1, 10) = ?)""",
+            (*params, day, ACTOR, day),
+        ).fetchall()
+        return float(sum(max(float(r["stored"]), float(r["charged"])) for r in rows))
+    except Exception as e:
+        print(f"[tracker] autopilot_spend_today error: {e}", file=sys.stderr)
+        return 0.0
 
 
 def delete_project(project_id: int) -> None:

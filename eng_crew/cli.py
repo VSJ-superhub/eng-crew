@@ -459,6 +459,65 @@ def resolve(
 
 
 @app.command()
+def autopilot(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    switch: str = typer.Argument(
+        "", help="on | off. Omit to show the project's autopilot state."
+    ),
+    cap: float | None = typer.Option(
+        None, "--cap", help="Daily spend cap in USD for autopilot's own builds."
+    ),
+    sweep: bool = typer.Option(
+        False, "--sweep", help="Pull this project's next ready ticket now, if autopilot is on."
+    ),
+    actor: str = typer.Option("user", "--actor", help="Who is making the change."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show or set whether this project's queue pulls its own next ticket.
+
+    Off for every project until you turn it on. Autopilot starts the first
+    unblocked ticket in the `ready` queue — the same build `/build` runs — under
+    the same WIP limit and ticket budgets. It never approves a backlog ticket,
+    never merges, never pushes and never ships. Any failure switches it off.
+    """
+    cfg = load_settings(env_file)
+    from eng_crew import autopilot as autopilot_mod
+
+    path = str(project_path)
+    wanted = (switch or "").strip().lower()
+    if wanted and wanted not in ("on", "off"):
+        console.print(f"[red]{switch!r} is not 'on' or 'off'[/red]")
+        raise typer.Exit(1)
+
+    if cap is not None:
+        if cap < 0:
+            console.print("[red]a daily cap cannot be negative[/red]")
+            raise typer.Exit(1)
+        autopilot_mod.set_cap(path, cap, actor, settings=cfg)
+    if wanted:
+        autopilot_mod.set_enabled(path, wanted == "on", actor, settings=cfg)
+
+    state = autopilot_mod.state(path, cfg)
+    colour = "green" if state["enabled"] else "yellow"
+    console.print(
+        f"autopilot is [{colour}]{'on' if state['enabled'] else 'off'}[/] for "
+        f"{project_path.name} — ${state['spent_usd']:.2f} of today's "
+        f"${state['cap_usd']:.2f} cap spent"
+    )
+    if state["at_cap"] and state["enabled"]:
+        console.print("[yellow]the daily cap is reached — the next pull stops it[/yellow]")
+
+    if sweep:
+        result = autopilot_mod.pull(path, settings=cfg)
+        if result.started:
+            console.print(f"[green]building ticket {result.ticket_id}[/green]")
+        else:
+            console.print(f"[dim]nothing started — {result.detail}[/dim]")
+
+
+@app.command()
 def ticket(
     ticket_id: int = typer.Argument(..., help="Ticket ID to build (see `eng-crew queue`)."),
     env_file: Optional[Path] = typer.Option(None, "--env", help="Path to .env file."),

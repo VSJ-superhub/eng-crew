@@ -194,6 +194,30 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   once, and the webhook URL is a bearer credential, so it is never written to a
   log, to `ticket_events` or to the dashboard. With no webhook configured
   nothing is posted and behaviour is exactly as it was.
+- A project's queue can pull its own next ticket (`eng_crew/autopilot.py`).
+  Autopilot is a per-project switch, off by default
+  (`projects.autopilot_enabled`), set from the CLI (`eng-crew autopilot <path>
+  on|off`) or Discord (`/autopilot project:<alias> state:on|off`). On, eng-crew
+  starts the first *unblocked* ticket in that project's `ready` queue whenever a
+  WIP slot frees — a ticket reached `done`, a claim came off — and on a periodic
+  check (`ENG_CREW_AUTOPILOT_POLL_SECONDS`, run by the dashboard and the Discord
+  bot) in case that signal was lost. The build is
+  `dispatch.build_ticket`, the path Discord's `/build` takes, so the WIP limit,
+  the ticket budget, the independent review and the retro all apply unchanged.
+  Both approvals stay with the person: autopilot pulls from `ready` and never
+  approves a `backlog` ticket, and it never merges, never pushes and — being one
+  of `tickets.ROBOTS` — cannot move a ticket to `shipped`. A failed run, a
+  rejection, a prerequisite conflict or a budget stop switches that project's
+  autopilot off and posts the cause to Discord (`notify.autopilot_off`), and it
+  never retries a ticket by itself. Each project also has a daily spend cap for
+  autopilot's own builds (`projects.autopilot_daily_cap_usd`, else
+  `ENG_CREW_AUTOPILOT_DAILY_CAP_USD`): at the cap autopilot switches off and
+  posts that too, while a build a person started is their spend and does not
+  count against it. The two hooks are in the places every surface already passes
+  through — `tickets.move` for the freed slot and `notify.ticket_event` for the
+  failure — so the CLI, the dashboard, Discord and MCP all behave identically,
+  and neither can raise into a transition. Off, nothing is pulled and behaviour
+  is exactly as it was.
 - A failing ticket is read for you (`eng_crew/triage.py`), when
   `ENG_CREW_TRIAGE_ENABLED` is on. A ticket whose run finishes `failed`, whose
   review comes back `changes_requested` or is recorded review unavailable, that

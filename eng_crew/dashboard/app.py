@@ -1,5 +1,7 @@
 import os
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, FileResponse
@@ -11,7 +13,34 @@ os.environ["_DASHBOARD_PROCESS"] = "1"
 
 from .routers import intake, manager, projects, runs, system
 
-app = FastAPI(title="eng-crew Dashboard", docs_url=None, redoc_url=None)
+# ── Autopilot's periodic check ────────────────────────────────────────────────
+#
+# The dashboard is the process that is usually up, so the sweep that catches a
+# lost freed-slot signal runs here. Every project's autopilot is off by default,
+# so this costs nothing until somebody switches one on.
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    try:
+        from .. import autopilot
+
+        autopilot.start_poller()
+    except Exception as exc:                                   # pragma: no cover
+        print(f"[dashboard] autopilot poller not started: {exc}",
+              file=sys.stderr)
+    try:
+        yield
+    finally:
+        try:
+            from .. import autopilot
+
+            autopilot.stop_poller()
+        except Exception:                                      # pragma: no cover
+            pass
+
+
+app = FastAPI(title="eng-crew Dashboard", docs_url=None, redoc_url=None,
+              lifespan=lifespan)
 
 # Mount static assets if they exist (Vite build output)
 _static_dir = os.path.join(os.path.dirname(__file__), "static")
