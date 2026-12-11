@@ -7,6 +7,8 @@ from pydantic import BaseModel
 from typing import List, Optional
 import json
 import os
+
+from ... import models
 OLLAMA_SUMMARIZER_MODEL = os.environ.get("ENG_CREW_LOCAL_LLM_MODEL", "")
 
 _RUST_BRIDGE = Path(os.environ.get("ENG_CREW_OLLAMA_BRIDGE", "ollama_stream"))
@@ -94,7 +96,9 @@ def _build_intake_prompt(system: str, history: List[dict], message: str) -> str:
     parts.append("\nRespond as the engineering team lead. Be concise.")
     return "\n".join(parts)
 
-INTAKE_MODEL = "claude-haiku-4-5-20251001"
+INTAKE_MODEL = models.HAIKU
+#: Intake answers one short question in one turn, so it thinks cheaply.
+INTAKE_EFFORT = "low"
 
 
 async def collect_completion(prompt: str, model: str = INTAKE_MODEL) -> str:
@@ -113,6 +117,7 @@ async def collect_completion(prompt: str, model: str = INTAKE_MODEL) -> str:
         "--allowedTools", "none",
         "--output-format", "json",
         "--model", model,
+        "--effort", INTAKE_EFFORT,
         "--max-turns", "1",
     ]
     try:
@@ -141,6 +146,7 @@ async def _run_claude_streaming(prompt: str):
         "--allowedTools", "none",
         "--output-format", "stream-json",
         "--model", INTAKE_MODEL,
+        "--effort", INTAKE_EFFORT,
         "--max-turns", "1",
     ]
     try:

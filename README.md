@@ -115,9 +115,9 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ANTHROPIC_API_KEY` | — | Anthropic API key (only needed for `anthropic` provider) |
 | `GEMINI_API_KEY` | — | Google Gemini API key (only needed for `gemini` provider) |
 | `OPENROUTER_API_KEY` | — | OpenRouter API key (only needed for `openrouter` provider) |
-| `ENG_CREW_ARCHITECT_MODEL` | `claude-sonnet-4-6` | Model for architect agent |
-| `ENG_CREW_CODER_MODEL` | `claude-sonnet-4-6` | Model for coder agents |
-| `ENG_CREW_REVIEWER_MODEL` | `claude-sonnet-4-6` | Model for reviewer agent |
+| `ENG_CREW_ARCHITECT_MODEL` | `claude-sonnet-5-5` | Model for architect agent |
+| `ENG_CREW_CODER_MODEL` | `claude-sonnet-5-5` | Model for coder agents |
+| `ENG_CREW_REVIEWER_MODEL` | `claude-sonnet-5-5` | Model for reviewer agent |
 | `ENG_CREW_BUDGET_USD` | `5.00` | Max spend per run in USD (0 = unlimited) |
 | `ENG_CREW_DASHBOARD_PORT` | `9000` | Dashboard port |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |

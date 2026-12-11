@@ -275,6 +275,7 @@ def run_pipeline(
     run_id: int | None = None,
     log_path: str | None = None,
     base_branch: str | None = None,
+    ticket_area: str | None = None,
 ) -> TeamState:
     """Create git branch, build graph, run agents, finalize tracker.
 
@@ -438,6 +439,7 @@ def run_pipeline(
         "_test_failed": None,
         "clarification_requested": None,
         "complexity_tier": None,
+        "ticket_area": (ticket_area or "").strip() or None,
         "verification_passed": None,
         "verification_summary": None,
         "verification_unverified": None,

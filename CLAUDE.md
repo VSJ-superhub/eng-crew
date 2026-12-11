@@ -361,5 +361,30 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   exactly as it does without it, and every entry point falls back to the
   uncompressed context rather than failing a run. `/api/entroly/status` and the
   dashboard card report the real state.
+- Every Claude model id is written once, in `eng_crew/models.py`, and every
+  module reads it from there — the stacks, the manager, the discussion agent,
+  the review sandbox, the dashboard intake, the vision distiller. A grep of
+  `eng_crew/` for a Claude id finds only that file. The stacks route to the
+  current generation (`claude-opus-5-5`, `claude-sonnet-5-5`,
+  `claude-haiku-5-5`); a previous generation stays selectable and stays priced,
+  because somebody pinned it on purpose.
+- That module is also the one price table. `providers/base.py` (`COST_RATES`)
+  and `usage.py` (`_PRICING`) are built from it, so they cannot disagree about
+  what a call cost. A call on a model with no known price is **never** recorded
+  as $0 — the old behaviour, which let a ticket spend past its budget without
+  the budget noticing: `models.price_for` logs a warning and charges the
+  highest rate it knows, so the budget still stops the run. A model run locally
+  or on a free tier is priced at zero explicitly, so it is known to be free
+  rather than merely unpriced.
+- Every Claude session says how hard to think, explicitly
+  (`--effort`, `models.effort_for`) rather than inheriting whichever default
+  the resolved model happens to carry. The ticket's complexity tier sets it —
+  simple=low, medium=medium, complex=high — and two things raise it, never
+  lower it: acceptance criteria, because a test-first build has to write tests
+  that genuinely fail before the change, and a security area
+  (`projects`/`tickets` area, threaded to the run as `ticket_area`). The
+  builder, the simple tier, a repair pass, the conflict resolver, the ticket
+  reviewer, the manager, the discussion agent and the dashboard intake each
+  name their level; a caller that names none still gets one.
 - Dashboard at configurable port (default 9000)
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini

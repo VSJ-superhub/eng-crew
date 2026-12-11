@@ -1,16 +1,17 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, List, Optional, Protocol, Tuple, Union
+
+from .. import models
 class QuotaExceeded(Exception): pass
 class ProviderUnavailable(Exception): pass
+#: (input, output) USD per million tokens, derived from the one price table in
+#: eng_crew.models so this cannot drift from eng_crew.usage's view of the same
+#: models. Read it for display; use calculate_cost to charge a call, because an
+#: unpriced model is not in here and must not be billed as free.
 COST_RATES = {
-    "claude-opus-5": (5.0, 25.0),
-    "claude-sonnet-5": (3.0, 15.0),
-    "claude-opus-4-7": (5.0, 25.0),
-    "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-haiku-4-5": (1.0, 5.0),
-    "claude-haiku-4-5-20251001": (1.0, 5.0),
-    "gemini-2.0-flash": (0.075, 0.3),
+    name: (price["input"], price["output"])
+    for name, price in models.PRICES.items()
 }
 @dataclass
 class LLMResult:
@@ -30,6 +31,12 @@ class Provider(ABC):
     def count_tokens(self, text): pass
     @abstractmethod
     def call(self, model, prompt, **kwargs): pass
-def calculate_cost(model, in_t, out_t):
-    rates = COST_RATES.get(model, (0.0, 0.0))
-    return (in_t * rates[0] + out_t * rates[1]) / 1000000
+def calculate_cost(model: str, in_t: int, out_t: int) -> float:
+    """What a call cost, in USD. Never $0 for a model eng-crew cannot price.
+
+    An unknown model used to fall to (0.0, 0.0) rates, so its spend never
+    reached a ticket's budget and the budget stopped working silently.
+    eng_crew.models.price_for warns and charges the highest known rate instead.
+    """
+    price = models.price_for(model)
+    return (in_t * price["input"] + out_t * price["output"]) / 1_000_000

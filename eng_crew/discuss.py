@@ -20,14 +20,17 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
+from . import models
 from .providers import call_llm
 
 DISCUSS_PROVIDER = "claude_cli"
-DISCUSS_MODEL = "claude-sonnet-5"
+DISCUSS_MODEL = models.SONNET
 
 # Read and search only. This agent must never be able to change anything —
 # building is a separate, explicit step, exactly as with the manager.
 DISCUSS_TOOLS = "Read,Grep,Glob,WebSearch,WebFetch"
+# A conversation about the code, not a build: the middle level.
+DISCUSS_EFFORT = models.DEFAULT_EFFORT
 DISCUSS_MAX_TURNS = 12
 
 # The tracker is an aside, not the message: a project with hundreds of tickets
@@ -253,6 +256,7 @@ def discuss(
         prompt,
         allowed_tools=DISCUSS_TOOLS,
         max_turns=DISCUSS_MAX_TURNS,
+        effort=DISCUSS_EFFORT,
         cwd=cwd,
     )
 

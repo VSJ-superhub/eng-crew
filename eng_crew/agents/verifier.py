@@ -13,7 +13,7 @@ import sys
 from dataclasses import replace as dc_replace
 
 from .base import BaseAgent
-from .. import budget, hooks, prompts, tickets, tracker, verify as verify_mod
+from .. import budget, hooks, models, prompts, tickets, tracker, verify as verify_mod
 from ..providers import call_llm
 from ..providers.base import LLMResult
 from ..state import TeamState
@@ -342,6 +342,14 @@ class VerifierAgent(BaseAgent):
                 cfg["provider"], cfg["model"], prompt,
                 allowed_tools=self.REPAIR_TOOLS,
                 max_turns=self.REPAIR_MAX_TURNS,
+                # A repair reads a failure report and fixes it: at least as
+                # hard as the build that failed. Acceptance criteria are what
+                # the gate just measured, so the floor applies here too.
+                effort=models.effort_for(
+                    state.get("complexity_tier"),
+                    test_first=bool(tickets.acceptance_criteria_of(task)),
+                    area=state.get("ticket_area"),
+                ),
                 cwd=project_path,
                 resume_session=session_id or None,
                 on_event=self._progress(run_id, f"repair {attempt}"),

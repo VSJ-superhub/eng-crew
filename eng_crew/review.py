@@ -49,7 +49,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from . import prompts, tracing, tracker
+from . import models, prompts, tracing, tracker
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +85,7 @@ _EDITING_PROVIDERS = frozenset({"claude_cli", "gemini_cli"})
 #: a CLI-only setup reviews through — including when the configured CLI is a
 #: different one, which has no equivalent switch.
 _SANDBOX_PROVIDER = "claude_cli"
-_SANDBOX_MODEL = "claude-haiku-4-5-20251001"
+_SANDBOX_MODEL = models.HAIKU
 
 #: Every tool that could read or change the tree, or spawn something that can.
 #: The reviewer judges the diff it was handed and nothing else.
@@ -98,7 +98,12 @@ NO_TOOLS = (
 #: What the sandboxed CLI call is given: no built-in tools, no MCP servers (the
 #: diff is untrusted text, and the user's servers can dispatch, mail or trade),
 #: and one turn — it answers.
-SANDBOX_KWARGS = {"disallowed_tools": ",".join(NO_TOOLS), "no_mcp": True, "max_turns": 1}
+#: ``effort`` is named because a wrong verdict here moves a ticket to done or
+#: sends a correct build back, and the reviewer gets one turn to decide.
+SANDBOX_KWARGS = {
+    "disallowed_tools": ",".join(NO_TOOLS), "no_mcp": True, "max_turns": 1,
+    "effort": models.CAREFUL_EFFORT,
+}
 
 #: The key each API provider needs. A provider with no key cannot be reached,
 #: and that is an outage, not a rejection.

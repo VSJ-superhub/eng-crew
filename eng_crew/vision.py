@@ -19,11 +19,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import models
 from .config import DATA_DIR
 from .providers import call_llm
 
 _VISION_DIR = Path(DATA_DIR) / "visions"
-_DISTILL_MODEL = "claude-haiku-4-5-20251001"   # cheap summarization on the subscription
+_DISTILL_MODEL = models.HAIKU   # cheap summarization on the subscription
 
 
 def _file_for(project_path: str) -> Path:

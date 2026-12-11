@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import basing, budget, git_skill, prompts, tickets, tracker
+from . import basing, budget, git_skill, models, prompts, tickets, tracker
 from . import verify as verify_mod
 
 log = logging.getLogger(__name__)
@@ -295,6 +295,10 @@ def _ask_agent(row: dict, ref: str, conflicted: list[str], wt: Path, run_id: int
     llm_result = call_llm(
         cfg["provider"], cfg["model"], prompt,
         allowed_tools=TOOLS, max_turns=MAX_TURNS, cwd=str(wt),
+        # A resolution that leaves a conflict or breaks the checks is thrown
+        # away, and the ticket's budget paid for it either way — so this is not
+        # a session to run shallow.
+        effort=models.CAREFUL_EFFORT,
         on_event=run_event_handler(run_id, "resolve"),
         max_budget_usd=cap,
     )
