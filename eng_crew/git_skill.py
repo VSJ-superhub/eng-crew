@@ -886,3 +886,57 @@ def create_detached_worktree(
 
     _git(["worktree", "add", "--detach", str(target), base], cwd=root)
     return target
+
+
+# ----------------------------------------------------------------------
+# Mainline
+#
+# A run stacked on an earlier ticket's unmerged branch cannot be judged
+# against that branch: it already carries the earlier work. What it can be
+# judged against is the point where that branch left the project's own
+# long-lived branch. Finding that branch is a guess, so it is made once,
+# here, and every caller gets the same answer.
+# ----------------------------------------------------------------------
+
+MAINLINE_NAMES = ("main", "master", "develop", "trunk")
+
+
+def mainline_branch(project_path: str | Path) -> str | None:
+    """The project's long-lived integration branch, or None if unidentifiable.
+
+    ``origin/HEAD`` is what the remote itself says, so it wins. Without one,
+    the conventional names are tried in order, local branches before remote
+    ones. A repository with none of them has no mainline to speak of.
+    """
+    try:
+        root = repo_root(project_path)
+    except (GitError, OSError):
+        return None
+
+    try:
+        ref = _git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd=root)
+    except (GitError, OSError):
+        ref = ""
+    if ref.startswith("refs/remotes/origin/"):
+        # The local branch of that name wins over the remote-tracking ref: a
+        # ref nobody has fetched lately is behind the checkout, and reading a
+        # stale one as the mainline makes work already on it look unmerged.
+        name = ref[len("refs/remotes/origin/"):]
+        if branch_exists(root, f"refs/heads/{name}"):
+            return name
+        return f"origin/{name}"
+
+    for name in MAINLINE_NAMES:
+        for candidate, full in ((name, f"refs/heads/{name}"),
+                                (f"origin/{name}", f"refs/remotes/origin/{name}")):
+            if branch_exists(root, full):
+                return candidate
+    return None
+
+
+def merge_base(project_path: str | Path, ref: str, other: str) -> str | None:
+    """The best common ancestor of two refs, or None when there is not one."""
+    try:
+        return _git(["merge-base", ref, other], cwd=repo_root(project_path)) or None
+    except (GitError, OSError):
+        return None

@@ -405,3 +405,128 @@ def test_inline_detection_on_a_non_repo_is_empty_not_an_error() -> None:
         assert verify.inline_test_sources(root) == []
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+# --- a run stacked on an earlier ticket's unmerged branch ---------------
+
+
+def _stacked_repo() -> tuple[Path, str]:
+    """A repo whose checkout sits on an earlier ticket's unmerged branch.
+
+    The mainline branch knows nothing of `app.compute`; the ticket branch
+    implements it and tests it. Returns the root and the ticket branch's tip,
+    which is the base a follow-up run would be built on.
+    """
+    root = _repo()
+    subprocess.run(["git", "checkout", "-q", "-b", "ai-team/prereq"], cwd=root, check=True)
+    _write(root, "app.py", "def compute():\n    return 2\n")
+    _write(
+        root,
+        "tests/test_feature.py",
+        "from app import compute\n\n\ndef test_compute():\n    assert compute() == 2\n",
+    )
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "prerequisite ticket"], cwd=root, check=True)
+    return root, git_skill.head_commit(root)
+
+
+def test_follow_up_on_an_unmerged_branch_is_not_rejected_by_the_red_phase() -> None:
+    """Criterion 1: the base already carries the feature, so it cannot judge.
+
+    The follow-up only tightens a type annotation. Its new test exercises the
+    prerequisite's feature, so it passes on the prerequisite's branch — the
+    red phase must fall back to where that branch left mainline, where the
+    feature does not exist at all.
+    """
+    root, base = _stacked_repo()
+    try:
+        _write(root, "app.py", "def compute() -> int:\n    return 2\n")
+        _write(
+            root,
+            "tests/test_followup.py",
+            "from app import compute\n\n\ndef test_annotated():\n"
+            "    assert compute() == 2\n",
+        )
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == PASSED, result.output
+        assert "master" in result.output, result.output
+    finally:
+        _cleanup(root)
+
+
+def test_run_based_on_mainline_whose_tests_prove_nothing_is_still_rejected() -> None:
+    """Criterion 2: with nothing stacked under it, the base is the whole story."""
+    root = _repo()
+    try:
+        base = git_skill.head_commit(root)
+        _write(root, "app.py", "def compute():\n    return 2\n")
+        _write(root, "tests/test_feature.py", "def test_compute():\n    assert 1 + 1 == 2\n")
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == FAILED, result.output
+        assert "tests/test_feature.py" in result.output
+    finally:
+        _cleanup(root)
+
+
+def test_a_stacked_tautology_is_still_rejected() -> None:
+    """The fallback must not become an escape hatch for a test proving nothing."""
+    root, base = _stacked_repo()
+    try:
+        _write(root, "tests/test_followup.py", TAUTOLOGY)
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == FAILED, result.output
+        assert "tests/test_followup.py" in result.output
+    finally:
+        _cleanup(root)
+
+
+def test_red_phase_names_the_base_it_compared_against() -> None:
+    """Criterion 3: the run log says which base the comparison used."""
+    root = _repo()
+    try:
+        base = git_skill.head_commit(root)
+        _write(root, "app.py", "def compute():\n    return 2\n")
+        _write(
+            root,
+            "tests/test_feature.py",
+            "from app import compute\n\n\ndef test_c():\n    assert compute() == 2\n",
+        )
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == PASSED, result.output
+        assert base[:12] in result.output, result.output
+        assert base[:12] in result.cmd, result.cmd
+    finally:
+        _cleanup(root)
+
+
+def test_mainline_branch_is_found_and_merge_base_is_the_fork_point() -> None:
+    root, base = _stacked_repo()
+    try:
+        assert git_skill.mainline_branch(root) == "master"
+        fork = git_skill.merge_base(root, base, "master")
+        assert fork == git_skill.merge_base(root, "master", "master")
+    finally:
+        _cleanup(root)
+
+
+def test_mainline_prefers_the_local_branch_over_a_stale_origin_head() -> None:
+    """A remote-tracking ref nobody has fetched lately is not the mainline.
+
+    Reading a stale `origin/main` as mainline would make work already on the
+    local `main` look unmerged, and send the red phase off to an older fork
+    point where a test proving nothing could still fail.
+    """
+    root = _repo()
+    try:
+        subprocess.run(["git", "branch", "-q", "-m", "main"], cwd=root, check=True)
+        stale = git_skill.head_commit(root)
+        _write(root, "app.py", "x = 1\n")
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "ahead of origin"], cwd=root, check=True)
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", stale],
+                       cwd=root, check=True)
+        subprocess.run(["git", "symbolic-ref", "refs/remotes/origin/HEAD",
+                        "refs/remotes/origin/main"], cwd=root, check=True)
+        assert git_skill.mainline_branch(root) == "main"
+    finally:
+        _cleanup(root)

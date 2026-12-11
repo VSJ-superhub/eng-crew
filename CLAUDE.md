@@ -325,7 +325,16 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   works test-first: it writes tests encoding the criteria, confirms they fail,
   then implements until they pass. The gate's red phase then replays those tests
   against pre-change code and is strict by default — a new test that passes
-  without the change fails the run. A run that adds no tests skips the phase,
+  without the change fails the run. "Pre-change code" is normally the run's own
+  base, and the run log names which base the comparison used. It cannot be that
+  base for a follow-up stacked on an earlier ticket's unmerged branch: that
+  branch already carries the earlier work, so tests covering it pass there
+  however well they discriminate. A run whose tests pass against a base its
+  mainline does not contain yet is compared a second time, against the point
+  where that base left mainline (`git_skill.mainline_branch`), and judged on
+  that — so the follow-up is not rejected, while a test that proves nothing is
+  still rejected in both places. A run based on mainline gets one comparison,
+  exactly as before. A run that adds no tests skips the phase,
   unless the task carried acceptance criteria and the project has a test suite:
   then adding no tests fails the run too, since test-first never happened.
   A repair pass may not rewrite a test the failures it was handed never named
