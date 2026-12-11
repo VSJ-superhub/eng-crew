@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic_settings import SettingsConfigDict
 
 from eng_crew import basing, budget, config, notify, resolve, review, tickets, tracker, triage
 from eng_crew.agents import base as agent_base
@@ -273,17 +274,130 @@ def test_a_triage_that_blows_up_never_fails_the_transition(
     assert triage_events(ticket_id) == []
 
 
-# -- criterion 5: off by default ----------------------------------------------
+# -- criterion 5: on by default, and ENG_CREW_TRIAGE_ENABLED=false turns it off -
 
-def test_triage_is_off_by_default(db: Path, model: dict[str, Any]) -> None:
-    assert Settings().triage_enabled is False
-    assert triage.enabled(Settings()) is False
+class EnvOnlySettings(Settings):
+    """Settings that read the environment and no `.env` file.
+
+    A developer's own `.env` must not decide what the default is.
+    """
+    model_config = SettingsConfigDict(**{**Settings.model_config, "env_file": None})
+
+
+def default_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Settings as a fresh install has them: no ENG_CREW_TRIAGE_ENABLED anywhere."""
+    monkeypatch.delenv("ENG_CREW_TRIAGE_ENABLED", raising=False)
+    return EnvOnlySettings()
+
+
+@pytest.fixture
+def triage_default(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """The live settings with triage at its default, undoing the suite's pin."""
+    default = default_settings(monkeypatch)
+    monkeypatch.setattr(config.settings, "triage_enabled", default.triage_enabled)
+    return config.settings
+
+
+def test_triage_is_on_by_default_and_the_env_still_turns_it_off(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    default = default_settings(monkeypatch)
+    assert default.triage_enabled is True
+    assert triage.enabled(default) is True
+
+    monkeypatch.setenv("ENG_CREW_TRIAGE_ENABLED", "false")
+    off = EnvOnlySettings()
+    assert off.triage_enabled is False
+    assert triage.enabled(off) is False
+
+
+@pytest.mark.parametrize("name", ["run_failed", "changes_requested"])
+def test_with_no_configuration_a_failure_is_triaged_automatically(
+        db: Path, model: dict[str, Any], triage_default: Settings,
+        name: str) -> None:
+    ticket_id = make_ticket()
+    TRIGGERS[name](ticket_id)
+
+    assert len(triage_events(ticket_id)) == 1, name
+    assert len(model["calls"]) == 1, name
+
+
+def test_with_triage_turned_off_no_model_is_called_and_nothing_recorded(
+        db: Path, model: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENG_CREW_TRIAGE_ENABLED", "false")
+    off = EnvOnlySettings()
+    assert off.triage_enabled is False
+    monkeypatch.setattr(config.settings, "triage_enabled", off.triage_enabled)
 
     for name in sorted(TRIGGERS):
         other = make_ticket()
         TRIGGERS[name](other)
         assert triage_events(other) == [], name
     assert model["calls"] == []
+
+
+def test_default_triage_with_an_unreachable_model_stays_advisory_and_harmless(
+        db: Path, model: dict[str, Any], triage_default: Settings,
+        caplog: pytest.LogCaptureFixture) -> None:
+    model["box"]["text"] = RuntimeError("connection refused: localhost:11434")
+    ticket_id = make_ticket()
+    budget_before = (tracker.get_backlog_item(ticket_id) or {}).get("budget_usd")
+
+    with caplog.at_level(logging.WARNING):
+        run_id = failed_run(ticket_id)
+        runs_before = len(tracker.get_ticket_runs(ticket_id))
+        settle_failed(ticket_id, run_id)          # must not raise
+        triage.wait(10)
+
+    assert len(model["calls"]) == 1               # the default hook did try
+    assert triage_events(ticket_id) == []          # and recorded no guess
+    assert status_of(ticket_id) == tickets.REJECTED
+    assert len(tracker.get_ticket_runs(ticket_id)) == runs_before
+    assert (tracker.get_backlog_item(ticket_id) or {}).get("budget_usd") == budget_before
+    assert "connection refused" in caplog.text
+
+
+def test_the_docs_say_triage_is_on_by_default_and_how_to_turn_it_off() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for doc in (".env.example", "README.md", "CLAUDE.md"):
+        text = (root / doc).read_text(encoding="utf-8")
+        assert "ENG_CREW_TRIAGE_ENABLED=false" in text, doc
+        lowered = " ".join(text.lower().split())
+        assert "on by default" in lowered, doc
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "| `ENG_CREW_TRIAGE_ENABLED` | `true` |" in readme
+    assert "ENG_CREW_TRIAGE_ENABLED=true" not in readme
+
+    # No text about triage still calls it off by default. A block is a
+    # paragraph, a list item or a table row, so autopilot's and Entroly's own
+    # "off by default" (both still true) are not read as triage's.
+    import re
+
+    for path in (root / ".env.example", root / "README.md", root / "CLAUDE.md",
+                 root / "eng_crew" / "config.py", root / "eng_crew" / "triage.py",
+                 root / "eng_crew" / "notify.py"):
+        text = path.read_text(encoding="utf-8")
+        for block in re.split(r"\n\s*\n|\n(?=\s*- )|\n(?=\|)", text):
+            if "triage" in block.lower():
+                assert "off by default" not in " ".join(block.lower().split()), (
+                    f"{path.name}: {block[:200]}")
+
+
+def test_the_config_comments_match_the_new_default() -> None:
+    source = (Path(__file__).resolve().parents[1] / "eng_crew" / "config.py"
+              ).read_text(encoding="utf-8")
+    start = source.index("# --- Failure triage")
+    block = source[start:source.index("triage_timeout_seconds", start)]
+    assert "on by default" in block.lower()
+    assert "off by default" not in block.lower()
+    assert "ENG_CREW_TRIAGE_ENABLED=false" in block
+
+
+def test_the_suite_pins_triage_off_so_no_test_reaches_a_real_model() -> None:
+    import os
+
+    assert os.environ.get("ENG_CREW_TRIAGE_ENABLED") == "false"
+    assert config.settings.triage_enabled is False
+    assert Settings().triage_enabled is False
 
 
 # -- criterion 6: the model is configurable, and defaults to Ollama ------------

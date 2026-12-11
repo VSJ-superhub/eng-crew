@@ -129,7 +129,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_HOME` | `~/.eng-crew` | Where an installed eng-crew looks for `.env` and keeps data |
 | `ENG_CREW_TICKET_REVIEWER_PROVIDER` | from the stack | Provider for the independent ticket review |
 | `ENG_CREW_TICKET_REVIEW_ENABLED` | `true` | Set `false` to skip the independent ticket review |
-| `ENG_CREW_TRIAGE_ENABLED` | `false` | Diagnose a failing ticket automatically (advisory only) |
+| `ENG_CREW_TRIAGE_ENABLED` | `true` | Diagnose a failing ticket automatically (advisory only); set `false` to turn it off |
 | `ENG_CREW_TRIAGE_PROVIDER` | `ollama` | Provider for the failure triage model |
 | `ENG_CREW_TRIAGE_MODEL` | `llama3.2` | Model for the failure triage |
 | `ENG_CREW_TRIAGE_MAX_LOG_CHARS` | `8000` | How much of a run's log triage is shown, from the end |
@@ -303,14 +303,15 @@ webhook configured, nothing is posted and nothing else changes.
 
 ### Reading a failure for you
 
-A failing ticket tells you *that* it failed. Switch on triage and a cheap local
-model tells you what *kind* of failure it was, and what to do about it:
+A failing ticket tells you *that* it failed. Triage is on by default: a cheap
+local model tells you what *kind* of failure it was, and what to do about it.
+It needs no setup beyond a running model; these are the defaults:
 
 ```bash
-# in your .env
-ENG_CREW_TRIAGE_ENABLED=true
+# in your .env (optional)
 ENG_CREW_TRIAGE_PROVIDER=ollama        # the default: free, local, offline
 ENG_CREW_TRIAGE_MODEL=llama3.2
+# ENG_CREW_TRIAGE_ENABLED=false        # turn automatic triage off
 ```
 
 When a ticket's run finishes failed, its review comes back **changes requested**
@@ -337,8 +338,8 @@ Triage is **advisory only**: it never moves a ticket, starts a run, retries a
 build or changes a budget — the only thing it writes is that one note. It is
 **best-effort**: a model that is unreachable, errors or answers with something
 unreadable records nothing, logs why, and never delays or fails the transition
-that triggered it. It is **off by default**, and with it off nothing is called
-and nothing is recorded. `eng-crew triage <ticket_id>` runs it on demand either
+that triggered it. It is **on by default**; set `ENG_CREW_TRIAGE_ENABLED=false`
+to turn it off, and with it off nothing is called and nothing is recorded. `eng-crew triage <ticket_id>` runs it on demand either
 way — asking for it is asking for it.
 
 ## CLI reference

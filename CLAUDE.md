@@ -218,10 +218,10 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   failure — so the CLI, the dashboard, Discord and MCP all behave identically,
   and neither can raise into a transition. Off, nothing is pulled and behaviour
   is exactly as it was.
-- A failing ticket is read for you (`eng_crew/triage.py`), when
-  `ENG_CREW_TRIAGE_ENABLED` is on. A ticket whose run finishes `failed`, whose
-  review comes back `changes_requested` or is recorded review unavailable, that
-  its budget stops, or whose build is refused for a prerequisite conflict gets
+- A failing ticket is read for you (`eng_crew/triage.py`). Triage is on by
+  default; `ENG_CREW_TRIAGE_ENABLED=false` turns it off. A ticket whose run
+  finishes `failed`, whose review comes back `changes_requested` or is
+  recorded review unavailable, that its budget stops, or whose build is refused for a prerequisite conflict gets
   one advisory diagnosis written into `ticket_events` by the actor `triage`: a
   category — exactly one of real_bug, flaky_test, environment,
   unclear_criteria, budget_exhausted, merge_conflict, unknown — a plain

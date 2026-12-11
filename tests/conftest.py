@@ -43,3 +43,20 @@ def no_real_discord_posts(monkeypatch):
                            "eng_crew.notify.httpx.post in the test that needs it")
 
     monkeypatch.setattr(notify.httpx, "post", refuse)
+
+
+@pytest.fixture(autouse=True)
+def triage_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic failure triage is on by default; the suite pins it off.
+
+    Any test that fails a run or gets a changes-requested review would
+    otherwise start a triage thread that calls the configured model — a real
+    Ollama or CLI model. ``ENG_CREW_TRIAGE_ENABLED=false`` covers settings a
+    test builds itself; the live settings object is pinned too. A test that
+    wants automatic triage switches it back on, and stubs
+    ``eng_crew.agents.base.call_llm``.
+    """
+    from eng_crew import config
+
+    monkeypatch.setenv("ENG_CREW_TRIAGE_ENABLED", "false")
+    monkeypatch.setattr(config.settings, "triage_enabled", False)
