@@ -1,4 +1,5 @@
 import os
+from typing import Any
 
 from .. import models
 from .base import LLMResult, Provider, calculate_cost
@@ -8,7 +9,7 @@ from .base import LLMResult, Provider, calculate_cost
 MAX_TOKENS = 8192
 
 
-def _answer(content) -> str:
+def _answer(content: Any) -> str:
     """The model's text, from a response that may not start with text.
 
     These models think by default, so ``content[0]`` is often a ``thinking``

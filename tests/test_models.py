@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -45,7 +46,7 @@ def _text_files() -> list[Path]:
 
 # --- 1. One place -----------------------------------------------------------
 
-def test_claude_model_ids_live_only_in_the_model_module():
+def test_claude_model_ids_live_only_in_the_model_module() -> None:
     """Every Claude model id is written once, in eng_crew/models.py."""
     offenders: dict[str, list[str]] = {}
     for path in _text_files():
@@ -64,7 +65,7 @@ def test_claude_model_ids_live_only_in_the_model_module():
     )
 
 
-def test_the_model_module_names_every_claude_model_eng_crew_uses():
+def test_the_model_module_names_every_claude_model_eng_crew_uses() -> None:
     """The module is the source, not a shortcut — it holds the real ids."""
     assert models.OPUS == "claude-opus-5-5"
     assert models.SONNET == "claude-sonnet-5-5"
@@ -88,7 +89,7 @@ def _claude_models_in_stacks() -> set[str]:
 CURRENT = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
 
 
-def test_stacks_use_the_current_claude_models():
+def test_stacks_use_the_current_claude_models() -> None:
     """No stack still pins a superseded Claude generation."""
     used = _claude_models_in_stacks()
     assert used, "the stacks should still use Claude somewhere"
@@ -99,7 +100,7 @@ def test_stacks_use_the_current_claude_models():
     assert stacks.STACKS["quality"]["single_agent"]["model"] == "claude-opus-5-5"
 
 
-def test_older_claude_ids_stay_selectable():
+def test_older_claude_ids_stay_selectable() -> None:
     """Moving the defaults must not take the old models away."""
     for provider in ("anthropic", "claude_cli"):
         available = stacks.AVAILABLE_MODELS[provider]
@@ -114,7 +115,7 @@ def test_older_claude_ids_stay_selectable():
 
 # --- 3. Correct prices ------------------------------------------------------
 
-def test_price_tables_cover_every_claude_model_in_the_stacks():
+def test_price_tables_cover_every_claude_model_in_the_stacks() -> None:
     """Both tables price every model a stack can route to."""
     for model in _claude_models_in_stacks():
         assert models.price_of(model) is not None, f"{model} has no known price"
@@ -133,7 +134,9 @@ def test_price_tables_cover_every_claude_model_in_the_stacks():
         ("claude-haiku-4-5", 1.00, 5.00, 0.10),
     ],
 )
-def test_published_claude_prices(model, want_input, want_output, want_cache_read):
+def test_published_claude_prices(
+    model: str, want_input: float, want_output: float, want_cache_read: float,
+) -> None:
     price = models.price_of(model)
     assert price is not None, f"{model} is not priced"
     assert price["input"] == want_input
@@ -143,19 +146,22 @@ def test_published_claude_prices(model, want_input, want_output, want_cache_read
     assert providers_base.COST_RATES[model] == (want_input, want_output)
 
 
-def test_a_dated_snapshot_is_priced_as_its_own_generation():
+def test_a_dated_snapshot_is_priced_as_its_own_generation() -> None:
     """A snapshot id must not pick up its predecessor's prices by prefix."""
     assert (models.price_of("claude-sonnet-5-5-20260401")
             == models.price_of("claude-sonnet-5-5"))
     assert (models.price_of("claude-haiku-4-5-20251001")
             == models.price_of("claude-haiku-4-5"))
     # The predecessor's $3/$15 must not leak in by prefix.
-    assert models.price_of("claude-sonnet-5-5-20260401")["input"] == 2.00
+    snapshot = models.price_of("claude-sonnet-5-5-20260401")
+    assert snapshot is not None
+    assert snapshot["input"] == 2.00
 
 
-def test_sonnet_5_price_is_corrected():
+def test_sonnet_5_price_is_corrected() -> None:
     """claude-sonnet-5 is $2/$10, not the $3/$15 it was recorded at."""
     price = models.price_of(models.SONNET_5)
+    assert price is not None
     assert (price["input"], price["output"]) == (2.00, 10.00)
     assert providers_base.COST_RATES[models.SONNET_5] == (2.00, 10.00)
     assert usage._PRICING[models.SONNET_5]["input"] == 2.00
@@ -164,7 +170,9 @@ def test_sonnet_5_price_is_corrected():
 
 # --- 4. An unpriced model is never free -------------------------------------
 
-def test_unknown_model_is_charged_at_the_highest_known_price(caplog):
+def test_unknown_model_is_charged_at_the_highest_known_price(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A model with no price is priced at the dearest known one, loudly."""
     # The warning fires once per model per process; clear it so this test does
     # not depend on being the first to ask about this name.
@@ -177,7 +185,7 @@ def test_unknown_model_is_charged_at_the_highest_known_price(caplog):
                for r in caplog.records), "no warning named the unpriced model"
 
 
-def test_unknown_model_cost_is_not_zero_in_either_table():
+def test_unknown_model_cost_is_not_zero_in_either_table() -> None:
     """Both spend paths charge an unpriced call, so a budget still stops it."""
     cost = providers_base.calculate_cost("some-model-nobody-priced", 1_000_000, 1_000_000)
     assert cost == pytest.approx(
@@ -190,7 +198,7 @@ def test_unknown_model_cost_is_not_zero_in_either_table():
     assert record.cost_usd == pytest.approx(cost)
 
 
-def test_a_ticket_budget_still_stops_an_unpriced_model():
+def test_a_ticket_budget_still_stops_an_unpriced_model() -> None:
     tracker = usage.UsageTracker()
     tracker.record("coder", "some-model-nobody-priced",
                    input_tokens=5_000_000, output_tokens=5_000_000)
@@ -202,7 +210,7 @@ def test_a_ticket_budget_still_stops_an_unpriced_model():
 
 # --- 5. Effort per ticket tier ---------------------------------------------
 
-def test_effort_by_tier():
+def test_effort_by_tier() -> None:
     assert models.effort_for("simple") == "low"
     assert models.effort_for("medium") == "medium"
     assert models.effort_for("complex") == "high"
@@ -211,27 +219,27 @@ def test_effort_by_tier():
     assert models.DEFAULT_EFFORT in models.EFFORTS
 
 
-def test_test_first_criteria_raise_effort_to_at_least_high():
+def test_test_first_criteria_raise_effort_to_at_least_high() -> None:
     assert models.effort_for("simple", test_first=True) == "high"
     assert models.effort_for("medium", test_first=True) == "high"
     assert models.effort_for("complex", test_first=True) == "high"
 
 
-def test_a_security_area_raises_effort_to_at_least_high():
+def test_a_security_area_raises_effort_to_at_least_high() -> None:
     assert models.effort_for("simple", area="Security") == "high"
     assert models.effort_for("medium", area="auth") == "high"
     assert models.effort_for("medium", area="Website") == "medium"
     assert models.effort_for("simple", area="Website") == "low"
 
 
-def test_raising_effort_never_lowers_it():
+def test_raising_effort_never_lowers_it() -> None:
     """"At least high" must not pull a higher level down."""
     assert models.effort_for("complex", test_first=True, area="Security") == "high"
     assert models.at_least("xhigh", "high") == "xhigh"
     assert models.at_least("low", "high") == "high"
 
 
-def test_the_cli_sends_an_effort_level_on_every_session():
+def test_the_cli_sends_an_effort_level_on_every_session() -> None:
     from eng_crew.providers.claude_cli import ClaudeCLIProvider
 
     provider = ClaudeCLIProvider()
@@ -249,13 +257,15 @@ def test_the_cli_sends_an_effort_level_on_every_session():
         provider._build_cmd(models.SONNET, "hi", {"effort": "turbo"})
 
 
-def test_the_builder_sets_effort_from_the_tier_and_the_ticket(monkeypatch):
+def test_the_builder_sets_effort_from_the_tier_and_the_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The single-agent tier is where a ticket's tier, criteria and area meet."""
     from eng_crew.agents import single_agent as sa
 
-    seen: dict = {}
+    seen: dict[str, Any] = {}
 
-    def fake_call_llm(provider, model, prompt, **kwargs):
+    def fake_call_llm(provider: str, model: str, prompt: str, **kwargs: Any) -> Any:
         seen.update(kwargs)
         return type("R", (), {"text": "done", "session_id": "", "cost_usd": 0.0})()
 
@@ -263,10 +273,11 @@ def test_the_builder_sets_effort_from_the_tier_and_the_ticket(monkeypatch):
     monkeypatch.setattr(sa, "has_web_frontend", lambda _p: False)
 
     class _Settings:
-        def get_agent_config(self, role):
+        def get_agent_config(self, role: str) -> dict[str, str]:
             return {"provider": "claude_cli", "model": models.OPUS}
 
-    agent = sa.SingleAgentEngineer(_Settings())
+    # A partial state is enough here; the builder reads only these keys.
+    agent: Any = sa.SingleAgentEngineer(_Settings())
 
     agent.run({"raw_task": "tidy a label", "project_path": ".", "run_id": 0,
                "complexity_tier": "simple"})
@@ -290,19 +301,19 @@ def test_the_builder_sets_effort_from_the_tier_and_the_ticket(monkeypatch):
 # --- The API provider: effort, and a cost that is actually recorded ---------
 
 class _Block:
-    def __init__(self, type_, text=""):
+    def __init__(self, type_: str, text: str = "") -> None:
         self.type = type_
         self.text = text
 
 
 class _Usage:
-    def __init__(self, input_tokens, output_tokens):
+    def __init__(self, input_tokens: int, output_tokens: int) -> None:
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
 
 
 class _Response:
-    def __init__(self, content, usage):
+    def __init__(self, content: list[_Block], usage: _Usage) -> None:
         self.content = content
         self.usage = usage
 
@@ -310,17 +321,19 @@ class _Response:
 class _FakeAnthropic:
     """Records the request and answers with a thinking block before the text."""
 
-    def __init__(self, response):
+    def __init__(self, response: _Response) -> None:
         self._response = response
-        self.seen: dict = {}
+        self.seen: dict[str, Any] = {}
         self.messages = self
 
-    def create(self, **kwargs):
+    def create(self, **kwargs: Any) -> _Response:
         self.seen.update(kwargs)
         return self._response
 
 
-def _provider(monkeypatch, response):
+def _provider(
+    monkeypatch: pytest.MonkeyPatch, response: _Response,
+) -> tuple[Any, _FakeAnthropic]:
     from eng_crew.providers import anthropic_api
 
     client = _FakeAnthropic(response)
@@ -329,7 +342,7 @@ def _provider(monkeypatch, response):
     return provider, client
 
 
-def test_the_api_provider_sends_an_effort_level(monkeypatch):
+def test_the_api_provider_sends_an_effort_level(monkeypatch: pytest.MonkeyPatch) -> None:
     response = _Response([_Block("text", "hi")], _Usage(10, 5))
     provider, client = _provider(monkeypatch, response)
 
@@ -343,7 +356,7 @@ def test_the_api_provider_sends_an_effort_level(monkeypatch):
         provider.call(models.SONNET, "a prompt", effort="turbo")
 
 
-def test_the_api_provider_reads_text_past_a_thinking_block(monkeypatch):
+def test_the_api_provider_reads_text_past_a_thinking_block(monkeypatch: pytest.MonkeyPatch) -> None:
     """These models think by default, so content[0] is often not the answer."""
     response = _Response(
         [_Block("thinking"), _Block("text", "the answer"), _Block("text", " part two")],
@@ -353,12 +366,13 @@ def test_the_api_provider_reads_text_past_a_thinking_block(monkeypatch):
     assert provider.call(models.SONNET, "a prompt").text == "the answer part two"
 
 
-def test_the_api_providers_cost_is_recorded(monkeypatch):
+def test_the_api_providers_cost_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     """An API call used to report $0, so its spend never reached a budget."""
     response = _Response([_Block("text", "hi")], _Usage(1_000_000, 1_000_000))
     provider, _ = _provider(monkeypatch, response)
 
     result = provider.call(models.SONNET, "a prompt")
     price = models.price_of(models.SONNET)
+    assert price is not None
     assert result.cost_usd == pytest.approx(price["input"] + price["output"])
     assert result.cost_usd > 0

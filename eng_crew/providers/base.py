@@ -31,7 +31,7 @@ class Provider(ABC):
     def count_tokens(self, text): pass
     @abstractmethod
     def call(self, model, prompt, **kwargs): pass
-def calculate_cost(model, in_t, out_t):
+def calculate_cost(model: str, in_t: int, out_t: int) -> float:
     """What a call cost, in USD. Never $0 for a model eng-crew cannot price.
 
     An unknown model used to fall to (0.0, 0.0) rates, so its spend never
