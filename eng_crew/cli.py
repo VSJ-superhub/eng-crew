@@ -711,6 +711,64 @@ def prune_worktrees(
     console.print(f"[green]{verb} {len(handled)} worktree(s).[/green]")
 
 
+calibrate_app = typer.Typer(
+    help="Check the model stack against what the provider offers. Read-only.",
+    no_args_is_help=True,
+)
+app.add_typer(calibrate_app, name="calibrate")
+
+
+@calibrate_app.command("models")
+def calibrate_models(
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """List the provider's models and report any newer than the active stack's.
+
+    Read-only: it never changes the stack, its overrides or a .env.
+    """
+    from eng_crew import calibrate
+
+    settings = calibrate.load_settings(env_file)
+    try:
+        report = calibrate.calibrate_models(settings)
+    except calibrate.CalibrateError as exc:
+        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        raise typer.Exit(1)
+
+    console.print(
+        f"[bold]Models offered by {report.provider.title()}[/bold] "
+        f"(active stack: {report.stack})",
+        soft_wrap=True,
+    )
+    if not report.offered:
+        console.print("[dim]The provider listed no models.[/dim]")
+    width = max((len(m.id) for m in report.offered), default=0)
+    for m in report.offered:
+        if m.in_use:
+            mark = f"[green]in use[/green]: {', '.join(m.roles)}"
+        elif m.is_newer:
+            mark = "[bold yellow]newer than the stack's models[/bold yellow]"
+        else:
+            mark = ""
+        console.print(f"  {m.id:<{width}}  {mark}".rstrip(), soft_wrap=True,
+                      highlight=False)
+
+    for model_id in report.not_offered:
+        console.print(
+            f"[yellow]The stack uses {model_id}, which the provider did not list.[/yellow]",
+            soft_wrap=True, highlight=False,
+        )
+
+    if report.newer:
+        console.print(
+            f"[bold yellow]{len(report.newer)} model(s) newer than the active "
+            f"stack's:[/bold yellow] " + ", ".join(m.id for m in report.newer),
+            soft_wrap=True, highlight=False,
+        )
+    else:
+        console.print("[green]No model is newer than the active stack's models.[/green]")
+
+
 def main() -> None:
     app()
 
