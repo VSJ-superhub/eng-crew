@@ -5,6 +5,7 @@ import sys
 
 from .base import BaseAgent
 from .. import prompts
+from .. import models
 from ..providers import call_llm
 from ..state import TeamState
 from .. import tracker
@@ -34,6 +35,9 @@ class SimpleExecutorAgent(BaseAgent):
             cfg["provider"], cfg["model"], prompt,
             allowed_tools="Glob,Grep,Read,Edit,Write",
             max_turns=25,
+            # This tier only ever runs the trivial band, so its effort is that
+            # band's — except where the ticket's own area says otherwise.
+            effort=models.effort_for("simple", area=state.get("ticket_area")),
             cwd=project_path,
             on_event=_progress_reporter(run_id, "simple"),
         )

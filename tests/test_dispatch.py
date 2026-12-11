@@ -283,7 +283,7 @@ def test_run_ticket_bases_the_run_where_it_was_told(db, monkeypatch):
 
     seen = {}
 
-    def fake_pipeline(*, task, project_path, settings, run_id, base_branch=None):
+    def fake_pipeline(*, task, project_path, settings, run_id, base_branch=None, **_):
         seen["base_branch"] = base_branch
         tracker.finish_run(run_id, status="completed")
         return {}

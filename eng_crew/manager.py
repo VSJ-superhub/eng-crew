@@ -34,12 +34,16 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from . import models
 from .providers import call_llm
 
 # Grounded ideation: strong reasoning, read-only tools, room to explore a few files.
 MANAGER_PROVIDER = "claude_cli"
-MANAGER_MODEL = "claude-sonnet-5"
+MANAGER_MODEL = models.SONNET
 MANAGER_TOOLS = "Read,Grep,Glob"
+# The manager writes the acceptance criteria a build is later judged against,
+# so it is worth thinking about.
+MANAGER_EFFORT = models.CAREFUL_EFFORT
 MANAGER_MAX_TURNS = 10
 
 _SYSTEM = """You are a senior engineering program manager and tech lead. A product person (the "program manager") talks to you in natural language about what they want. Your job is to IDEATE WITH THEM and turn fuzzy intent into one concrete, buildable TICKET — grounded in the real codebase.
@@ -167,6 +171,7 @@ def chat(
         prompt,
         allowed_tools=MANAGER_TOOLS,
         max_turns=MANAGER_MAX_TURNS,
+        effort=MANAGER_EFFORT,
         cwd=project_path,
     )
     reply, proposal = _extract_proposal(result.text or "")
@@ -224,6 +229,7 @@ def draft_ticket(task: str, project_path: str = ".", project_context: str = "") 
         "\n".join(parts),
         allowed_tools=MANAGER_TOOLS,
         max_turns=MANAGER_MAX_TURNS,
+        effort=MANAGER_EFFORT,
         cwd=project_path,
     )
     _, proposal = _extract_proposal(result.text or "")

@@ -53,6 +53,10 @@ class TeamState(TypedDict):
     _test_failed: bool | None
     clarification_requested: bool | None
     complexity_tier: str | None
+    # The area of the ticket this run builds (eng_crew.tickets), or None for a
+    # run with no ticket. Read when choosing a session's effort level: security
+    # work does not get a cheap pass. See eng_crew.models.effort_for.
+    ticket_area: str | None
     verification_passed: bool | None
     verification_summary: str | None
     verification_unverified: bool | None

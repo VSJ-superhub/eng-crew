@@ -115,6 +115,9 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
         state = run_pipeline(
             task=task, project_path=project_path, settings=cfg, run_id=run_id,
             base_branch=base.ref,
+            # Which part of the product this is. A security area makes the
+            # build's sessions think harder (eng_crew.models.effort_for).
+            ticket_area=tickets.normalize_area(ticket.get("area")),
         )
     except Exception:
         _settle_ticket(ticket_id, tickets.REJECTED, actor, f"run {run_id} raised")

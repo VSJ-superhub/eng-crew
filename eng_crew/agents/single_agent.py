@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from .. import hooks, prompts, tickets, tracker
+from .. import hooks, models, prompts, tickets, tracker
 from ..providers import call_llm
 from ..state import TeamState
 from .base import BaseAgent
@@ -149,6 +149,22 @@ class SingleAgentEngineer(BaseAgent):
                                self.TEST_FIRST_MAX_TURNS))
         return int(getattr(self.settings, "builder_max_turns", self.MAX_TURNS))
 
+    def _effort(self, state: TeamState, *, test_first: bool) -> str:
+        """How hard this build thinks.
+
+        The complexity tier sets it. Acceptance criteria raise it, because a
+        test-first build has to write tests that genuinely fail before the
+        change and pass after it, and a shallow pass writes tests that prove
+        nothing. A security area raises it too.
+        """
+        level = models.effort_for(
+            state.get("complexity_tier"),
+            test_first=test_first,
+            area=state.get("ticket_area"),
+        )
+        print(f"[single_agent] effort={level}", file=sys.stderr)
+        return level
+
     def run(self, state: TeamState) -> dict:
         task = state.get("raw_task", "")
         project_path = state.get("project_path", ".")
@@ -177,6 +193,7 @@ class SingleAgentEngineer(BaseAgent):
             cfg["provider"], cfg["model"], prompt,
             allowed_tools="Glob,Grep,Read,Edit,Write,Bash,Task,TodoWrite,WebSearch,WebFetch",
             max_turns=self._max_turns(test_first=bool(test_first_block)),
+            effort=self._effort(state, test_first=bool(test_first_block)),
             cwd=project_path,
             on_event=_progress_reporter(run_id, "single-agent"),
             # What the session's own hooks need: the checkout a run must not

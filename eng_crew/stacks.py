@@ -4,19 +4,21 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from . import models
+
 _CLI_PROVIDERS = frozenset({"claude_cli", "gemini_cli"})
 
 STACKS: dict[str, dict[str, Any]] = {
     "quality": {
-        "description": "Max quality - Claude 5 family (Opus 5 on the agentic path)",
-        "orchestrator":    {"provider": "anthropic",  "model": "claude-sonnet-5"},
-        "architect":       {"provider": "anthropic",  "model": "claude-sonnet-5"},
-        "coder":           {"provider": "anthropic",  "model": "claude-sonnet-5"},
-        "reviewer":        {"provider": "anthropic",  "model": "claude-sonnet-5"},
-        "ticket_reviewer":  {"provider": "anthropic",  "model": "claude-haiku-4-5-20251001"},
-        "executor":        {"provider": "claude_cli", "model": "claude-sonnet-5"},
-        "simple_executor": {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "single_agent":    {"provider": "claude_cli", "model": "claude-opus-5"},
+        "description": "Max quality - Claude 5.5 family (Opus on the agentic path)",
+        "orchestrator":    {"provider": "anthropic",  "model": models.SONNET},
+        "architect":       {"provider": "anthropic",  "model": models.SONNET},
+        "coder":           {"provider": "anthropic",  "model": models.SONNET},
+        "reviewer":        {"provider": "anthropic",  "model": models.SONNET},
+        "ticket_reviewer":  {"provider": "anthropic",  "model": models.HAIKU},
+        "executor":        {"provider": "claude_cli", "model": models.SONNET},
+        "simple_executor": {"provider": "claude_cli", "model": models.HAIKU},
+        "single_agent":    {"provider": "claude_cli", "model": models.OPUS},
     },
     "fast": {
         "description": "Speed-optimised - Gemini Flash everywhere",
@@ -36,9 +38,9 @@ STACKS: dict[str, dict[str, Any]] = {
         "coder":           {"provider": "ollama",     "model": "qwen2.5-coder:32b"},
         "reviewer":        {"provider": "gemini",     "model": "gemini-2.0-flash"},
         "ticket_reviewer":  {"provider": "gemini",     "model": "gemini-2.0-flash"},
-        "executor":        {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "simple_executor": {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "single_agent":    {"provider": "claude_cli", "model": "claude-sonnet-5"},
+        "executor":        {"provider": "claude_cli", "model": models.HAIKU},
+        "simple_executor": {"provider": "claude_cli", "model": models.HAIKU},
+        "single_agent":    {"provider": "claude_cli", "model": models.SONNET},
     },
     "deepseek": {
         "description": "DeepSeek R1 reasoning for all tasks",
@@ -47,9 +49,9 @@ STACKS: dict[str, dict[str, Any]] = {
         "coder":           {"provider": "deepseek",   "model": "deepseek-reasoner"},
         "reviewer":        {"provider": "deepseek",   "model": "deepseek-chat"},
         "ticket_reviewer":  {"provider": "deepseek",   "model": "deepseek-chat"},
-        "executor":        {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "simple_executor": {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "single_agent":    {"provider": "claude_cli", "model": "claude-sonnet-5"},
+        "executor":        {"provider": "claude_cli", "model": models.HAIKU},
+        "simple_executor": {"provider": "claude_cli", "model": models.HAIKU},
+        "single_agent":    {"provider": "claude_cli", "model": models.SONNET},
     },
     "free": {
         "description": "Zero API cost - OpenRouter free-tier models",
@@ -58,9 +60,9 @@ STACKS: dict[str, dict[str, Any]] = {
         "coder":           {"provider": "openrouter", "model": "qwen/qwen3-coder:free"},
         "reviewer":        {"provider": "openrouter", "model": "google/gemma-2-9b-it:free"},
         "ticket_reviewer":  {"provider": "openrouter", "model": "google/gemma-2-9b-it:free"},
-        "executor":        {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "simple_executor": {"provider": "claude_cli", "model": "claude-haiku-4-5-20251001"},
-        "single_agent":    {"provider": "claude_cli", "model": "claude-sonnet-5"},
+        "executor":        {"provider": "claude_cli", "model": models.HAIKU},
+        "simple_executor": {"provider": "claude_cli", "model": models.HAIKU},
+        "single_agent":    {"provider": "claude_cli", "model": models.SONNET},
     },
 }
 
@@ -75,10 +77,11 @@ STACKS: dict[str, dict[str, Any]] = {
 # routing; it is retained as a defensive no-op for any caller that still passes a
 # "medium" tier to a coder-model pair. The single-agent tier is the cheaper win.
 _MEDIUM_DOWNGRADE: dict[tuple[str, str], str] = {
-    ("deepseek",   "deepseek-reasoner"):             "deepseek-chat",
-    ("gemini",     "gemini-2.5-pro"):                "gemini-2.0-flash",
-    ("anthropic",  "claude-sonnet-4-6"):             "claude-haiku-4-5-20251001",
-    ("anthropic",  "claude-sonnet-5"):               "claude-haiku-4-5-20251001",
+    ("deepseek",   "deepseek-reasoner"):   "deepseek-chat",
+    ("gemini",     "gemini-2.5-pro"):      "gemini-2.0-flash",
+    ("anthropic",  models.SONNET):         models.HAIKU,
+    ("anthropic",  models.SONNET_4_6):     models.HAIKU_4_5_DATED,
+    ("anthropic",  models.SONNET_5):       models.HAIKU_4_5_DATED,
 }
 
 
@@ -90,12 +93,16 @@ def downgrade_for_tier(provider: str, model: str, tier: str) -> str:
 
 
 AVAILABLE_MODELS: dict[str, list[str]] = {
-    "anthropic":   ["claude-opus-5", "claude-sonnet-5", "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"],
+    "anthropic":   [models.OPUS, models.SONNET, models.HAIKU,
+                    models.OPUS_5, models.OPUS_4_7, models.SONNET_5,
+                    models.SONNET_4_6, models.HAIKU_4_5_DATED],
     "gemini":      ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"],
     "openrouter":  ["openai/gpt-4o", "anthropic/claude-3.5-sonnet", "qwen/qwen3-coder:free"],
     "deepseek":    ["deepseek-chat", "deepseek-reasoner"],
     "ollama":      ["qwen2.5-coder:32b", "qwen2.5-coder:7b", "llama3.2"],
-    "claude_cli":  ["claude-opus-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"],
+    "claude_cli":  [models.OPUS, models.SONNET, models.HAIKU,
+                    models.OPUS_5, models.SONNET_5, models.SONNET_4_6,
+                    models.HAIKU_4_5_DATED],
     "gemini_cli":  ["gemini-2.5-flash", "gemini-2.0-flash"],
 }
 

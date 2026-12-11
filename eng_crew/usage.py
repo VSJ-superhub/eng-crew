@@ -4,43 +4,12 @@ import threading
 from dataclasses import dataclass, field
 from typing import Literal
 
-# Pricing per million tokens (USD). Updated for the Claude 5 family (2026-08).
-# cache_read = 0.1x input, cache_write = 1.25x input.
-_PRICING: dict[str, dict[str, float]] = {
-    "claude-opus-5": {
-        "input": 5.00,
-        "output": 25.00,
-        "cache_read": 0.50,
-        "cache_write": 6.25,
-    },
-    "claude-sonnet-5": {
-        "input": 3.00,
-        "output": 15.00,
-        "cache_read": 0.30,
-        "cache_write": 3.75,
-    },
-    "claude-opus-4-7": {
-        "input": 5.00,
-        "output": 25.00,
-        "cache_read": 0.50,
-        "cache_write": 6.25,
-    },
-    "claude-sonnet-4-6": {
-        "input": 3.00,
-        "output": 15.00,
-        "cache_read": 0.30,
-        "cache_write": 3.75,
-    },
-    "claude-haiku-4-5": {
-        "input": 1.00,
-        "output": 5.00,
-        "cache_read": 0.10,
-        "cache_write": 1.25,
-    },
-}
-# The CLI stacks pin the dated Haiku id; price it the same as the alias.
-_PRICING["claude-haiku-4-5-20251001"] = _PRICING["claude-haiku-4-5"]
-_DEFAULT_PRICING = _PRICING["claude-sonnet-5"]
+from . import models
+
+# Prices come from the one model source (eng_crew.models), so this module and
+# eng_crew.providers.base cannot disagree about what a call cost. Kept under the
+# old name because callers and tests read it.
+_PRICING: dict[str, dict[str, float]] = models.PRICES
 
 AgentRole = Literal["architect", "critic", "coder", "reviewer", "executor", "orchestrator"]
 
@@ -82,11 +51,16 @@ class AgentUsage:
 
 
 def _pricing_for(model: str) -> dict[str, float]:
-    """Return pricing dict for the given model string, falling back to Sonnet rates."""
-    for key, price in _PRICING.items():
-        if key in model or model in key:
-            return price
-    return _DEFAULT_PRICING
+    """Prices for a model. An unpriced one is charged, not recorded as free.
+
+    The old substring match here guessed: one generation's id is a prefix of
+    the next one's, so a model matched its own successor's prices and vice
+    versa, and anything it failed to match fell back to Sonnet's rates — an
+    expensive unknown model under-charged, a cheap one over-charged.
+    eng_crew.models does the lookup now: an exact id, a dated snapshot of one,
+    or a warning and the highest known rate.
+    """
+    return models.price_for(model)
 
 
 class UsageTracker:

@@ -6,6 +6,8 @@ from typing import Literal, Optional, Dict
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from . import models
+
 
 def _entropy_engine_available() -> bool:
     try:
@@ -75,7 +77,7 @@ class Settings(BaseSettings):
     # --- Global Defaults (used if agent-specific ones are missing) ---
     provider: Optional[str] = Field(default=None, alias="ENG_CREW_PROVIDER")
     default_provider: str = "anthropic"
-    default_model: str = "claude-sonnet-5"
+    default_model: str = models.SONNET
 
     # --- API keys ---
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
@@ -290,7 +292,7 @@ class Settings(BaseSettings):
     _CLI_ONLY_ROLES: frozenset = frozenset({"executor", "simple_executor", "single_agent"})
     _CLI_PROVIDERS: frozenset = frozenset({"claude_cli", "gemini_cli"})
     _CLI_FALLBACK_PROVIDER: str = "claude_cli"
-    _CLI_FALLBACK_MODEL: str = "claude-sonnet-5"
+    _CLI_FALLBACK_MODEL: str = models.SONNET
 
     def get_agent_config(self, role: str) -> Dict[str, str]:
         """Return {provider, model} for a given agent role."""

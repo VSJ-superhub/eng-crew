@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator
 
-from .. import hooks, mcp_policy
+from .. import hooks, mcp_policy, models
 from .base import LLMResult, Provider, calculate_cost
 
 # Prefix applied to output from a run that exhausted its turn budget. The
@@ -357,6 +357,23 @@ def _tool_call_event(name: str, target: str, started_at: str, started: float,
     }
 
 
+def _effort(level: str | None) -> str:
+    """The effort level for a session. A level the CLI rejects is a bug here.
+
+    Refused rather than passed through: `claude --effort turbo` fails the whole
+    session, and a typo in a caller must surface as that caller's error, not as
+    a build that died for no visible reason.
+    """
+    if not level:
+        return models.DEFAULT_EFFORT
+    if level not in models.EFFORTS:
+        raise ValueError(
+            f"unknown effort level {level!r} — the Claude CLI accepts "
+            f"{', '.join(models.EFFORTS)}"
+        )
+    return level
+
+
 class ClaudeCLIProvider(Provider):
     def has_credentials(self) -> bool:
         return True
@@ -380,6 +397,11 @@ class ClaudeCLIProvider(Provider):
             "--verbose",
             "--max-turns", str(kwargs.get("max_turns", 8)),
             "--model", model,
+            # How hard this session thinks, said explicitly rather than left to
+            # whatever the resolved model happens to default to (it differs
+            # between models). Callers that know the ticket's tier pass it; one
+            # that does not still gets a named level. See eng_crew.models.
+            "--effort", _effort(kwargs.get("effort")),
             "--dangerously-skip-permissions",
         ]
         allowed_tools = kwargs.get("allowed_tools")
