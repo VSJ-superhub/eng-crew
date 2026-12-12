@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 from eng_crew import git_skill, verify
 from eng_crew.verify import FAILED, PASSED, SKIPPED, new_test_files, verify_red
@@ -46,7 +47,7 @@ def _cleanup(root: Path) -> None:
 # --- change detection ---------------------------------------------------
 
 
-def test_changed_paths_sees_untracked_and_modified_but_not_deleted():
+def test_changed_paths_sees_untracked_and_modified_but_not_deleted() -> None:
     root = _repo()
     try:
         _write(root, "tests/test_new.py", TAUTOLOGY)
@@ -60,7 +61,7 @@ def test_changed_paths_sees_untracked_and_modified_but_not_deleted():
         _cleanup(root)
 
 
-def test_new_test_files_keeps_tests_and_conftest_only():
+def test_new_test_files_keeps_tests_and_conftest_only() -> None:
     root = _repo()
     try:
         _write(root, "tests/test_new.py", TAUTOLOGY)
@@ -76,7 +77,7 @@ def _commit_all(root: Path) -> None:
     subprocess.run(["git", "commit", "-qm", "builder's own commit"], cwd=root, check=True)
 
 
-def test_a_builder_that_commits_its_tests_still_has_them_found_from_the_base():
+def test_a_builder_that_commits_its_tests_still_has_them_found_from_the_base() -> None:
     """Diffing against HEAD saw nothing once the builder committed; the base sees all."""
     root = _repo()
     try:
@@ -89,7 +90,7 @@ def test_a_builder_that_commits_its_tests_still_has_them_found_from_the_base():
         _cleanup(root)
 
 
-def test_new_test_files_on_a_non_repo_is_empty_not_an_error():
+def test_new_test_files_on_a_non_repo_is_empty_not_an_error() -> None:
     root = Path(tempfile.mkdtemp(prefix="engcrew_nogit_"))
     try:
         assert new_test_files(root) == []
@@ -100,7 +101,7 @@ def test_new_test_files_on_a_non_repo_is_empty_not_an_error():
 # --- the check itself ---------------------------------------------------
 
 
-def test_test_that_needs_the_change_is_red():
+def test_test_that_needs_the_change_is_red() -> None:
     """The honest case: the test imports code the run created."""
     root = _repo()
     try:
@@ -116,7 +117,7 @@ def test_test_that_needs_the_change_is_red():
         _cleanup(root)
 
 
-def test_committed_work_is_replayed_against_the_run_base():
+def test_committed_work_is_replayed_against_the_run_base() -> None:
     """A builder's commit must not turn the red phase into a skip."""
     root = _repo()
     try:
@@ -134,7 +135,7 @@ def test_committed_work_is_replayed_against_the_run_base():
         _cleanup(root)
 
 
-def test_test_that_passes_without_the_change_is_not_red():
+def test_test_that_passes_without_the_change_is_not_red() -> None:
     """The failure this check exists for: a test that proves nothing."""
     root = _repo()
     try:
@@ -147,7 +148,54 @@ def test_test_that_passes_without_the_change_is_not_red():
         _cleanup(root)
 
 
-def test_modified_test_file_is_replayed_against_the_old_code():
+def test_a_test_only_run_is_still_failed_but_named_as_such() -> None:
+    """A run that changed nothing outside its tests has no change to fail without.
+
+    Telling it to "write a test that fails without the change" is advice it
+    cannot follow, so the failure says what happened instead — and stays a
+    failure.
+    """
+    root = _repo()
+    try:
+        base = git_skill.head_commit(root)
+        _write(root, "tests/test_feature.py", "def test_compute():\n    assert 1 + 1 == 2\n")
+        _write(root, "tests/conftest.py", "# fixtures\n")
+        _write(root, "tests/helpers.py", "FAKE = {}\n")
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == FAILED, result.output
+        assert "changed no file outside the tests" in result.output, result.output
+        assert "no change to fail without" in result.output, result.output
+        assert "tests/test_feature.py" in result.output
+        assert "Write a test that fails without the change" not in result.output
+        assert "by hand" in result.output, result.output
+    finally:
+        _cleanup(root)
+
+
+def test_a_run_that_also_changed_source_keeps_the_old_message() -> None:
+    """A source change exists, so the old advice still applies, word for word.
+
+    The same tests get the test-only message until the run touches a source
+    file: what decides the wording is the diff, not the tests.
+    """
+    root = _repo()
+    try:
+        base = git_skill.head_commit(root)
+        _write(root, "tests/test_feature.py", "def test_compute():\n    assert 1 + 1 == 2\n")
+        test_only = verify_red(root, base=base, timeout=120)
+        assert "changed no file outside the tests" in test_only.output, test_only.output
+
+        _write(root, "app.py", "def compute():\n    return 2\n")
+        result = verify_red(root, base=base, timeout=120)
+        assert result.status == FAILED, result.output
+        assert result.output.startswith(f"These tests pass against {base[:12]}"), result.output
+        assert "\n\nWrite a test that fails without the change.\n\n" in result.output
+        assert "changed no file outside the tests" not in result.output
+    finally:
+        _cleanup(root)
+
+
+def test_modified_test_file_is_replayed_against_the_old_code() -> None:
     root = _repo()
     try:
         _write(root, "app.py", "def compute():\n    return 2\n")
@@ -163,7 +211,7 @@ def test_modified_test_file_is_replayed_against_the_old_code():
         _cleanup(root)
 
 
-def test_run_with_no_new_tests_is_skipped():
+def test_run_with_no_new_tests_is_skipped() -> None:
     root = _repo()
     try:
         _write(root, "app.py", "x = 1\n")
@@ -172,7 +220,7 @@ def test_run_with_no_new_tests_is_skipped():
         _cleanup(root)
 
 
-def test_conftest_alone_is_not_a_new_test():
+def test_conftest_alone_is_not_a_new_test() -> None:
     root = _repo()
     try:
         _write(root, "tests/conftest.py", "# fixtures\n")
@@ -181,7 +229,7 @@ def test_conftest_alone_is_not_a_new_test():
         _cleanup(root)
 
 
-def test_non_pytest_project_is_skipped():
+def test_non_pytest_project_is_skipped() -> None:
     root = Path(tempfile.mkdtemp(prefix="engcrew_nopy_"))
     try:
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -190,7 +238,7 @@ def test_non_pytest_project_is_skipped():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_leaves_no_worktree_behind():
+def test_leaves_no_worktree_behind() -> None:
     root = _repo()
     try:
         _write(root, "app.py", "def compute():\n    return 2\n")
@@ -220,12 +268,12 @@ def _stage_a_red_test(root: Path) -> None:
     )
 
 
-def test_launch_failure_after_a_positive_probe_is_a_failed_red_check():
+def test_launch_failure_after_a_positive_probe_is_a_failed_red_check() -> None:
     root = _repo()
     boom = OSError(2, "[WinError 2] The system cannot find the file specified")
     real_launch = verify._launch
 
-    def explode(cmd, cwd, timeout):
+    def explode(cmd: list[str], cwd: Path, timeout: int) -> NoReturn:
         raise boom
 
     try:
@@ -240,7 +288,7 @@ def test_launch_failure_after_a_positive_probe_is_a_failed_red_check():
     assert "WinError 2" in result.output
 
 
-def test_red_phase_skips_when_the_test_runner_is_not_installed():
+def test_red_phase_skips_when_the_test_runner_is_not_installed() -> None:
     """Genuinely absent is still a skip, in this path as in every other."""
     root = _repo()
     real_available = verify._tool_available
@@ -256,12 +304,12 @@ def test_red_phase_skips_when_the_test_runner_is_not_installed():
     assert "not installed" in result.output
 
 
-def test_red_phase_timeout_is_reported_as_it_is_today():
+def test_red_phase_timeout_is_reported_as_it_is_today() -> None:
     """A timeout is a slow replay, not a verdict about the tests: unchanged."""
     root = _repo()
     real_launch = verify._launch
 
-    def stall(cmd, cwd, timeout):
+    def stall(cmd: list[str], cwd: Path, timeout: int) -> NoReturn:
         raise subprocess.TimeoutExpired(cmd, timeout)
 
     try:

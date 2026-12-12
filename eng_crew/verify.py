@@ -829,6 +829,23 @@ def _is_support_file(rel_posix: str) -> bool:
     return rel_posix.rsplit("/", 1)[-1] == "conftest.py"
 
 
+def _changed_only_tests(project_path: str | Path, base: str = "HEAD") -> bool:
+    """Did this run's diff against its base touch only tests and their support?
+
+    False when the diff cannot be read: the caller then gives the ordinary
+    message, which is what it said before this question was asked.
+    """
+    from . import git_skill
+
+    try:
+        changed = git_skill.changed_paths(project_path, base)
+    except Exception as exc:  # not a repo, git missing, detached weirdness
+        log.info("red: cannot list changed paths (%s)", exc)
+        return False
+    paths = [p.replace("\\", "/") for p in changed]
+    return bool(paths) and all(is_test_path(p) or _is_support_file(p) for p in paths)
+
+
 def new_test_files(project_path: str | Path, base: str = "HEAD") -> list[str]:
     """Test files this run added or modified, plus any conftest it touched."""
     from . import git_skill
@@ -1093,6 +1110,22 @@ def verify_red(
 
     ref = compared[-1][0]
     where = " and ".join(lbl for _, lbl in compared)
+    if _changed_only_tests(root, base):
+        # Still a failure — the gate stays strict — but the usual advice, to
+        # write a test that fails without the change, cannot be followed by a
+        # run that made no change. Say what actually happened.
+        return CheckResult(
+            name,
+            RED,
+            FAILED,
+            f"This run changed no file outside the tests, so the tests have no "
+            f"change to fail without. These tests pass against {where}:\n  "
+            + "\n  ".join(replayed)
+            + "\n\nThe ticket may need no code change at all. Review the ticket "
+            "by hand, or finish it without a build.\n\n"
+            + passed_output[:2000],
+            printable_for(ref),
+        )
     return CheckResult(
         name,
         RED,
