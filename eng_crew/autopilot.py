@@ -54,7 +54,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -387,6 +389,35 @@ class Pull:
 _pulling: set[str] = set()
 _pulling_lock = threading.Lock()
 
+#: The same guard across processes. The dashboard's poller, the Discord bot's
+#: and a manual ``autopilot --sweep`` each run in a process of their own, and
+#: two of them pulling at once used to start two builds — or have the loser
+#: switch autopilot off. The claim is a row in ``app_state``, keyed per project.
+PULL_LEASE_PREFIX = "autopilot.pull:"
+
+#: A pull holds its lease for seconds; one older than this was held by a
+#: process that died mid-pull, and is taken over rather than waited on.
+PULL_LEASE_STALE_SECONDS = 600.0
+
+
+def _take_lease(path: str) -> str:
+    """Claim this project's pull for this process. The token, or "" if held."""
+    token = f"{os.getpid()}:{uuid.uuid4().hex}"
+    try:
+        if tracker.claim_app_state(PULL_LEASE_PREFIX + path, token,
+                                   stale_after=PULL_LEASE_STALE_SECONDS):
+            return token
+    except Exception as exc:
+        log.warning("autopilot pull lease for %s could not be taken: %s", path, exc)
+    return ""
+
+
+def _drop_lease(path: str, token: str) -> None:
+    try:
+        tracker.delete_app_state(PULL_LEASE_PREFIX + path, expected=token)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot pull lease for %s could not be released: %s", path, exc)
+
 
 def pull(project_path: str, *, settings: Any = None) -> Pull:
     """Start the first unblocked ticket in this project's ready queue.
@@ -403,7 +434,13 @@ def pull(project_path: str, *, settings: Any = None) -> Pull:
             return Pull(path, detail="a pull is already in flight for this project")
         _pulling.add(path)
     try:
-        return _pull(path, cfg)
+        token = _take_lease(path)
+        if not token:
+            return Pull(path, detail="another process is already pulling for this project")
+        try:
+            return _pull(path, cfg)
+        finally:
+            _drop_lease(path, token)
     finally:
         with _pulling_lock:
             _pulling.discard(path)
@@ -446,6 +483,12 @@ def _pull(path: str, cfg: Any) -> Pull:
         from . import dispatch
 
         result = dispatch.build_ticket(ticket_id, actor=ACTOR, settings=cfg)
+        if not result.ok and _taken_elsewhere(ticket_id):
+            # Somebody else claimed the ticket between the queue read and the
+            # build — a person's /build, or a pull that did not see this one.
+            # That is the queue working: the ticket is being built, once.
+            return Pull(path, ticket_id=ticket_id,
+                        detail=f"#{ticket_id} was already claimed — {result.detail}")
         if not result.ok:
             # The build could not even be launched — a missing interpreter, an
             # unwritable log directory. That is the machine's problem, not this
@@ -459,6 +502,18 @@ def _pull(path: str, cfg: Any) -> Pull:
         # the sweep or the process that triggered it.
         log.warning("autopilot pull for %s failed: %s", path, exc)
         return Pull(path, detail=f"pull failed: {exc}")
+
+
+def _taken_elsewhere(ticket_id: int) -> bool:
+    """Whether a ticket this pull chose is now held, or finished, by someone else.
+
+    A launch that failed puts its claim back to ``backlog``, so a ticket found
+    in flight (or past it) after a refused build was claimed by another caller.
+    """
+    from . import tickets
+
+    status = str((tracker.get_backlog_item(ticket_id) or {}).get("status") or "")
+    return status in tickets.IN_FLIGHT or status in (tickets.DONE, tickets.SHIPPED)
 
 
 # ── The hooks ─────────────────────────────────────────────────────────────────
