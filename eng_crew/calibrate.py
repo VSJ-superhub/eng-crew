@@ -1,6 +1,8 @@
-"""Calibrate the model stack against what the provider offers now.
+"""Calibrate the model stack: what the provider offers, and what it is worth.
 
-``eng-crew calibrate models`` lists the models Anthropic's Models API offers,
+Two parts, in this order.
+
+**New models.** ``eng-crew calibrate models`` lists the models Anthropic's Models API offers,
 marks the ones the active stack routes to, and reports any that is newer than
 the stack's own — so a new generation is noticed instead of discovered months
 later. It is read-only: it never changes the stack, the overrides or a .env.
@@ -8,20 +10,57 @@ later. It is read-only: it never changes the stack, the overrides or a .env.
 The stack's model ids come from :mod:`eng_crew.stacks` and per-role settings,
 which take them from :mod:`eng_crew.models`; a model's version is read by
 :func:`eng_crew.models.version_of`. There is no second list of ids here.
+
+**Replays.** Which model, at which effort, is worth its price on this codebase is a question
+the shipped tickets can answer: each one has acceptance criteria, a known base
+and a known good outcome. The **golden set** names a handful of them by ticket
+id and the commit its build started from (:func:`golden_set`, configured by
+``ENG_CREW_CALIBRATION_GOLDEN_SET``). :func:`replay` rebuilds one of them from
+that commit with a given ``(model, effort)`` and reports what came of it — did
+the project's own gate pass, what did the independent reviewer say, what did
+it cost and how many turns did it take.
+
+A replay is a measurement, not a build of the ticket:
+
+- It runs in a fresh worktree on a throwaway branch forked from the base
+  commit. The project checkout never changes branch, and no branch it already
+  has — ``main`` least of all — is moved. The worktree and branch are removed
+  afterwards, also when the build raises.
+- It records nothing on the ticket: no status change, no ``ticket_events``, no
+  charge against the ticket's budget. A shipped ticket stays shipped.
+- It is one shot: the gate runs once and there is no repair pass, so the
+  result says what the model and effort did on their own.
+- Past retros are not carried into the prompt — the ticket's own retro would
+  hand the builder the answer it is being measured on.
+
+The builder is a parameter, so a test can stand one in and nothing here makes a
+paid call it did not ask for. The default is :func:`claude_builder`, the
+single-agent builder's prompt run on the given model and effort.
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
+import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from . import models, stacks
+import yaml
+
+from . import git_skill, hooks, models, prompts, review, stacks, tickets, tracker
+from . import verify as verify_mod
 from .config import Settings, load_settings
 
 __all__ = [
     "CalibrateError", "OfferedModel", "ModelReport",
     "calibrate_models", "load_settings", "stack_models",
+    "GoldenSetError", "CalibrationError", "GoldenTicket", "BuildRequest",
+    "BuildOutcome", "ReplayResult", "golden_set", "replay", "claude_builder",
 ]
 
 #: The provider whose model list is read, and the stack providers that run its
@@ -161,3 +200,342 @@ def calibrate_models(settings: Settings) -> ModelReport:
         offered=offered,
         not_offered=sorted(m for m in used if m not in listed),
     )
+
+
+# ── Replays ─────────────────────────────────────────────────────────────────────
+
+log = logging.getLogger(__name__)
+
+#: The golden set used when ENG_CREW_CALIBRATION_GOLDEN_SET is empty.
+DEFAULT_GOLDEN_SET = Path(__file__).resolve().parent / "golden_tickets.yaml"
+
+#: A base commit is a commit SHA, abbreviated or full. A branch name is not
+#: accepted: it moves, and a replay against a moved base measures something else.
+_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+#: Replay branches live under this prefix, well away from anything a person
+#: or a run's own branch would be called.
+BRANCH_PREFIX = "eng-crew/calibrate"
+
+#: The builder's tools. No web access: the shipped solution may be one fetch
+#: away, and a replay that read it measures nothing.
+BUILDER_TOOLS = "Glob,Grep,Read,Edit,Write,Bash,Task,TodoWrite"
+
+
+class GoldenSetError(ValueError):
+    """The configured golden set cannot be read. The message names the entry."""
+
+
+class CalibrationError(RuntimeError):
+    """A replay could not start: an unknown ticket, project or base commit."""
+
+
+@dataclass(frozen=True)
+class GoldenTicket:
+    """One shipped ticket and the commit its build started from."""
+    ticket_id: int
+    base_commit: str
+
+
+@dataclass(frozen=True)
+class BuildRequest:
+    """What a builder is asked to do: build ``task`` in ``worktree``."""
+    ticket_id: int
+    task: str
+    worktree: Path
+    project_path: str
+    base_commit: str
+    model: str
+    effort: str
+    max_turns: int
+
+
+@dataclass
+class BuildOutcome:
+    """What a builder reports back."""
+    cost_usd: float = 0.0
+    turns: int = 0
+    text: str = ""
+
+
+Builder = Callable[[BuildRequest], BuildOutcome]
+
+
+@dataclass
+class ReplayResult:
+    """The outcome of one replay.
+
+    ``verdict`` is :data:`review.APPROVE` or :data:`review.CHANGES_REQUESTED`,
+    or None when there was no verdict — the gate failed, the build changed
+    nothing, or the reviewer could not judge — with ``verdict_reasons`` saying
+    which. ``cost_usd`` is the build and the review together.
+    """
+    ticket_id: int
+    base_commit: str
+    model: str
+    effort: str
+    gate_passed: bool
+    gate_summary: str
+    verdict: str | None
+    verdict_reasons: str
+    cost_usd: float
+    turns: int
+    build_cost_usd: float = 0.0
+    review_cost_usd: float = 0.0
+
+
+# --- the golden set ---------------------------------------------------------
+
+def _settings(settings: Any) -> Any:
+    if settings is not None:
+        return settings
+    from .config import Settings
+
+    return Settings()
+
+
+def golden_set(settings: Any = None) -> list[GoldenTicket]:
+    """The configured golden set, validated. Raises :class:`GoldenSetError`.
+
+    ``ENG_CREW_CALIBRATION_GOLDEN_SET`` is either inline entries —
+    ``<ticket id>@<base commit>``, separated by commas or new lines — or a path
+    to a YAML or JSON file holding a list of ``{ticket_id, base_commit}``.
+    Empty, it is the set shipped with eng-crew (:data:`DEFAULT_GOLDEN_SET`).
+    """
+    raw = str(getattr(_settings(settings), "calibration_golden_set", "") or "").strip()
+    if not raw:
+        return _from_file(DEFAULT_GOLDEN_SET)
+    path = Path(raw).expanduser()
+    if path.suffix.lower() in (".yaml", ".yml", ".json") or path.is_file():
+        return _from_file(path)
+    return _from_inline(raw)
+
+
+def _from_inline(raw: str) -> list[GoldenTicket]:
+    entries = []
+    for token in (t.strip() for t in re.split(r"[,\n]", raw)):
+        if not token:
+            continue
+        ticket_id, sep, commit = token.partition("@")
+        where = f"golden set entry {token!r}"
+        if not sep:
+            raise GoldenSetError(
+                f"{where} has no base commit — write it as <ticket id>@<base commit>")
+        entries.append(_entry(where, ticket_id.strip(), commit.strip()))
+    return _checked(entries, "ENG_CREW_CALIBRATION_GOLDEN_SET")
+
+
+def _from_file(path: Path) -> list[GoldenTicket]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise GoldenSetError(f"cannot read the golden set file {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise GoldenSetError(f"the golden set file {path} is not valid YAML/JSON: {exc}") from exc
+    if isinstance(data, dict) and "tickets" in data:
+        data = data["tickets"]
+    if not isinstance(data, list):
+        raise GoldenSetError(
+            f"the golden set file {path} must hold a list of "
+            f"{{ticket_id, base_commit}} entries")
+    entries = []
+    for number, item in enumerate(data, start=1):
+        where = f"{path}: entry {number}"
+        if not isinstance(item, dict):
+            raise GoldenSetError(f"{where} must be a mapping with ticket_id and base_commit")
+        for key in ("ticket_id", "base_commit"):
+            if item.get(key) in (None, ""):
+                raise GoldenSetError(f"{where} has no {key}")
+        commit = item["base_commit"]
+        if not isinstance(commit, str):
+            # An unquoted all-digit SHA reads as a number, and a leading zero
+            # is lost on the way: the commit it names is not the one written.
+            raise GoldenSetError(
+                f"{where}: base_commit {commit!r} must be a quoted string — "
+                f"an unquoted SHA can be read as a number")
+        entries.append(_entry(where, item["ticket_id"], commit))
+    return _checked(entries, str(path))
+
+
+def _entry(where: str, ticket_id: Any, commit: str) -> GoldenTicket:
+    if isinstance(ticket_id, bool):
+        ticket_id = str(ticket_id)
+    try:
+        number = int(str(ticket_id).strip().lstrip("#"))
+    except ValueError:
+        number = 0
+    if number <= 0:
+        raise GoldenSetError(f"{where}: ticket id {ticket_id!r} must be a positive whole number")
+    if not _SHA.match(commit):
+        raise GoldenSetError(
+            f"{where}: base commit {commit!r} must be a commit SHA of 7 to 40 hex characters")
+    return GoldenTicket(ticket_id=number, base_commit=commit.lower())
+
+
+def _checked(entries: list[GoldenTicket], source: str) -> list[GoldenTicket]:
+    if not entries:
+        raise GoldenSetError(f"the golden set in {source} is empty")
+    seen: set[int] = set()
+    for entry in entries:
+        if entry.ticket_id in seen:
+            raise GoldenSetError(
+                f"golden set in {source}: ticket {entry.ticket_id} appears more than once")
+        seen.add(entry.ticket_id)
+    return entries
+
+
+# --- replay -----------------------------------------------------------------
+
+def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = None,
+           builder: Builder | None = None) -> ReplayResult:
+    """Rebuild one golden ticket from its base commit with ``model`` and ``effort``.
+
+    Raises ValueError for an unknown effort or an empty model, and
+    :class:`CalibrationError` when the ticket, its project or the base commit
+    cannot be found — all before anything is created. An exception from the
+    builder is passed on, after the worktree and branch are removed.
+    """
+    cfg = _settings(settings)
+    model = (model or "").strip()
+    if not model:
+        raise ValueError("a replay needs a model")
+    if effort not in models.EFFORTS:
+        raise ValueError(f"unknown effort {effort!r}; use one of {', '.join(models.EFFORTS)}")
+
+    ticket = tracker.get_backlog_item(golden.ticket_id)
+    if not ticket:
+        raise CalibrationError(f"golden ticket #{golden.ticket_id} is not in the tracker")
+    project_path = str(ticket.get("project_path") or "")
+    if not project_path or not git_skill.is_git_repo(project_path):
+        raise CalibrationError(
+            f"golden ticket #{golden.ticket_id}'s project {project_path!r} is not a git repository")
+    base = _commit(project_path, golden.base_commit)
+    if not base:
+        raise CalibrationError(
+            f"golden ticket #{golden.ticket_id}: base commit {golden.base_commit} "
+            f"is not a commit in {project_path}")
+
+    task = tickets.task_text(ticket)
+    test_first = bool(tickets.acceptance_criteria_of(task))
+    max_turns = int(cfg.builder_test_first_max_turns if test_first else cfg.builder_max_turns)
+    build = builder or (lambda request: claude_builder(request, cfg))
+    branch = f"{BRANCH_PREFIX}/ticket-{golden.ticket_id}-{time.time_ns()}"
+    worktree_dir = cfg.worktree_dir or None
+
+    wt: Path | None = None
+    try:
+        wt = git_skill.create_worktree(project_path, branch, worktree_dir=worktree_dir, base=base)
+        names = [n.strip() for n in cfg.worktree_link_dirs.split(",") if n.strip()]
+        git_skill.link_into_worktree(git_skill.repo_root(project_path), wt, names)
+
+        outcome = build(BuildRequest(
+            ticket_id=golden.ticket_id, task=task, worktree=wt, project_path=project_path,
+            base_commit=base, model=model, effort=effort, max_turns=max_turns,
+        ))
+
+        gate = verify_mod.verify(
+            wt, agent_output=outcome.text, timeout=cfg.verification_timeout,
+            base=base, lint=cfg.verification_lint,
+        )
+        git_skill.commit_all(wt, f"Calibration replay of #{golden.ticket_id} "
+                                 f"({model}, effort {effort})")
+        verdict, reasons, review_cost = _review(ticket, project_path, branch, base, gate, cfg)
+    finally:
+        _clean(project_path, wt, branch, worktree_dir)
+
+    build_cost = float(outcome.cost_usd or 0.0)
+    return ReplayResult(
+        ticket_id=golden.ticket_id, base_commit=golden.base_commit,
+        model=model, effort=effort,
+        gate_passed=gate.passed, gate_summary=gate.summary(),
+        verdict=verdict, verdict_reasons=reasons,
+        cost_usd=build_cost + review_cost, turns=int(outcome.turns or 0),
+        build_cost_usd=build_cost, review_cost_usd=review_cost,
+    )
+
+
+def claude_builder(request: BuildRequest, settings: Any = None) -> BuildOutcome:
+    """The single-agent builder's prompt, on the request's model and effort."""
+    from .agents.single_agent import SingleAgentEngineer
+    from .providers import call_llm
+
+    cfg = _settings(settings)
+    agent = SingleAgentEngineer(cfg)
+    prompt = prompts.render(
+        "single-agent-implement",
+        task=request.task,
+        test_first_block=agent._test_first_block(request.task),
+        ui_quality_block=agent._ui_quality_block(str(request.worktree)),
+        context_block="",
+        lessons_block="",
+    )
+    provider = ("claude_cli" if request.model.startswith("claude")
+                else cfg.get_agent_config("single_agent")["provider"])
+    result = call_llm(
+        provider, request.model, prompt,
+        allowed_tools=BUILDER_TOOLS,
+        max_turns=request.max_turns,
+        effort=request.effort,
+        cwd=str(request.worktree),
+        # The session's guard refuses edits outside the worktree and any git
+        # command that would move the checkout's main branch.
+        main_project_path=request.project_path,
+        ticket_brief=hooks.ticket_brief(request.task, request.base_commit),
+    )
+    return BuildOutcome(
+        cost_usd=float(result.cost_usd or 0.0),
+        turns=int(getattr(result, "num_turns", 0) or 0),
+        text=result.text or "",
+    )
+
+
+def _commit(project_path: str, ref: str) -> str | None:
+    """The full SHA ``ref`` names in this project, or None if it is not a commit."""
+    out = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        cwd=git_skill.repo_root(project_path), capture_output=True,
+        encoding="utf-8", errors="replace",
+    )
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
+def _review(ticket: dict[str, Any], project_path: str, branch: str, base: str,
+            gate: verify_mod.VerificationResult, cfg: Any) -> tuple[str | None, str, float]:
+    """(verdict, reasons, cost) for the replay's diff. Records nothing."""
+    if not gate.passed:
+        return None, f"not reviewed: the gate failed — {gate.summary()}", 0.0
+    if not getattr(cfg, "ticket_review_enabled", True):
+        return None, "not reviewed: ticket review is disabled", 0.0
+    diff = git_skill.branch_diff(project_path, branch, base=base,
+                                 max_chars=review.max_diff_chars(cfg))
+    if not diff.strip():
+        return None, "not reviewed: the build changed nothing", 0.0
+    files = git_skill.branch_files(project_path, branch, base=base)
+    verification = (
+        "The run produced no verifiable evidence — treat its tests as unproven."
+        if gate.unverified else "The run passed the project's tests and build."
+    )
+    try:
+        return review.judge(ticket, diff, verification=verification, files=files, settings=cfg)
+    except review.ReviewUnavailable as exc:
+        return None, f"review unavailable: {exc}", 0.0
+
+
+def _clean(project_path: str, wt: Path | None, branch: str,
+           worktree_dir: str | None) -> None:
+    """Remove the replay's worktree and branch. Never raises."""
+    if wt is not None:
+        try:
+            git_skill.remove_worktree(project_path, wt, force=True)
+        except Exception as exc:
+            log.warning("could not remove the calibration worktree %s: %s", wt, exc)
+    try:
+        git_skill.discard_stale_worktree_path(project_path, branch, worktree_dir=worktree_dir)
+    except Exception as exc:
+        log.warning("could not delete the calibration worktree directory for %s: %s",
+                    branch, exc)
+    try:
+        if git_skill.branch_exists(project_path, f"refs/heads/{branch}"):
+            git_skill.delete_branch(project_path, branch)
+    except Exception as exc:
+        log.warning("could not delete the calibration branch %s: %s", branch, exc)

@@ -386,5 +386,16 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   builder, the simple tier, a repair pass, the conflict resolver, the ticket
   reviewer, the manager, the discussion agent and the dashboard intake each
   name their level; a caller that names none still gets one.
+- **Calibration** (`eng_crew/calibrate.py`) measures a (model, effort) pair
+  on work already shipped. The golden set is config
+  (`ENG_CREW_CALIBRATION_GOLDEN_SET`, else `eng_crew/golden_tickets.yaml`): a
+  ticket id and the commit its build started from, and an invalid entry is
+  refused naming the entry. `calibrate.replay` rebuilds one golden ticket in a
+  fresh worktree on a throwaway branch at that commit with the given model and
+  effort, runs the gate once (no repair pass) and, when it passes, the ticket
+  reviewer (`review.judge`, which records nothing), and returns gate pass/fail,
+  the verdict, the cost and the builder's turns. It never moves an existing
+  branch, never touches the ticket or its budget, and removes its worktree and
+  branch afterwards, also when the build raises.
 - Dashboard at configurable port (default 9000)
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini

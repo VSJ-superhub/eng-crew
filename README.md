@@ -133,6 +133,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_TRIAGE_PROVIDER` | `ollama` | Provider for the failure triage model |
 | `ENG_CREW_TRIAGE_MODEL` | `llama3.2` | Model for the failure triage |
 | `ENG_CREW_TRIAGE_MAX_LOG_CHARS` | `8000` | How much of a run's log triage is shown, from the end |
+| `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
 
 ## Tickets
 
