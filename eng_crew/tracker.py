@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -2235,6 +2235,33 @@ def set_app_state(key: str, value: str) -> None:
                                                   updated_at=excluded.updated_at""",
                 (key, value, _now()),
             )
+
+
+def claim_app_state(key: str, value: str, *, stale_after: float | None = None) -> bool:
+    """Write a fact only while nobody holds it. True when this call now holds it.
+
+    The insert and the check are one statement, so of two processes that claim
+    the same key at once exactly one wins. With ``stale_after`` (seconds), a
+    holder whose claim is older than that — a process that died holding it —
+    is taken over instead of waited on forever.
+    """
+    with _lock:
+        with _connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO app_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, value, _now()),
+            )
+            if cur.rowcount > 0:
+                return True
+            if stale_after is None:
+                return False
+            cutoff = (datetime.now(UTC) - timedelta(seconds=stale_after)
+                      ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cur = conn.execute(
+                "UPDATE app_state SET value=?, updated_at=? WHERE key=? AND updated_at < ?",
+                (value, _now(), key, cutoff),
+            )
+            return cur.rowcount > 0
 
 
 def delete_app_state(key: str, expected: str | None = None) -> bool:

@@ -357,6 +357,98 @@ def test_a_build_that_cannot_be_launched_stops_autopilot_once(
     assert _status_of(second) == tickets.READY
 
 
+# ── A lost pull race is not a stop ─────────────────────────────────────────────
+#
+# On 2026-12-11 the dashboard poller and a manual `autopilot --sweep` pulled the
+# same ticket at once. The loser found it already in_progress, recorded "a build
+# could not be started" and switched autopilot off. Another process winning the
+# claim is the queue working, not a failure.
+
+def test_a_pull_that_finds_its_ticket_already_in_progress_does_nothing_and_stays_on(
+    db: Path, project: str, posts: list[dict[str, Any]], launched: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    autopilot.set_enabled(project, True, settings=cfg())
+    contested = _ticket(project, "Contested")
+    real_queue = tickets.queue
+
+    def queue_then_lose_the_claim(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = real_queue(*args, **kwargs)
+        # Another process claims the ticket between this pull's read of the
+        # queue and its build — the 2026-12-11 race.
+        tracker.set_ticket_status(contested, tickets.READY, tickets.IN_PROGRESS,
+                                  "user", "build requested")
+        return rows
+
+    monkeypatch.setattr(tickets, "queue", queue_then_lose_the_claim)
+    posts.clear()
+
+    result = autopilot.pull(project, settings=cfg())
+
+    assert not result.started
+    assert launched == []
+    assert autopilot.enabled(project) is True
+    assert _status_of(contested) == tickets.IN_PROGRESS
+    assert [e for e in tickets.events(contested) if e["actor"] == autopilot.ACTOR] == []
+    assert "off" not in _content(posts).lower()
+
+
+def test_two_pulls_at_the_same_time_start_at_most_one_build(
+    db: Path, project: str, posts: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second process pulls while the first is still launching its build."""
+    autopilot.set_enabled(project, True, settings=cfg())
+    first = _ticket(project, "First", priority=10)
+    second = _ticket(project, "Second", priority=20)
+    calls: list[list[str]] = []
+    rival: list[autopilot.Pull] = []
+
+    def popen_while_another_process_pulls(cmd: list[str], **kwargs: Any) -> object:
+        calls.append([str(part) for part in cmd])
+        if not rival:
+            # A different process shares the database but not this process's
+            # in-memory guard, so the rival pull starts with an empty one.
+            monkeypatch.setattr(autopilot, "_pulling", set())
+            rival.append(autopilot.pull(project, settings=cfg()))
+        return object()
+
+    monkeypatch.setattr("eng_crew.dispatch.subprocess.Popen",
+                        popen_while_another_process_pulls)
+
+    result = autopilot.pull(project, settings=cfg())
+
+    assert len(calls) == 1
+    assert result.started and result.ticket_id == first
+    assert rival and not rival[0].started
+    assert _status_of(second) == tickets.READY
+    assert autopilot.enabled(project) is True
+    # The pull is not left holding the project: the next one proceeds.
+    later = autopilot.pull(project, settings=cfg())
+    assert later.started and later.ticket_id == second
+
+
+def test_a_pull_lease_left_by_a_dead_process_is_taken_over(
+    db: Path, project: str, posts: list[dict[str, Any]], launched: list[list[str]]
+) -> None:
+    autopilot.set_enabled(project, True, settings=cfg())
+    waiting = _ticket(project, "Waiting")
+    key = autopilot.PULL_LEASE_PREFIX + tracker.normalize_project_path(project)
+    tracker.set_app_state(key, "4242:dead")
+
+    held = autopilot.pull(project, settings=cfg())
+    assert not held.started and launched == []
+    assert autopilot.enabled(project) is True
+
+    con = tracker._connect()
+    con.execute("UPDATE app_state SET updated_at='2000-01-01T00:00:00Z' WHERE key=?", (key,))
+    con.commit()
+
+    result = autopilot.pull(project, settings=cfg())
+    assert result.started and result.ticket_id == waiting
+    assert tracker.get_app_state(key) is None
+
+
 def test_a_stop_is_recorded_on_the_ticket_that_caused_it(
     db: Path, project: str, posts: list[dict[str, Any]], launched: list[list[str]]
 ) -> None:
