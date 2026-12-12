@@ -50,7 +50,9 @@ IN_FLIGHT: tuple[str, ...] = (IN_PROGRESS, IN_REVIEW, IN_QA)
 TRANSITIONS: dict[str, frozenset[str]] = {
     BACKLOG:     frozenset({READY}),
     READY:       frozenset({IN_PROGRESS, BACKLOG}),
-    IN_PROGRESS: frozenset({IN_REVIEW, REJECTED, BACKLOG}),
+    # Back to ready only for a build a Claude usage limit paused
+    # (eng_crew/usage_limit.py): nothing was wrong with the ticket.
+    IN_PROGRESS: frozenset({IN_REVIEW, REJECTED, BACKLOG, READY}),
     IN_REVIEW:   frozenset({IN_QA, IN_PROGRESS, REJECTED}),
     IN_QA:       frozenset({DONE, REJECTED}),
     DONE:        frozenset({SHIPPED}),

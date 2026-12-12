@@ -508,6 +508,11 @@ def autopilot(
     )
     if state["at_cap"] and state["enabled"]:
         console.print("[yellow]the daily cap is reached — the next pull stops it[/yellow]")
+    if state["paused_until_text"]:
+        console.print(
+            f"[yellow]paused by a Claude usage limit — continues by itself at "
+            f"{state['paused_until_text']}[/yellow]"
+        )
 
     if sweep:
         result = autopilot_mod.pull(path, settings=cfg)
@@ -613,7 +618,7 @@ def status(
     for r in runs:
         status_color = {
             "completed": "green", "unverified": "yellow",
-            "failed": "red", "running": "cyan",
+            "failed": "red", "running": "cyan", "usage_limit": "magenta",
         }.get(
             str(r.get("status", "")), "white"
         )

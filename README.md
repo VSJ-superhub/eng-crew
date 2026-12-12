@@ -124,6 +124,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
 | `ENG_CREW_AUTOPILOT_POLL_SECONDS` | `300` | How often autopilot's periodic check sweeps
+| `ENG_CREW_TIMEZONE` | the limit message's zone, else the machine's | Your IANA time zone, for when a Claude usage limit resets |
 | `ENG_CREW_CODER_PARALLELISM` | `2` | Number of parallel coder agents (1–8) |
 | `ENG_CREW_DATA_DIR` | `.eng-crew` in a checkout, else `~/.eng-crew` | Directory for the database, logs, and run artifacts |
 | `ENG_CREW_HOME` | `~/.eng-crew` | Where an installed eng-crew looks for `.env` and keeps data |

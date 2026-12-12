@@ -37,7 +37,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from . import tracker
+from . import tracker, usage_limit
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +94,10 @@ def history(ticket_id: int, settings: Any = None) -> dict | None:
     if not ticket:
         return None
 
-    runs = tracker.get_ticket_runs(ticket_id)
+    # A run a Claude usage limit paused is not an attempt at the ticket: it
+    # neither failed nor counts as a build (eng_crew/usage_limit.py).
+    runs = [r for r in tracker.get_ticket_runs(ticket_id)
+            if (r.get("status") or "") != usage_limit.RUN_STATUS]
     events = tickets.events(ticket_id)
 
     verdicts: list[tuple[str, str]] = []

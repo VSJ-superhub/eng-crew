@@ -405,6 +405,91 @@ def compose_autopilot_off(project_path: str, cause: str, settings: Any = None, *
     }
 
 
+def _post_once(key: tuple[Any, ...], payload_fn: Any, settings: Any) -> bool:
+    """Post ``payload_fn()`` unless ``key`` was posted already. Never raises."""
+    try:
+        cfg = _settings(settings)
+        if key in _POSTED:
+            return False
+        _POSTED[key] = True
+        while len(_POSTED) > _POSTED_MAX:
+            _POSTED.popitem(last=False)
+        if not enabled(cfg):
+            return False
+        return post(payload_fn(), cfg)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot notification failed: %s", redact(exc, settings))
+        return False
+
+
+def _payload(lines: list[str], settings: Any) -> dict[str, Any]:
+    user_id = notify_user_id(settings)
+    if user_id:
+        lines = [f"<@{user_id}>", *lines]
+    return {
+        "content": "\n".join(lines),
+        "allowed_mentions": {"parse": [], "users": [user_id] if user_id else []},
+    }
+
+
+def autopilot_paused(until: Any, zone: str, message: str, *,
+                     settings: Any = None) -> bool:
+    """Post that a Claude usage limit paused autopilot, and until when.
+
+    Once per pause, however many builds met the limit. The reset time is shown
+    in the user's own zone — the one the limit message names, else theirs.
+    """
+    from . import usage_limit
+
+    cfg = _settings(settings)
+
+    def payload() -> dict[str, Any]:
+        return _payload([
+            "**Autopilot is paused — Claude usage limit**",
+            defang(_one_line(message)),
+            f"It continues by itself at {usage_limit.describe(until, zone, cfg)}. "
+            "Nothing failed: the build that met the limit went back to ready, "
+            "and its next build continues the work it left.",
+            f"<{dashboard_base(cfg)}/projects>",
+        ], cfg)
+
+    return _post_once(("autopilot_paused", str(until)), payload, cfg)
+
+
+def autopilot_limit_stopped(project_paths: list[str], until: Any, zone: str,
+                            message: str, *, settings: Any = None) -> bool:
+    """Post that the usage limit came back too often and autopilot stopped.
+
+    One message for every project it switched off: the cause is the account's,
+    not a project's.
+    """
+    from . import autopilot as autopilot_mod
+    from . import usage_limit
+
+    cfg = _settings(settings)
+    names = []
+    for path in project_paths:
+        row = tracker.get_project_by_path(str(path)) or {}
+        names.append(defang(str(row.get("name") or path)))
+
+    def payload() -> dict[str, Any]:
+        return _payload([
+            "**Autopilot is off — Claude usage limit**",
+            defang(_one_line(message)),
+            f"The limit came back after {autopilot_mod.MAX_LIMIT_CONTINUES_PER_DAY} "
+            "automatic continues today, so autopilot stopped and a person decides "
+            f"what happens next. The limit resets at "
+            f"{usage_limit.describe(until, zone, cfg)}.",
+            "Switched off for: " + ", ".join(names),
+            "Switch it back on when you want it to continue: "
+            "`/autopilot project:<alias> state:on`.",
+            f"<{dashboard_base(cfg)}/projects>",
+        ], cfg)
+
+    return _post_once(("autopilot_limit_stopped", str(until), tuple(project_paths)),
+                      payload, cfg)
+
+
 def _triage_wanted(kind: str, settings: Any) -> bool:
     try:
         from . import triage as triage_mod

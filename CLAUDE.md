@@ -218,6 +218,22 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   failure — so the CLI, the dashboard, Discord and MCP all behave identically,
   and neither can raise into a transition. Off, nothing is pulled and behaviour
   is exactly as it was.
+- A Claude usage limit is a pause, not a failure (`eng_crew/usage_limit.py`).
+  A run that stops on one — the CLI's `CLIErrorResult` with limit text, at the
+  start or mid-build, a repair pass included — is recorded with run status
+  `usage_limit`, and its ticket goes back to `ready`, not `rejected`. That run
+  is not in the ticket's failure history or its build count, and the limit
+  itself charges nothing. The run's worktree is kept, and the ticket's next
+  build continues in it, on the same branch and base, so finished work is not
+  lost. Autopilot is not switched off: it pauses for every project until the
+  reset time read from the message (in the zone the message names; one hour
+  when no time can be read), stored in `app_state` so every process sees it,
+  and posts one Discord message with that time in the user's zone
+  (`ENG_CREW_TIMEZONE`, else the message's, else the machine's). The first
+  pull after the reset time continues by itself. After three automatic
+  continues in one day (`autopilot.MAX_LIMIT_CONTINUES_PER_DAY`), the next
+  limit switches autopilot off for every project and posts once, asking a
+  person.
 - A failing ticket is read for you (`eng_crew/triage.py`). Triage is on by
   default; `ENG_CREW_TRIAGE_ENABLED=false` turns it off. A ticket whose run
   finishes `failed`, whose review comes back `changes_requested` or is

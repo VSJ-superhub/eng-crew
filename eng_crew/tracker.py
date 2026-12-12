@@ -411,6 +411,15 @@ def _init_db() -> None:
                 created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                 resolved_at     TEXT
             );
+
+            -- Facts about eng-crew as a whole rather than one project or run:
+            -- the account-wide pause a Claude usage limit puts on autopilot
+            -- (eng_crew/autopilot.py), shared by every process that pulls.
+            CREATE TABLE IF NOT EXISTS app_state (
+                key         TEXT PRIMARY KEY,
+                value       TEXT NOT NULL,
+                updated_at  TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            );
         """)
 
     # Migrations — wrapped in _lock to prevent concurrent schema changes on startup
@@ -2203,6 +2212,46 @@ def set_project_autopilot(project_path: str, *, enabled: bool | None = None,
     if fields:
         update_project(int(project["id"]), **fields)
     return True
+
+
+def get_app_state(key: str) -> str | None:
+    """One eng-crew-wide fact by key (the ``app_state`` table), or None."""
+    try:
+        row = _connect().execute(
+            "SELECT value FROM app_state WHERE key=?", (key,)
+        ).fetchone()
+        return str(row[0]) if row else None
+    except Exception as e:
+        print(f"[tracker] get_app_state error: {e}", file=sys.stderr)
+        return None
+
+
+def set_app_state(key: str, value: str) -> None:
+    with _lock:
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value,
+                                                  updated_at=excluded.updated_at""",
+                (key, value, _now()),
+            )
+
+
+def delete_app_state(key: str, expected: str | None = None) -> bool:
+    """Remove a fact. With ``expected``, only while it still holds that value.
+
+    True when this call removed it — which is how two processes that both see a
+    pause run out agree that exactly one of them continues from it.
+    """
+    with _lock:
+        with _connect() as conn:
+            if expected is None:
+                cur = conn.execute("DELETE FROM app_state WHERE key=?", (key,))
+            else:
+                cur = conn.execute(
+                    "DELETE FROM app_state WHERE key=? AND value=?", (key, expected)
+                )
+            return cur.rowcount > 0
 
 
 def list_autopilot_projects() -> list[dict[str, Any]]:

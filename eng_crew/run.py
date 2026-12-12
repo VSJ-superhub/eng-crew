@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .config import load_settings
 from .pipeline import run_pipeline
@@ -75,8 +75,13 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     that is done but whose branch nobody has merged is still work this build
     must start from, or it would be built again. This is where every surface
     resolves it, because `eng-crew ticket <id>` is what all of them launch.
+
+    A Claude usage limit that stops the run is a pause, not a failure: the run
+    is recorded as paused, the ticket goes back to ``ready`` and autopilot waits
+    for the reset time (:func:`_pause_for_usage_limit`). The next build of the
+    ticket continues in the worktree that run left, on the same branch.
     """
-    from . import basing, tickets, tracker
+    from . import basing, tickets, tracker, usage_limit
 
     cfg = settings or load_settings()
     ticket = tracker.get_backlog_item(ticket_id)
@@ -91,8 +96,19 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     unmet = tickets.unmet_prerequisites(ticket)
     if unmet:
         raise tickets.Blocked(ticket_id, unmet)
+    paused = None if base_branch else _paused_run(ticket_id)
     try:
-        base = basing.resolve_base(ticket, explicit_base=base_branch or "")
+        if paused:
+            # Where the paused run started is where its worktree's work is
+            # based; re-resolving could pick a base that worktree is not on.
+            recorded = (paused.get("base_branch") or "").strip()
+            base = basing.Base(
+                ref=None if recorded in ("", "HEAD") else recorded,
+                reason=(f"continues run {paused['id']}, which a Claude usage limit "
+                        f"paused, in its worktree on {paused['git_branch']}"),
+            )
+        else:
+            base = basing.resolve_base(ticket, explicit_base=base_branch or "")
     except basing.ConflictingPrerequisites as exc:
         # Recorded on the ticket on the way out, which is what tells somebody
         # (eng_crew.notify) that a `/resolve` is waiting to be run. A surface
@@ -118,8 +134,13 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
             # Which part of the product this is. A security area makes the
             # build's sessions think harder (eng_crew.models.effort_for).
             ticket_area=tickets.normalize_area(ticket.get("area")),
+            resume_branch=(paused or {}).get("git_branch") or None,
         )
-    except Exception:
+    except Exception as exc:
+        limit = usage_limit.find(exc)
+        if limit:
+            _pause_for_usage_limit(ticket_id, run_id, actor, limit, exc, cfg)
+            return None
         _settle_ticket(ticket_id, tickets.REJECTED, actor, f"run {run_id} raised")
         raise
 
@@ -134,6 +155,53 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     if landed:
         _review_ticket(ticket_id, run_id, state, cfg)
     return state
+
+
+def _paused_run(ticket_id: int) -> dict[str, Any] | None:
+    """The ticket's latest run, if a usage limit paused it and its branch is known."""
+    from . import tracker, usage_limit
+
+    try:
+        run = tracker.get_ticket_run(ticket_id)
+    except Exception:
+        return None
+    if run and run.get("status") == usage_limit.RUN_STATUS and run.get("git_branch"):
+        return run
+    return None
+
+
+def _pause_for_usage_limit(ticket_id: int, run_id: int, actor: str, limit: str,
+                           exc: BaseException, settings: Any) -> None:
+    """A usage limit stopped the run. Pause, and put the ticket back. Never raises.
+
+    The pause comes first: putting the ticket back frees a WIP slot, and a freed
+    slot is what makes autopilot pull — which must find itself paused.
+    """
+    from . import autopilot, tickets, tracker, usage_limit
+
+    # A pipeline that never got as far as its own handler leaves the run open.
+    run = tracker.get_run_detail(run_id) or {}
+    if run.get("status") != usage_limit.RUN_STATUS:
+        tracker.finish_run(run_id, status=usage_limit.RUN_STATUS,
+                           final_summary=f"Paused by a Claude usage limit: {limit}")
+
+    autopilot.pause_for_usage_limit(limit, ticket_id=ticket_id, settings=settings)
+
+    until = usage_limit.reset_at(limit, settings=settings)
+    worktree = getattr(exc, "worktree_path", None)
+    note = (f"{usage_limit.NOTE_PREFIX} run {run_id} paused — {limit}. "
+            f"Resets {usage_limit.describe(until, usage_limit.zone_named_in(limit), settings)}.")
+    if worktree:
+        note += f" The next build continues in {worktree}."
+    try:
+        tickets.move(ticket_id, tickets.READY, actor, note, settings=settings)
+    except tickets.TransitionRefused as refused:
+        # Not readyable (no criteria, a concurrent move): out of flight anyway.
+        log.warning("ticket %s could not go back to ready: %s", ticket_id, refused)
+        _settle_ticket(ticket_id, tickets.BACKLOG, actor, note)
+    except Exception:
+        log.exception("ticket %s was not put back after a usage limit", ticket_id)
+    log.warning("ticket %s paused by a Claude usage limit (run %s)", ticket_id, run_id)
 
 
 def _review_ticket(ticket_id: int, run_id: int, state, settings) -> None:

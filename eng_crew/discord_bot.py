@@ -214,6 +214,9 @@ def autopilot_reply(cfg: dict[str, Any], switch: str, actor: str,
         line += (" It starts the first unblocked `ready` ticket whenever a WIP "
                  "slot frees. It approves nothing, merges nothing, and switches "
                  "off on any failure.")
+    if state.get("paused_until_text"):
+        line += (f"\n⏸️ Paused by a Claude usage limit — it continues by itself "
+                 f"at {state['paused_until_text']}.")
     return line
 
 
@@ -1156,6 +1159,7 @@ async def cmd_status(interaction: discord.Interaction):
         for r in recent:
             icon = {
                 "completed": "✅", "unverified": "⚠️", "failed": "❌",
+                "usage_limit": "⏸️",
             }.get(r.get("status"), "•")
             lines.append(f"  {icon} #{r['id']} · {(r.get('task_text') or '')[:60]}")
     await interaction.response.send_message("\n".join(lines) or "No runs yet.")
