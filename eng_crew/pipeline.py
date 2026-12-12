@@ -20,7 +20,7 @@ from eng_crew.agents.verifier import VerifierAgent
 from eng_crew.agents.single_agent import SingleAgentEngineer
 from eng_crew.config import Settings
 from eng_crew.project_context import load_project_context, prompt_context
-from eng_crew import entroly_integration, retro
+from eng_crew import entroly_integration, retro, usage_limit
 from eng_crew.state import TeamState
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class RunCancelled(Exception):
 
 
 # Terminal statuses: reaching one while paused means the run is over.
-_TERMINAL = {"failed", "completed", "cancelled"}
+_TERMINAL = {"failed", "completed", "cancelled", usage_limit.RUN_STATUS}
 
 
 def _wait_while_paused(run_id: int | None, settings: Settings) -> None:
@@ -267,6 +267,35 @@ def _prune_spent_worktrees(
         return []
 
 
+def _new_worktree(
+    project_path: str, task: str, base_branch: str | None, settings: Settings
+) -> tuple[str | None, str | None, str]:
+    """Create this run's worktree. Returns (branch, worktree path, work path).
+
+    Isolation is a safety improvement, not a precondition: if the worktree
+    cannot be made, the run falls back to an in-place branch rather than failing.
+    """
+    try:
+        branch = git_skill.make_branch_name(settings.branch_prefix, task[:48])
+        wt = git_skill.create_worktree(
+            project_path, branch,
+            worktree_dir=settings.worktree_dir or None,
+            base=base_branch or "HEAD",
+        )
+        names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
+        linked = git_skill.link_into_worktree(
+            git_skill.repo_root(project_path), wt, names
+        )
+        log.info(
+            "worktree %s on branch %s (based on %s, linked: %s)",
+            wt, branch, base_branch or "HEAD", ", ".join(linked) or "nothing",
+        )
+        return branch, str(wt), str(wt)
+    except Exception as exc:
+        log.warning("worktree creation failed (%s) — falling back to in-place branch", exc)
+        return None, None, project_path
+
+
 def run_pipeline(
     task: str,
     project_path: str,
@@ -276,6 +305,7 @@ def run_pipeline(
     log_path: str | None = None,
     base_branch: str | None = None,
     ticket_area: str | None = None,
+    resume_branch: str | None = None,
 ) -> TeamState:
     """Create git branch, build graph, run agents, finalize tracker.
 
@@ -286,6 +316,11 @@ def run_pipeline(
     ``base_branch`` bases the run's branch on that ref instead of whatever the
     checkout currently has checked out — which is how a run stacks on top of a
     previous run's branch rather than forking from main behind it.
+
+    ``resume_branch`` continues in the worktree that branch is checked out in —
+    the one a run stopped by a Claude usage limit left — instead of creating a
+    new one, so the work that run finished is still there. With no such
+    worktree left (it held nothing and was pruned), a fresh one is made.
     """
     # Callers (CLI/typer with resolve_path, dashboard) may pass a Path object.
     # Coerce once at the boundary so tracker binds, state, and git all see a str.
@@ -320,6 +355,11 @@ def run_pipeline(
     # is a private checkout; without it, the project itself.
     work_path = project_path
 
+    reused = _worktree_of_branch(project_path, (resume_branch or "").strip() or None)
+    reused = str(Path(reused)) if reused else None
+    if reused and not Path(reused).is_dir():
+        reused = None
+
     if settings.worktree_isolation and git_skill.is_git_repo(project_path):
         if settings.worktree_auto_prune:
             # Prune before creating this run's worktree, never after — the run's
@@ -329,33 +369,20 @@ def run_pipeline(
                     project_path,
                     keep_last=settings.worktree_keep_last,
                     max_age_days=settings.worktree_retention_days,
+                    exclude=[reused] if reused else None,
                 )
                 if pruned:
                     log.info("pruned %d stale worktree(s)", len(pruned))
             except Exception as exc:
                 log.warning("worktree prune failed: %s", exc)
-        try:
-            branch = git_skill.make_branch_name(settings.branch_prefix, task[:48])
-            wt = git_skill.create_worktree(
-                project_path, branch,
-                worktree_dir=settings.worktree_dir or None,
-                base=base_branch or "HEAD",
+        if reused:
+            # A run a usage limit stopped: its worktree still holds the work.
+            branch, worktree_path, work_path = resume_branch, reused, reused
+            log.info("continues in worktree %s on branch %s", reused, branch)
+        else:
+            branch, worktree_path, work_path = _new_worktree(
+                project_path, task, base_branch, settings
             )
-            worktree_path = str(wt)
-            work_path = worktree_path
-            names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
-            linked = git_skill.link_into_worktree(
-                git_skill.repo_root(project_path), wt, names
-            )
-            log.info(
-                "worktree %s on branch %s (based on %s, linked: %s)",
-                wt, branch, base_branch or "HEAD", ", ".join(linked) or "nothing",
-            )
-        except Exception as exc:
-            # Isolation is a safety improvement, not a precondition — fall back
-            # to the in-place branch rather than failing the run.
-            log.warning("worktree creation failed (%s) — falling back to in-place branch", exc)
-            branch, worktree_path, work_path = None, None, project_path
 
     if branch is None:
         try:
@@ -525,6 +552,19 @@ def run_pipeline(
         log.info("Pipeline stopped: %s", exc)
         return initial_state
     except Exception as exc:
+        limit = usage_limit.find(exc)
+        if limit:
+            # Not a failure: the account is out of usage until a reset time.
+            # The run is paused, and its worktree is kept (below) for the next
+            # build of the same ticket to continue in.
+            log.warning("Run %s paused by a Claude usage limit: %s", run_id, limit)
+            summary = f"Paused by a Claude usage limit: {limit}"
+            if worktree_path:
+                summary += f"\n\nWorktree: {worktree_path} (branch {branch})"
+            tracker.finish_run(run_id, status=usage_limit.RUN_STATUS, final_summary=summary)
+            raise usage_limit.UsageLimitReached(
+                limit, run_id=run_id, branch=branch, worktree_path=worktree_path,
+            ) from exc
         log.exception("Pipeline failed: %s", exc)
         tracker.finish_run(run_id, status="failed", final_summary=str(exc))
         raise

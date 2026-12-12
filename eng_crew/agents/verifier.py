@@ -13,7 +13,7 @@ import sys
 from dataclasses import replace as dc_replace
 
 from .base import BaseAgent
-from .. import budget, hooks, models, prompts, tickets, tracker, verify as verify_mod
+from .. import budget, hooks, models, prompts, tickets, tracker, usage_limit, verify as verify_mod
 from ..providers import call_llm
 from ..providers.base import LLMResult
 from ..state import TeamState
@@ -360,6 +360,10 @@ class VerifierAgent(BaseAgent):
                 ),
             )
         except Exception as exc:  # a failed repair must not crash the gate
+            if usage_limit.find(exc):
+                # A usage limit is not a failed repair: the build is paused
+                # where it stands and the next build continues from here.
+                raise
             print(f"[verify] repair call failed: {exc}", file=sys.stderr)
             return ""
 

@@ -5,8 +5,9 @@ import type { RunDetail, RunEvent, SubtaskPlan, CostByAgentEntry, RunDetailRespo
 import OutputViewer from '../components/OutputViewer'
 
 // A run is over when it reaches one of these. "unverified" belongs here or the
-// page keeps an SSE stream open against a run that will never emit again.
-const TERMINAL_STATUSES = ['completed', 'unverified', 'failed', 'rejected']
+// page keeps an SSE stream open against a run that will never emit again. So
+// does "usage_limit": that run is over, and the ticket's next build continues it.
+const TERMINAL_STATUSES = ['completed', 'unverified', 'failed', 'rejected', 'usage_limit']
 
 const AGENT_COLORS: Record<string, string> = {
   frontend: 'bg-blue-500/20 text-blue-300 border-blue-500/30',
@@ -33,9 +34,11 @@ function StatusBadge({ status }: { status: string }) {
     awaiting_approval: 'bg-amber-500/20 text-amber-300',
     paused: 'bg-amber-500/20 text-amber-300',
     awaiting_clarification: 'bg-amber-500/20 text-amber-300 animate-pulse',
+    usage_limit: 'bg-amber-500/20 text-amber-300',
   }
+  const labels: Record<string, string> = { usage_limit: 'paused · usage limit' }
   const cls = map[status] || map.pending
-  return <span className={'text-xs px-2 py-0.5 rounded ' + cls}>{status.replace(/_/g, ' ')}</span>
+  return <span className={'text-xs px-2 py-0.5 rounded ' + cls}>{labels[status] ?? status.replace(/_/g, ' ')}</span>
 }
 
 function SubtaskCard({ st, idx, onRetry }: { st: SubtaskPlan, idx: number, onRetry: (id: string) => void }) {

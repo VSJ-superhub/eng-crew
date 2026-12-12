@@ -221,6 +221,10 @@ class Settings(BaseSettings):
     # Overridable per project (projects.autopilot_daily_cap_usd).
     autopilot_daily_cap_usd: float = 45.0
     autopilot_poll_seconds: float = 300.0
+    # The user's IANA time zone (e.g. "America/Chicago"), for showing when a
+    # Claude usage limit resets. Empty: the zone the limit message names,
+    # else this machine's own.
+    timezone: str = ""
 
     # --- Ticket spend authority ---
     # What a ticket is authorised to spend across all of its runs — builds,

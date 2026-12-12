@@ -17,7 +17,7 @@ What it does is exactly what ``/build`` does, so nothing new can go wrong on the
 way: :func:`eng_crew.dispatch.build_ticket`, under the same lifecycle, the same
 WIP limit, the same per-ticket budget, the same independent review.
 
-It is bounded in four ways, because an agent that spends money unattended needs
+It is bounded in five ways, because an agent that spends money unattended needs
 to be:
 
   - **The switch is per project and off by default** (``projects.autopilot_enabled``),
@@ -32,6 +32,12 @@ to be:
     cause. It never retries a ticket: a thing that failed is a thing a person
     should look at, and an agent that retries unattended is how a budget
     disappears overnight.
+  - **A Claude usage limit is a pause, not a failure.** The limit is
+    account-wide and temporary, so it pauses autopilot for every project until
+    the reset time the message names (:func:`pause_for_usage_limit`), posts that
+    once, and continues by itself afterwards. Three automatic continues in one
+    day is the most it takes: a fourth limit switches autopilot off and asks a
+    person, so it cannot loop on a limit.
   - **It only ever fills a free slot.** The pull runs when one frees (a ticket
     reached ``done``, a claim came off) and on a periodic sweep in case that
     signal was lost; both go through the WIP limit, and a blocked ticket is
@@ -46,12 +52,14 @@ Discord bot does not have to be running.
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
-from . import tracker
+from . import tracker, usage_limit
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +78,22 @@ DEFAULT_DAILY_CAP_USD = 45.0
 
 #: How often the periodic check sweeps, when nothing is configured.
 DEFAULT_POLL_SECONDS = 300.0
+
+
+#: How many times a day autopilot continues by itself after a usage limit. The
+#: next limit that day switches it off and asks a person instead.
+MAX_LIMIT_CONTINUES_PER_DAY = 3
+
+#: Where the usage-limit pause and today's continues are kept (``app_state``).
+#: In the database, because the build that meets the limit runs in its own
+#: process and the pull that must wait runs in the dashboard or the bot.
+PAUSE_KEY = "autopilot.usage_limit_pause"
+CONTINUES_KEY = "autopilot.usage_limit_continues"
+
+
+def _now() -> datetime:
+    """The current time, timezone-aware. One seam, so tests can move it."""
+    return datetime.now(UTC)
 
 
 def _settings(settings: Any = None) -> Any:
@@ -111,6 +135,9 @@ def state(project_path: str, settings: Any = None) -> dict[str, Any]:
     row = project_row(project_path) or {}
     cap = cap_for(project_path, settings)
     spent = spend_today(project_path)
+    until = paused_until()
+    read = _read_pause() if until else None
+    zone = (read[1].get("zone") or "") if read else ""
     return {
         "project_path": tracker.normalize_project_path(project_path),
         "project_id": row.get("id"),
@@ -121,6 +148,10 @@ def state(project_path: str, settings: Any = None) -> dict[str, Any]:
         "spent_usd": spent,
         "remaining_usd": cap - spent,
         "at_cap": spent >= cap,
+        # Set while a Claude usage limit holds every project's autopilot.
+        "paused_until": until.isoformat() if until else None,
+        "paused_until_text": (usage_limit.describe(until, zone, settings)
+                              if until else ""),
     }
 
 
@@ -193,6 +224,151 @@ def stop(project_path: str, cause: str, *, ticket_id: int | None = None,
     return True
 
 
+# ── A usage limit: pause, then continue ──────────────────────────────────────
+#
+# A Claude usage limit stops every build on the account at once, and goes away
+# at a time the message names. Nothing is wrong with any ticket, so nothing is
+# switched off: every project's autopilot holds until that time, and the first
+# pull after it continues. The continues are counted per day, because a limit
+# that keeps coming back is something a person should look at.
+
+def _read_pause() -> tuple[str, dict[str, Any]] | None:
+    raw = tracker.get_app_state(PAUSE_KEY)
+    if not raw:
+        return None
+    try:
+        pause = json.loads(raw)
+        pause["until"] = datetime.fromisoformat(pause["until"])
+    except Exception:
+        log.warning("unreadable usage-limit pause %r — ignoring it", raw[:200])
+        tracker.delete_app_state(PAUSE_KEY, expected=raw)
+        return None
+    return raw, pause
+
+
+def _write_pause(until: datetime, message: str, zone: str) -> None:
+    tracker.set_app_state(PAUSE_KEY, json.dumps({
+        "until": until.astimezone(UTC).isoformat(),
+        "message": message,
+        "zone": zone,
+        "since": _now().astimezone(UTC).isoformat(),
+    }))
+
+
+def paused_until() -> datetime | None:
+    """When the usage-limit pause ends, or None when autopilot is not paused."""
+    read = _read_pause()
+    if not read:
+        return None
+    until = read[1]["until"]
+    return until if until > _now() else None
+
+
+def _today(now: datetime) -> str:
+    return now.astimezone(UTC).strftime("%Y-%m-%d")
+
+
+def continues_today(now: datetime | None = None) -> int:
+    """How many times autopilot has continued after a usage limit today."""
+    now = now or _now()
+    try:
+        record = json.loads(tracker.get_app_state(CONTINUES_KEY) or "{}")
+    except ValueError:
+        return 0
+    return int(record.get("count") or 0) if record.get("day") == _today(now) else 0
+
+
+def _count_continue(now: datetime) -> int:
+    count = continues_today(now) + 1
+    tracker.set_app_state(CONTINUES_KEY, json.dumps({"day": _today(now), "count": count}))
+    return count
+
+
+def pause_for_usage_limit(message: str, *, ticket_id: int | None = None,
+                          settings: Any = None) -> dict[str, Any]:
+    """A build met a Claude usage limit. Pause every project's autopilot.
+
+    The pause lasts until the reset time read from ``message`` (one hour when
+    none can be read) and is posted once, however many builds meet the same
+    limit. After :data:`MAX_LIMIT_CONTINUES_PER_DAY` automatic continues today,
+    a further limit switches autopilot off for every project and asks a person
+    instead — the one case where the limit is a person's problem.
+
+    Never raises: the build that met the limit must still put its ticket back.
+    """
+    try:
+        return _pause_for_usage_limit(message, ticket_id, _settings(settings))
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("autopilot could not pause for a usage limit: %s", exc)
+        return {"paused": False, "stopped": [], "posted": False}
+
+
+def _pause_for_usage_limit(message: str, ticket_id: int | None,
+                           cfg: Any) -> dict[str, Any]:
+    from . import notify
+
+    now = _now()
+    until = usage_limit.reset_at(message, now=now, settings=cfg)
+    zone = usage_limit.zone_named_in(message)
+    current = _read_pause()
+    active = current is not None and current[1]["until"] > now
+    if active and current is not None and current[1]["until"] >= until:
+        until = current[1]["until"]
+    _write_pause(until, message, zone)
+
+    if continues_today(now) >= MAX_LIMIT_CONTINUES_PER_DAY:
+        stopped: list[str] = []
+        for project in tracker.list_autopilot_projects():
+            path = project.get("project_path") or ""
+            if path and tracker.set_project_autopilot(path, enabled=False):
+                stopped.append(path)
+        cause = (
+            f"the Claude usage limit came back after {MAX_LIMIT_CONTINUES_PER_DAY} "
+            f"automatic continues today — {message}"
+        )
+        if stopped:
+            log.warning("autopilot off for %d project(s) — %s", len(stopped), cause)
+            if ticket_id:
+                try:
+                    from . import tickets
+
+                    tickets.note(ticket_id, ACTOR, f"{NOTE_PREFIX} off — {cause}")
+                except Exception as exc:                      # pragma: no cover
+                    log.warning("autopilot stop not recorded on ticket %s: %s",
+                                ticket_id, exc)
+        posted = bool(stopped) and notify.autopilot_limit_stopped(
+            stopped, until, zone, message, settings=cfg)
+        return {"paused": True, "until": until, "stopped": stopped, "posted": posted}
+
+    if active:
+        # The same limit, met by another build in flight: already posted.
+        return {"paused": True, "until": until, "stopped": [], "posted": False}
+    log.warning("autopilot paused by a Claude usage limit until %s", until.isoformat())
+    posted = notify.autopilot_paused(until, zone, message, settings=cfg)
+    return {"paused": True, "until": until, "stopped": [], "posted": posted}
+
+
+def _usage_limit_hold(cfg: Any) -> str:
+    """Why a pull must wait for a usage limit, or "" when it may go ahead.
+
+    The first pull after the reset time is the automatic continue: it clears
+    the pause (exactly once, even with two processes pulling) and counts it.
+    """
+    read = _read_pause()
+    if not read:
+        return ""
+    raw, pause = read
+    now = _now()
+    if now < pause["until"]:
+        when = usage_limit.describe(pause["until"], pause.get("zone") or "", cfg)
+        return f"paused by a Claude usage limit until {when}"
+    if tracker.delete_app_state(PAUSE_KEY, expected=raw):
+        count = _count_continue(now)
+        log.info("autopilot continues after a usage limit (%d of %d today)",
+                 count, MAX_LIMIT_CONTINUES_PER_DAY)
+    return ""
+
+
 # ── The pull ──────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -237,6 +413,10 @@ def _pull(path: str, cfg: Any) -> Pull:
     try:
         if not enabled(path):
             return Pull(path, detail="autopilot is off for this project")
+
+        held = _usage_limit_hold(cfg)
+        if held:
+            return Pull(path, detail=held)
 
         spent = spend_today(path)
         cap = cap_for(path, cfg)
