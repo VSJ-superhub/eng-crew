@@ -237,12 +237,24 @@ eng-crew discord                        # run it in the foreground
 | `/backlog <project> [status]` | The whole tracker as an embed: WIP, a tally per status, and the tickets grouped in lifecycle order — optionally one status only |
 | `/ticket <id>` | One ticket in full: description, acceptance criteria, spend, the latest review verdict, its runs and its history |
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
+| `/retry <ticket_id> [build]` | Put a `rejected` ticket back in `ready`. With `build:true` it is built as well; without, it waits for `/build` or autopilot |
+| `/move <ticket_id> <status>` | Move a ticket to `backlog`, `ready`, `rejected` or `shipped`, in your name. Starts no build |
+| `/budget <ticket_id> [amount]` | Show or change a ticket's budget, as `eng-crew budget` does. Starts no build |
 | `/resolve <ticket_id>` | Resolve the merge conflicts that refused a ticket's build: an agent merges its prerequisites onto HEAD on a branch of their own and fixes them there. Charged to the ticket's budget, credited to you, and it starts no build — the next `/build` forks from the resolved branch |
 | `/triage <ticket_id>` | Diagnose why a failing ticket failed: a category (real bug, flaky test, environment, unclear criteria, budget, merge conflict, unknown), what went wrong and one next step. Free on the default local model; moves nothing and starts no build. Same as the dashboard card's **Diagnose failure** button |
 | `/autopilot <project> [on\|off]` | Let that project's queue pull its own next `ready` ticket whenever a WIP slot frees, or show where it stands. Off by default. It approves nothing, merges nothing and ships nothing; a failure, a conflict, a budget stop or the daily spend cap switches it off and posts the cause |
-| `/task <project> <task>` | File *new* work as a ticket and build it |
+| `/task <project> <task>` | Hand *new* work to the Manager. It decides whether it needs code, an existing command or nothing; only code gets a ticket card, which files a `backlog` ticket and builds nothing |
 | `/ideate <project>` | Talk an idea through with the Manager; it ends in a ticket proposal |
 | `/status` | Recent and active runs |
+
+Chat is read-only. An @mention or a DM gets an answer, or — for a directive
+that names a project — the Manager's decision: the command that does it, where
+the behaviour already is, or a ticket card that files a `backlog` ticket. No
+message starts a build. A message that starts with a slash command
+(`/autopilot project:eng-crew state:on` typed as text) is answered with that
+command, filled in from the text, and goes nowhere else. A build starts only
+from `/build`, `/retry ... build:true`, or autopilot pulling a ticket a person
+moved to `ready`.
 
 `/build` is bound by exactly what the dashboard and the CLI are bound by: a
 ticket with no acceptance criteria is refused, a ticket that has spent its

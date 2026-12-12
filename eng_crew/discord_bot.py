@@ -2,7 +2,11 @@
 eng-crew Discord bot — dispatch tasks to your engineering team from mobile.
 
 Thin, single-agent-first bot:
-  /task project:<alias> task:<desc>   Dispatch a task (with a Run/Cancel confirm)
+  /task project:<alias> task:<desc>   Hand a task to the Manager. It decides
+                                      whether it needs code, an existing
+                                      command, or nothing; only code gets a
+                                      ticket card, which files a backlog
+                                      ticket and builds nothing.
   /ideate project:<alias>             Ideate with the manager. It writes tickets,
                                       not builds: accepting a proposal files a
                                       backlog ticket with acceptance criteria and
@@ -23,6 +27,12 @@ Thin, single-agent-first bot:
   /build ticket_id:<id>               Build a ticket that already exists. A
                                       backlog ticket is approved to `ready` in
                                       your name first; nothing new is filed.
+  /retry ticket_id:<id> build:true|false
+                                      Put a rejected ticket back in `ready`;
+                                      with build:true, build it as well.
+  /move ticket_id:<id> status:<s>     Move a ticket to backlog, ready,
+                                      rejected or shipped (shipping is yours).
+  /budget ticket_id:<id> amount:<usd> Show or change a ticket's budget.
   /resolve ticket_id:<id>             Resolve the merge conflicts that refused a
                                       ticket's build: an agent merges its
                                       prerequisites onto HEAD on a branch of
@@ -49,8 +59,16 @@ Thin, single-agent-first bot:
   /newtopic                           Forget this channel's conversation
   @mention / DM                       Ask anything and it is a conversation.
                                       Name a project alias with a directive
-                                      ("resolvemind add a logout button") and it
-                                      becomes a build, behind a confirm button.
+                                      ("resolvemind add a logout button") and the
+                                      Manager decides what it needs: an answer,
+                                      the command that does it, or a ticket card
+                                      to file in the backlog. Chat is read-only:
+                                      no message starts a build. A slash command
+                                      typed as text is answered with the slash
+                                      command to use.
+
+A build starts only from an explicit action: `/build`, `/retry ... build:true`,
+or autopilot pulling a ticket a person moved to `ready`.
 
 There is no plan-approval gate: eng-crew's default single-agent tier plans
 internally and applies the change on an isolated ai-team/* branch. You review
@@ -318,89 +336,137 @@ def triage_outcome(ticket_id: int, settings=None) -> str:
             f"{defang(diagnosis['next_step'])}")
 
 
-# ── Task execution ──────────────────────────────────────────────────────────────
-def task_reply(cfg: dict, task: str, actor: str, settings=None) -> str:
-    """File a free-text task as a ticket and build it, as `run_task` does.
+# ── A slash command typed as text ───────────────────────────────────────────────
+# On 2026-12-11 `/autopilot project:eng-crew state:on` was typed into the channel
+# instead of picked from the slash menu. It named a project and read as a
+# directive, so it became tickets #100874 and #100876, both built and rejected.
+# A message that starts with a command's name is that command: say how to run it.
+def _command_text(name: str, values: dict[str, str], params: list[Any]) -> str:
+    parts = [f"/{name}"]
+    for param in params:
+        if param.name in values:
+            parts.append(f"{param.name}:{values[param.name]}")
+        elif param.required:
+            parts.append(f"{param.name}:<{param.name}>")
+    return " ".join(parts)
 
-    The confirm card used to call the pipeline directly, so a Discord task got
-    no ticket — no acceptance criteria, no independent review, no budget, no
-    retro. Going through dispatch gives it all four, and the click is the
-    approval that readies the ticket, credited to whoever clicked.
+
+def slash_command_reply(text: str) -> str | None:
+    """The reply to a message that starts with a bot slash command, else None.
+
+    `/name ...` counts, and so does `name key:value ...` when `key` is one of
+    that command's options. The command is filled in from the text: options
+    written `key:value` keep their key, and bare words fill the remaining options
+    in order. Nothing is run, and nothing is sent to the Manager or to dispatch.
     """
-    from . import dispatch
+    tokens = str(text or "").split()
+    if not tokens:
+        return None
+    first = tokens[0]
+    slashed = first.startswith("/")
+    name = first.lstrip("/").lower()
+    command = bot.tree.get_command(name) if name else None
+    if command is None or not hasattr(command, "parameters"):
+        return None
+    params = list(command.parameters)
+    names = [p.name for p in params]
 
-    result = dispatch.dispatch_task(cfg["path"], task, actor=actor, settings=settings)
-    if not result.ok:
-        return f"❌ {result.detail}"
-    lines = []
-    if result.started:
-        lines.append(
-            f"🚀 Filed and building ticket **#{result.ticket_id}** — "
-            f"{result.wip.get('in_flight', '?')}/{result.wip.get('limit', '?')} in flight. "
-            f"Track it on the dashboard; the result lands on an `ai-team/*` branch."
-        )
-    else:
-        lines.append(f"⏸️ {result.detail}")
-    if result.criteria_source == "manager":
-        lines.append("The Manager drafted its acceptance criteria — `/ticket "
-                     f"{result.ticket_id}` shows them.")
-    if result.warning:
-        lines.append(f"⚠️ {result.warning}")
-    return "\n".join(lines)
+    def _option(token: str) -> tuple[str, str] | None:
+        key, sep, value = token.partition(":")
+        return (key.lower(), value) if sep and key.lower() in names else None
 
+    if not slashed and not any(_option(t) for t in tokens[1:]):
+        return None
 
-# ── Confirm card ────────────────────────────────────────────────────────────────
-class ConfirmView(discord.ui.View):
-    def __init__(self, cfg: dict, task: str):
-        super().__init__(timeout=300)
-        self._cfg = cfg
-        self._task = task
-
-    @discord.ui.button(label="🚀 Run it", style=discord.ButtonStyle.success)
-    async def run(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            await interaction.response.defer()
-            for item in self.children:
-                item.disabled = True
-            await interaction.edit_original_response(
-                content="⏳ Filing a ticket with eng-crew...", view=self
-            )
-            self.stop()
-            actor = str(getattr(interaction.user, "name", None) or interaction.user)
-            loop = asyncio.get_running_loop()
-            reply = await loop.run_in_executor(
-                bot.executor, task_reply, self._cfg, self._task, actor
-            )
-            await interaction.channel.send(reply)
-        except Exception as e:
-            try:
-                await interaction.edit_original_response(content=f"❌ Error: {e}", view=None)
-            except Exception:
-                pass
-
-    @discord.ui.button(label="❌ Cancel", style=discord.ButtonStyle.danger)
-    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        try:
-            await interaction.response.edit_message(content="❌ Cancelled.", view=None)
-        except Exception:
-            await interaction.response.send_message("❌ Cancelled.", ephemeral=True)
-        self.stop()
-
-
-async def _post_confirm(target, projects: dict, project_key: str, task: str) -> None:
-    """Post a Run/Cancel confirmation card. `target` is a Message or Interaction-like."""
-    if project_key not in projects:
-        keys = ", ".join(f"`{k}`" for k in projects) or "none configured"
-        await target.reply(f"❓ Unknown project `{project_key}`. Available: {keys}")
-        return
-    cfg = projects[project_key]
-    embed = discord.Embed(
-        title=f"📋 Task — {cfg.get('name', project_key)}",
-        description=f"**Task:** {task}\n\n**Project:** `{cfg['path']}`",
-        color=discord.Color.blue(),
+    values: dict[str, str] = {}
+    current = None
+    for token in tokens[1:]:
+        option = _option(token)
+        if option:
+            current = option[0]
+            values[current] = option[1]
+            continue
+        free = next((n for n in names if n not in values), None)
+        if free is not None:
+            current = free
+            values[free] = token
+        elif current is not None:
+            values[current] = f"{values[current]} {token}"
+    filled = _command_text(command.name, values, params)
+    return (
+        f"⌨️ That is the `/{command.name}` slash command typed as text, so I did "
+        f"not run it, and nothing was filed or built. Type `/` and pick "
+        f"**/{command.name}** from Discord's menu:\n`{filled}`"
     )
-    embed.set_footer(text="Files a ticket and builds it on an isolated ai-team/* branch, with review and a budget.")
-    await target.reply(embed=embed, view=ConfirmView(cfg, task))
+
+
+# ── Explicit ticket actions ─────────────────────────────────────────────────────
+def retry_reply(ticket_id: int, build: bool, actor: str, settings: Any = None) -> str:
+    """Put a rejected ticket back in `ready`, and build it only when asked.
+
+    `/retry ticket_id:<id> build:true` is one of the two commands that start a
+    build from Discord (the other is `/build`). Without `build:true` the ticket
+    waits in `ready` for `/build` or for autopilot.
+    """
+    from . import tickets, tracker
+
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        return f"❌ No ticket #{ticket_id}."
+    status = ticket.get("status") or tickets.BACKLOG
+    if status != tickets.REJECTED:
+        return (f"❌ #{ticket_id} is {status.replace('_', ' ')}, not rejected — "
+                f"there is nothing to retry. `/build ticket_id:{ticket_id}` builds "
+                f"a ticket that is waiting.")
+    if build:
+        return build_reply(ticket_id, actor, settings)
+    try:
+        tickets.move(ticket_id, tickets.READY, actor, "retry requested", settings=settings)
+    except tickets.TransitionRefused as exc:
+        return f"❌ {exc}"
+    return (f"📋 #{ticket_id} is back in **ready**. Nothing was built: "
+            f"`/build ticket_id:{ticket_id}` builds it, or autopilot pulls it.")
+
+
+#: Where a person may move a ticket from Discord. In-flight statuses belong to a
+#: build, and `done` to the review; neither is a person's move to make here.
+MOVE_STATUSES = ("backlog", "ready", "rejected", "shipped")
+
+
+def move_reply(ticket_id: int, status: str, actor: str, settings: Any = None) -> str:
+    """Move a ticket, credited to the person. Starts no build."""
+    from . import tickets, tracker
+
+    wanted = (status or "").strip().lower()
+    if wanted not in MOVE_STATUSES:
+        return f"❓ `{status}` is not one of: " + ", ".join(f"`{s}`" for s in MOVE_STATUSES)
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        return f"❌ No ticket #{ticket_id}."
+    before = ticket.get("status") or tickets.BACKLOG
+    try:
+        tickets.move(ticket_id, wanted, actor, "moved from Discord", settings=settings)
+    except tickets.TransitionRefused as exc:
+        return f"❌ {exc}"
+    return f"✅ #{ticket_id}: {before.replace('_', ' ')} → **{wanted}**. Nothing was built."
+
+
+def budget_reply(ticket_id: int, amount: float | None, actor: str,
+                 settings: Any = None) -> str:
+    """Show or change a ticket's budget, as `eng-crew budget` does. Starts no build."""
+    from . import budget as budget_mod
+
+    if amount is not None and amount < 0:
+        return "❌ A budget cannot be negative."
+    state = (budget_mod.set_budget(ticket_id, amount, actor, settings=settings)
+             if amount is not None else budget_mod.status(ticket_id, settings))
+    if not state:
+        return f"❌ No ticket #{ticket_id}."
+    line = (f"💰 #{ticket_id}: ${state['spent_usd']:.2f} spent of "
+            f"${state['budget_usd']:.2f} (${state['remaining_usd']:.2f} left).")
+    if amount is not None:
+        line += " Nothing was built."
+    return line
 
 
 # ── Ideation mode (grounded manager) ────────────────────────────────────────────
@@ -461,6 +527,60 @@ class IdeateBuildView(discord.ui.View):
         self.stop()
 
 
+def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
+    desc = prop.get("description") or prop["title"]
+    criteria = prop.get("acceptance_criteria") or []
+    if criteria:
+        desc += "\n\n**Acceptance criteria**\n" + "\n".join(f"• {c}" for c in criteria)
+    else:
+        from .manager import MISSING_CRITERIA_WARNING
+
+        desc += f"\n\n⚠️ {MISSING_CRITERIA_WARNING}"
+    if prop.get("rationale"):
+        desc += f"\n\n*{prop['rationale']}*"
+    embed = discord.Embed(
+        title=f"📋 Ticket: {prop['title']}"[:256],
+        description=desc[:4000],
+        color=discord.Color.purple(),
+    )
+    embed.set_footer(text="Adding it files a backlog ticket. Nothing is built until "
+                          "somebody moves it to ready and runs /build, or autopilot pulls it.")
+    return embed
+
+
+async def _post_manager_reply(send: Any, cfg: dict[str, Any], reply: Any) -> None:
+    """Post what the Manager said, and a ticket card only when it drafted one.
+
+    ``send`` is ``channel.send`` or ``interaction.followup.send``. The card is
+    :class:`IdeateBuildView`: it files a backlog ticket and builds nothing.
+    """
+    body = reply.reply or "(no response)"
+    for chunk in [body[i:i + 1900] for i in range(0, len(body), 1900)]:
+        await send(chunk)
+    prop = reply.proposal
+    if prop and prop.get("title"):
+        await send(embed=_proposal_embed(prop), view=IdeateBuildView(cfg, prop))
+
+
+async def _handle_directive(message: Any, cfg: dict[str, Any], task: str) -> None:
+    """A directive goes to the Manager first. Read-only: it can only show a card."""
+    from . import dispatch as _orient
+    from . import manager
+
+    loop = asyncio.get_running_loop()
+
+    def _call() -> Any:
+        return manager.assess(task, cfg["path"], _orient._orientation(cfg["path"]))
+
+    async with message.channel.typing():
+        try:
+            reply = await loop.run_in_executor(bot.executor, _call)
+        except Exception as e:
+            await message.reply(f"❌ Manager error: {e}")
+            return
+    await _post_manager_reply(message.channel.send, cfg, reply)
+
+
 async def _handle_discuss(message, text: str, project) -> None:
     """Answer a question. Read-only; nothing here can start a build."""
     from . import discuss as discuss_mod
@@ -512,29 +632,7 @@ async def _handle_ideate(message: discord.Message, text: str) -> None:
 
     history.append({"role": "user", "content": text})
     history.append({"role": "assistant", "content": reply.reply})
-
-    body = reply.reply or "(no response)"
-    for chunk in [body[i:i + 1900] for i in range(0, len(body), 1900)]:
-        await message.channel.send(chunk)
-
-    if reply.proposal and reply.proposal.get("title"):
-        prop = reply.proposal
-        desc = prop.get("description") or prop["title"]
-        criteria = prop.get("acceptance_criteria") or []
-        if criteria:
-            desc += "\n\n**Acceptance criteria**\n" + "\n".join(f"• {c}" for c in criteria)
-        else:
-            from .manager import MISSING_CRITERIA_WARNING
-
-            desc += f"\n\n⚠️ {MISSING_CRITERIA_WARNING}"
-        if prop.get("rationale"):
-            desc += f"\n\n*{prop['rationale']}*"
-        embed = discord.Embed(
-            title=f"📋 Ticket: {prop['title']}"[:256],
-            description=desc[:4000],
-            color=discord.Color.purple(),
-        )
-        await message.channel.send(embed=embed, view=IdeateBuildView(cfg, prop))
+    await _post_manager_reply(message.channel.send, cfg, reply)
 
 
 # ── Tracker views (read-only) ───────────────────────────────────────────────────
@@ -807,7 +905,7 @@ class EngCrewBot(discord.Client):
             print(f"[discord_bot] autopilot poller not started: {e}", file=sys.stderr)
         print(f"[discord_bot] Logged in as {self.user} (id: {self.user.id})")
         print("[discord_bot] Slash commands synced. Ready.")
-        print("[discord_bot] @mention or DM to talk. Name a project + a directive to build.")
+        print("[discord_bot] @mention or DM to talk. Chat never builds: use /build.")
 
     async def on_message(self, message: discord.Message):
         if message.author.bot:
@@ -822,11 +920,18 @@ class EngCrewBot(discord.Client):
             content = content.replace(f"<@{m.id}>", "").replace(f"<@!{m.id}>", "")
         content = content.strip()
 
+        # A slash command typed as text is that command. It goes nowhere else —
+        # not to the Manager, not to discussion, not to dispatch.
+        redirect = slash_command_reply(content)
+        if redirect:
+            await message.reply(redirect)
+            return
+
         # Ideation mode: route everything to the grounded manager.
         cid = message.channel.id
         if cid in _ideate_mode and cid in _ideate_project:
             if not content:
-                await message.reply("Describe an idea, or use `/task` for direct dispatch / `/endideate` to exit.")
+                await message.reply("Describe an idea, or use `/endideate` to exit.")
                 return
             await _handle_ideate(message, content)
             return
@@ -834,10 +939,12 @@ class EngCrewBot(discord.Client):
         projects = load_projects()
         if not content:
             await message.reply(
-                "Ask me anything, or name a project and describe a task to build, "
-                "e.g. `resolvemind add a logout button`. Projects: "
+                "Ask me anything, or name a project and describe a change, "
+                "e.g. `resolvemind add a logout button`, and the Manager writes "
+                "it up. Projects: "
                 + (", ".join(f"`{k}`" for k in projects) or "none configured")
-                + "\nOr use `/task` to dispatch, `/backlog` to see a project's tickets."
+                + "\nChat builds nothing: `/build` builds a ticket, `/backlog` "
+                  "shows a project's tickets."
             )
             return
 
@@ -862,27 +969,39 @@ class EngCrewBot(discord.Client):
         if not task:
             await message.reply(f"What should I do on **{projects[matched]['name']}**?")
             return
-        await _post_confirm(message, projects, matched, task)
+        # The Manager decides what the directive needs. It can show a ticket
+        # card; nothing on this path can start a build.
+        await _handle_directive(message, projects[matched], task)
 
 
 bot = EngCrewBot()
 
 
-@bot.tree.command(name="task", description="Dispatch a task to the eng-crew engineering team")
+@bot.tree.command(name="task",
+                  description="Ask the Manager to write a task up as a ticket (builds nothing)")
 @app_commands.describe(project="Project alias (see /projects)", task="What to build or fix")
 async def cmd_task(interaction: discord.Interaction, project: str, task: str):
+    """The Manager decides what the task needs, and shows a ticket card only for code."""
     projects = load_projects()
     if project not in projects:
         await interaction.response.send_message(_unknown_project(project, projects), ephemeral=True)
         return
     cfg = projects[project]
-    embed = discord.Embed(
-        title=f"📋 Task — {cfg.get('name', project)}",
-        description=f"**Task:** {task}\n\n**Project:** `{cfg['path']}`",
-        color=discord.Color.blue(),
-    )
-    embed.set_footer(text="Files a ticket and builds it on an isolated ai-team/* branch, with review and a budget.")
-    await interaction.response.send_message(embed=embed, view=ConfirmView(cfg, task))
+    await interaction.response.defer()
+    loop = asyncio.get_running_loop()
+
+    def _call() -> Any:
+        from . import dispatch as _orient
+        from . import manager
+
+        return manager.assess(task, cfg["path"], _orient._orientation(cfg["path"]))
+
+    try:
+        reply = await loop.run_in_executor(bot.executor, _call)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Manager error: {e}")
+        return
+    await _post_manager_reply(interaction.followup.send, cfg, reply)
 
 
 @bot.tree.command(name="backlog", description="Show a project's ticket tracker")
@@ -1032,6 +1151,55 @@ async def cmd_build(interaction: discord.Interaction, ticket_id: int):
     actor = str(getattr(interaction.user, "name", None) or interaction.user)
     try:
         message = await loop.run_in_executor(bot.executor, build_reply, ticket_id, actor)
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(message[:2000])
+
+
+@bot.tree.command(name="retry",
+                  description="Put a rejected ticket back in ready; build:true builds it")
+@app_commands.describe(ticket_id="Ticket ID — a rejected one",
+                       build="Build it now as well (default: no, it waits in ready)")
+async def cmd_retry(interaction: discord.Interaction, ticket_id: int,
+                    build: bool = False) -> None:
+    loop = asyncio.get_running_loop()
+    await interaction.response.defer()
+    actor = str(getattr(interaction.user, "name", None) or interaction.user)
+    try:
+        message = await loop.run_in_executor(
+            bot.executor, retry_reply, ticket_id, bool(build), actor)
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(message[:2000])
+
+
+@bot.tree.command(name="move", description="Move a ticket to backlog, ready, rejected or shipped")
+@app_commands.describe(ticket_id="Ticket ID (see /backlog)", status="Where it goes")
+@app_commands.choices(status=[app_commands.Choice(name=s, value=s) for s in MOVE_STATUSES])
+async def cmd_move(interaction: discord.Interaction, ticket_id: int, status: str) -> None:
+    loop = asyncio.get_running_loop()
+    await interaction.response.defer()
+    actor = str(getattr(interaction.user, "name", None) or interaction.user)
+    try:
+        message = await loop.run_in_executor(bot.executor, move_reply, ticket_id, status, actor)
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    await interaction.followup.send(message[:2000])
+
+
+@bot.tree.command(name="budget", description="Show or change a ticket's budget")
+@app_commands.describe(ticket_id="Ticket ID (see /backlog)",
+                       amount="New budget in USD. Leave empty to see the spend.")
+async def cmd_budget(interaction: discord.Interaction, ticket_id: int,
+                     amount: float | None = None) -> None:
+    loop = asyncio.get_running_loop()
+    await interaction.response.defer()
+    actor = str(getattr(interaction.user, "name", None) or interaction.user)
+    try:
+        message = await loop.run_in_executor(bot.executor, budget_reply, ticket_id, amount, actor)
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return
@@ -1223,10 +1391,10 @@ async def cmd_endideate(interaction: discord.Interaction):
 
         loop.run_in_executor(bot.executor, _remember)
         await interaction.response.send_message(
-            "Exited ideation mode — I'll remember what we discussed. Back to direct dispatch."
+            "Exited ideation mode — I'll remember what we discussed. Back to chat."
         )
     else:
-        await interaction.response.send_message("Exited ideation mode. Back to direct dispatch.")
+        await interaction.response.send_message("Exited ideation mode. Back to chat.")
 
 
 def main() -> None:

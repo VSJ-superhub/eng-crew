@@ -162,6 +162,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   <ticket_id>`. It files nothing: approving a `backlog` ticket to `ready` is
   credited to the person who asked, and everything after that is the path the
   dashboard and the CLI take, under the same lifecycle, WIP limit and budget.
+- Discord chat never builds (`eng_crew/discord_bot.py`). A message that starts
+  with a bot slash command — `/autopilot project:eng-crew state:on` typed as
+  text — is answered with that command, filled in from the text, and goes to
+  neither the Manager nor dispatch. A directive naming a project, and `/task`,
+  go to the Manager (`manager.assess`), which first decides whether the request
+  needs a code change: an operation an existing command does (autopilot,
+  budget, retry, build, ship, move a ticket — `manager.operation_command`
+  recognises these from the text before any model is asked) is answered with
+  that command, behaviour that already exists with where it is, and only code
+  gets a ticket card, which files a `backlog` ticket. There is no one-click Run
+  card. A build starts only from `/build`, `/retry ... build:true`, or
+  autopilot on a ticket a person moved to `ready`; `/move` and `/budget` start
+  none. `dispatch_task` refuses a task that is an operation, filing nothing.
+  This is what turned the text above into tickets #100874 and #100876.
 - The tracker is readable from Discord as well as the dashboard: `/backlog
   <project>` renders the WIP count, a tally per status and the tickets grouped
   in lifecycle order, and `/ticket <id>` renders one ticket in full — criteria,
