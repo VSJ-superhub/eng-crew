@@ -35,7 +35,7 @@ thing that hangs off the same recognition rather than off the push:
 person" is worked out once, here, for every surface; it is the right place both
 to push that fact and to have it read for them, so :func:`ticket_event` asks
 triage for a diagnosis before composing the message and carries the category
-and suggested next step into it. Triage is off by default and best-effort in
+and suggested next step into it. Triage is on by default and best-effort in
 exactly the way a push is: it cannot delay a transition past its own timeout,
 and it cannot fail one at all.
 """

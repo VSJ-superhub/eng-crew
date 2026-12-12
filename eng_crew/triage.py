@@ -20,9 +20,9 @@ Four properties keep it from becoming another thing that can break a build:
     ``ticket_events`` note credited to :data:`ACTOR`, with the ticket's status
     unchanged on both sides. Deciding what to do about a failure stays a
     person's call; triage only shortens the reading.
-  - **It is off by default** (``ENG_CREW_TRIAGE_ENABLED``). With it off nothing
-    here runs, nothing is recorded, and no model is called — behaviour is
-    exactly what it was. ``eng-crew triage <id>`` is the exception: a person
+  - **It is on by default**, and ``ENG_CREW_TRIAGE_ENABLED=false`` turns it
+    off. With it off nothing here runs, nothing is recorded, and no model is
+    called. ``eng-crew triage <id>`` is the exception: a person
     asking directly gets an answer whether or not the automatic hook is on.
   - **It is best-effort, and a non-answer is not a verdict.** A model that
     cannot be reached, errors, returns nothing or returns something
@@ -161,8 +161,8 @@ def _settings(settings: Any = None) -> Any:
 
 
 def enabled(settings: Any = None) -> bool:
-    """Whether a failing ticket is triaged automatically. Off by default."""
-    return bool(getattr(_settings(settings), "triage_enabled", False))
+    """Whether a failing ticket is triaged automatically. On by default."""
+    return bool(getattr(_settings(settings), "triage_enabled", True))
 
 
 def max_log_chars(settings: Any = None) -> int:
