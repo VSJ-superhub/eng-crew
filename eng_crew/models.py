@@ -49,6 +49,31 @@ CLAUDE_MODELS: tuple[str, ...] = (
     OPUS_5, OPUS_4_7, SONNET_5, SONNET_4_6, HAIKU_4_5, HAIKU_4_5_DATED,
 )
 
+#: The shape of a current Claude model id: ``claude-<family>-<major>[-<minor>]``
+#: with an optional dated snapshot suffix. Old ids that put the version before
+#: the family (``claude-3-7-sonnet-…``) do not match and have no version here.
+_CLAUDE_ID = re.compile(
+    r"^claude-(?P<family>[a-z]+)-(?P<major>\d+)"
+    r"(?:-(?P<minor>\d{1,2}))?(?:-(?P<date>\d{8}))?$"
+)
+
+
+def version_of(model: str) -> tuple[str, tuple[int, int]] | None:
+    """A Claude model's family and ``(major, minor)`` version, or ``None``.
+
+    ``claude-opus-5-5`` is ``("opus", (5, 5))``, ``claude-opus-5`` is
+    ``("opus", (5, 0))`` and a dated snapshot has the version of its alias.
+    An id that is not a Claude id of this shape has no version.
+    """
+    match = _CLAUDE_ID.match(str(model or "").strip())
+    if not match:
+        return None
+    return (
+        match.group("family"),
+        (int(match.group("major")), int(match.group("minor") or 0)),
+    )
+
+
 # --- Prices -----------------------------------------------------------------
 #: USD per million tokens. ``cache_read`` and ``cache_write`` are the published
 #: rates where Anthropic gives one, and otherwise the standard 0.1x / 1.25x of
