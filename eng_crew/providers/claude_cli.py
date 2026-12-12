@@ -79,9 +79,17 @@ def _extra_mcp_servers(cwd: str) -> dict:
         return {}
 
 
-def _cli_env() -> dict[str, str]:
-    """Parent env minus the auth vars that shadow the CLI's own credentials."""
-    return {k: v for k, v in os.environ.items() if k not in _AUTH_VARS_TO_STRIP}
+def _cli_env(cwd: str = ".") -> dict[str, str]:
+    """Parent env minus the auth vars that shadow the CLI's own credentials,
+    with eng-crew's data directory pointed at a scratch one for this session.
+
+    The parent's ENG_CREW_DATA_DIR names the live tracker; a builder that ran
+    eng-crew — or eng-crew's own tests, when eng-crew is the target — would
+    otherwise read and write it. See eng_crew.hooks.session_env.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _AUTH_VARS_TO_STRIP}
+    env.update(hooks.session_env(cwd or "."))
+    return env
 
 
 def _feed(stdin, text: str) -> None:
@@ -451,7 +459,7 @@ class ClaudeCLIProvider(Provider):
             errors="replace",
             bufsize=1,
             cwd=cwd,
-            env=_cli_env(),
+            env=_cli_env(cwd),
         )
         # Written from a thread so a large prompt cannot deadlock against a
         # full stdout pipe.

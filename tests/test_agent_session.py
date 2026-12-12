@@ -18,7 +18,12 @@ that same file from the session's working directory pays for it twice.
 """
 from __future__ import annotations
 
+import io
 import json
+import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -463,3 +468,236 @@ def test_unreadable_hook_input_is_not_a_crash(
 ) -> None:
     assert hooks.main(["compact"], stdin_payload="{not json") == 0
     assert hooks.main(["guard"], stdin_payload="{not json") == hooks.BLOCK_EXIT_CODE
+
+
+# --- a build cannot reach the live eng-crew tracker ----------------------
+#
+# Run 100427 switched autopilot on in the live tracker from inside its build:
+# the guard stopped file edits outside the worktree, but nothing stopped a
+# command that opened the live tracking.db. So a build session runs with
+# eng-crew's data directory pointed at a scratch directory of its own, and the
+# guard refuses a command that names the live one.
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_RESULT_LINE = json.dumps({
+    "type": "result", "subtype": "success", "result": "ok", "session_id": "sess",
+    "usage": {"input_tokens": 1, "output_tokens": 1}, "total_cost_usd": 0.0,
+})
+
+
+class _FakeProc:
+    """A finished Claude CLI process: one result event, nothing on stderr."""
+
+    def __init__(self) -> None:
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO(_RESULT_LINE + "\n")
+        self.stderr = io.StringIO()
+        self.returncode = 0
+
+    def wait(self) -> int:
+        return 0
+
+
+Launch = list[tuple[list[str], dict[str, str]]]
+
+
+@pytest.fixture
+def launches(monkeypatch: pytest.MonkeyPatch) -> Launch:
+    """The argv and the environment of every Claude CLI process started."""
+    seen: Launch = []
+    real_popen = subprocess.Popen
+
+    def fake_popen(cmd: Any, **kwargs: Any) -> Any:
+        if not isinstance(cmd, list) or cmd[:1] != ["claude"]:
+            return real_popen(cmd, **kwargs)  # git, python: not the CLI
+        env = kwargs.get("env")
+        seen.append((list(cmd), dict(os.environ if env is None else env)))
+        return _FakeProc()
+
+    monkeypatch.setattr("eng_crew.providers.claude_cli.subprocess.Popen", fake_popen)
+    return seen
+
+
+def run_builder(project: Path) -> None:
+    SingleAgentEngineer(Settings()).run(cast(TeamState, {
+        "raw_task": TASK_WITH_CRITERIA, "project_path": str(project), "run_id": 0,
+        "base_branch": "ai-team/earlier",
+    }))
+
+
+def run_repair(project: Path) -> None:
+    VerifierAgent(Settings())._repair(
+        cast(TeamState, {"raw_task": TASK_WITH_CRITERIA, "project_path": str(project),
+                         "base_branch": "ai-team/earlier"}),
+        _FailedVerification(), 0, 1,
+    )
+
+
+BUILD_SESSIONS: dict[str, Callable[[Path], None]] = {
+    "builder": run_builder,
+    "repair": run_repair,
+}
+
+
+def tracker_seen_by(env: dict[str, str], cwd: Path) -> Path:
+    """The tracking.db eng-crew opens when a session's command runs it."""
+    proc = subprocess.run(
+        [sys.executable, "-c", "from eng_crew import config; print(config.DB_PATH)"],
+        env={**env, "PYTHONPATH": str(REPO_ROOT)}, cwd=cwd,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return Path(proc.stdout.strip().splitlines()[-1]).resolve()
+
+
+def inside(root: Path, path: Path) -> bool:
+    return path.resolve() == root.resolve() or root.resolve() in path.resolve().parents
+
+
+def session_of(cmd: list[str]) -> dict[str, Any]:
+    """What the session's own guard knows about it: the file its hook reads."""
+    command = hook_entries(settings_of(cmd), "PreToolUse")[0]["hooks"][0]["command"]
+    match = re.search(r'--session "([^"]+)"', command)
+    assert match, command
+    session: dict[str, Any] = json.loads(Path(match.group(1)).read_text(encoding="utf-8"))
+    return session
+
+
+def guard_says(session: dict[str, Any], command: str) -> str | None:
+    return hooks.guard_decision(
+        {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+         "tool_input": {"command": command}, "cwd": session["work_dir"]},
+        session,
+    )
+
+
+@pytest.mark.parametrize("role", sorted(BUILD_SESSIONS))
+def test_a_build_session_points_eng_crews_data_dir_at_a_scratch_directory(
+    role: str, launches: Launch, data_dir: Path, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The live process runs with its data directory named in its environment,
+    # which every child inherits unless the session is given another.
+    monkeypatch.setenv("ENG_CREW_DATA_DIR", str(data_dir))
+    project = tmp_path / "someones-project"
+    project.mkdir()
+    other = tmp_path / "another-run"
+    other.mkdir()
+
+    BUILD_SESSIONS[role](project)
+    BUILD_SESSIONS[role](other)
+    (_, env), (_, other_env) = launches[-2], launches[-1]
+
+    scratch = Path(env["ENG_CREW_DATA_DIR"])
+    assert scratch.is_dir(), f"the {role} session's data directory does not exist"
+    assert not inside(data_dir, scratch) and not inside(scratch, data_dir), (
+        f"the {role} session's data directory is the live one: {scratch}"
+    )
+    assert Path(other_env["ENG_CREW_DATA_DIR"]).resolve() != scratch.resolve(), (
+        "two runs share one scratch data directory"
+    )
+
+    db = tracker_seen_by(env, project)
+    assert inside(scratch, db), f"a command in the {role} session opens {db}"
+    assert not inside(data_dir, db), f"a command in the {role} session opens the live {db}"
+
+
+def _msys(path: str) -> str:
+    """C:\\x\\y spelled the way Git Bash spells it: /c/x/y."""
+    p = path.replace("\\", "/")
+    return f"/{p[0].lower()}{p[2:]}" if len(p) > 1 and p[1] == ":" else p
+
+
+LIVE_TRACKER_COMMANDS = [
+    'sqlite3 "{db}" "UPDATE projects SET autopilot_enabled=1 WHERE id=10"',
+    "python -c \"import sqlite3; sqlite3.connect(r'{db}').execute('select 1')\"",
+    "sqlite3 {db_fwd} .tables",
+    "sqlite3 {db_msys} .tables",
+    "sqlite3 {db_rel} .tables",
+    "cp {db} backup.db",
+    "ls {data}",
+    "ENG_CREW_DATA_DIR={data} eng-crew autopilot . on",
+    "$env:ENG_CREW_DATA_DIR='{data}'; eng-crew autopilot . on",
+]
+
+
+@pytest.mark.parametrize("template", LIVE_TRACKER_COMMANDS)
+def test_the_guard_blocks_a_command_that_names_the_live_tracker(
+    template: str, launches: Launch, data_dir: Path, tmp_path: Path,
+) -> None:
+    project = tmp_path / "worktree"
+    project.mkdir()
+    run_builder(project)
+    cmd, _ = launches[-1]
+    session = session_of(cmd)
+
+    db = str(data_dir / "tracking.db")
+    command = template.format(
+        db=db, db_fwd=db.replace("\\", "/"), db_msys=_msys(db),
+        db_rel=os.path.relpath(db, project), data=str(data_dir),
+    )
+    reason = guard_says(session, command)
+    assert reason, f"the guard allowed {command!r}"
+    assert "live" in reason.lower() and "data directory" in reason.lower(), (
+        f"the agent is not told why: {reason!r}"
+    )
+
+
+def test_the_guard_leaves_the_sessions_own_scratch_tracker_alone(
+    launches: Launch, tmp_path: Path,
+) -> None:
+    project = tmp_path / "worktree"
+    project.mkdir()
+    run_builder(project)
+    cmd, env = launches[-1]
+    session = session_of(cmd)
+    scratch_db = str(Path(env["ENG_CREW_DATA_DIR"]) / "tracking.db")
+    for command in (f'sqlite3 "{scratch_db}" .tables', "eng-crew autopilot . on",
+                    "echo $ENG_CREW_DATA_DIR", "pytest -q"):
+        assert guard_says(session, command) is None, f"the guard blocked {command!r}"
+
+
+def test_a_build_of_eng_crew_itself_cannot_reach_the_live_tracker(
+    launches: Launch, data_dir: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The target is this repository: a source checkout of eng-crew, whose
+    own config would otherwise read the live process's data directory."""
+    monkeypatch.setenv("ENG_CREW_DATA_DIR", str(data_dir))
+    run_builder(REPO_ROOT)
+    cmd, env = launches[-1]
+
+    db = tracker_seen_by(env, REPO_ROOT)
+    assert not inside(data_dir, db), f"eng-crew's own tests in the build open the live {db}"
+    assert inside(Path(env["ENG_CREW_DATA_DIR"]), db)
+
+    reason = guard_says(session_of(cmd), f'sqlite3 "{data_dir / "tracking.db"}" .tables')
+    assert reason and "live" in reason.lower()
+
+
+def test_the_live_tracker_inside_the_working_directory_is_still_refused(
+    launches: Launch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """eng-crew building itself in its own checkout: the live data directory is
+    `.eng-crew/` inside the session's working directory, so "inside the
+    worktree" must not be what lets a call through."""
+    checkout = tmp_path / "eng-crew"
+    live = checkout / ".eng-crew"
+    live.mkdir(parents=True)
+    monkeypatch.setattr("eng_crew.config.DATA_DIR", live)
+    run_builder(checkout)
+    session = session_of(launches[-1][0])
+
+    for command in ('sqlite3 .eng-crew/tracking.db "UPDATE projects SET autopilot_enabled=1"',
+                    "python -c \"import sqlite3; sqlite3.connect('.eng-crew/tracking.db')\"",
+                    "cd src && sqlite3 ../.eng-crew/tracking.db .tables"):
+        reason = guard_says(session, command)
+        assert reason and "data directory" in reason.lower(), f"allowed {command!r}"
+
+    reason = hooks.guard_decision(
+        {"tool_name": "Write", "cwd": str(checkout),
+         "tool_input": {"file_path": str(live / "tracking.db"), "content": "x"}},
+        session,
+    )
+    assert reason and "data directory" in reason.lower()
+    assert guard_says(session, "pytest -q") is None
