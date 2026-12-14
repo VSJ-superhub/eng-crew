@@ -11,6 +11,7 @@ import Ideate from './pages/Ideate'
 import Stacks from './pages/Stacks'
 import Review from './pages/Review'
 import Health from './pages/Health'
+import Console from './pages/Console'
 
 interface ErrorBoundaryState {
   hasError: boolean
@@ -68,6 +69,7 @@ export default function App() {
             <Route path='stacks' element={<Stacks />} />
             <Route path='review' element={<Review />} />
             <Route path='health' element={<Health />} />
+            <Route path='console' element={<Console />} />
           </Route>
         </Routes>
       </BrowserRouter>

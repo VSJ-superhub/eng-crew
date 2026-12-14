@@ -185,6 +185,19 @@ class Settings(BaseSettings):
     # not dispatch, plan or build other eng-crew work (eng_crew/mcp_policy.py).
     agent_mcp_servers: str = ""
 
+    # --- Console (off by default) ---
+    # A live Claude Code session driven from the dashboard's Console page
+    # (eng_crew/console.py). It asks in the chat before every tool its
+    # permission rules do not allow; an unanswered request is denied after the
+    # timeout. Each session may spend up to the cap (0 = no cap); a session at
+    # it starts no new turn.
+    console_enabled: bool = False
+    console_permission_timeout_seconds: float = 300.0
+    console_session_cap_usd: float = 5.0
+    console_model: str = models.SONNET
+    console_effort: str = models.DEFAULT_EFFORT
+    console_max_turns: int = 50
+
     # --- Verification gate ---
     # Runs the project's own tests/build after the agent tiers and decides the
     # run's final status. Disable only for a project with no runnable checks.

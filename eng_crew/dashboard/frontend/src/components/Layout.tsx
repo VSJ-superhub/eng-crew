@@ -7,6 +7,7 @@ import { getStacks, getAwaitingApproval, getAwaitingSubtaskReview, getBacklog } 
 const NAV = [
   { to: '/', label: 'Dashboard', exact: true },
   { to: '/ideate', label: 'Ideate', exact: false },
+  { to: '/console', label: 'Console', exact: false },
   { to: '/backlog', label: 'Tickets', exact: false },
   { to: '/projects', label: 'Projects', exact: false },
   { to: '/review', label: 'Review', exact: false },
