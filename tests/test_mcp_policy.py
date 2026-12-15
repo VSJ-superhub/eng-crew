@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -20,6 +21,7 @@ from eng_crew.agents.single_agent import SingleAgentEngineer
 from eng_crew.agents.verifier import VerifierAgent
 from eng_crew.config import Settings
 from eng_crew.providers.claude_cli import ClaudeCLIProvider
+from eng_crew.state import TeamState
 
 ENG_CREW_SERVER = "project-starter"
 A_USER_SERVER = "weather"
@@ -68,14 +70,14 @@ def _failed_verification():
 
 def builder_cmd(cmds) -> list[str]:
     SingleAgentEngineer(Settings()).run(
-        {"raw_task": "add a thing", "project_path": ".", "run_id": 0}
+        cast(TeamState, {"raw_task": "add a thing", "project_path": ".", "run_id": 0})
     )
     return cmds[-1]
 
 
 def repair_cmd(cmds) -> list[str]:
     VerifierAgent(Settings())._repair(
-        {"raw_task": "add a thing", "project_path": "."},
+        cast(TeamState, {"raw_task": "add a thing", "project_path": "."}),
         _failed_verification(), 0, 1,
     )
     return cmds[-1]
