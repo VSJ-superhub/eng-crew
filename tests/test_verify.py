@@ -503,6 +503,25 @@ def test_new_findings_keeps_a_second_copy_of_an_existing_violation():
     assert verify.new_findings(after, before) == ["app/x.py:11: E999 bad line"]
 
 
+def test_new_findings_does_not_count_a_lone_mypy_note_as_a_violation():
+    """A note whose error predates the run is a hint, not something it introduced."""
+    before = ['tests/t.py:5: error: Unexpected keyword argument "x" for "Settings"  [call-arg]']
+    after = [
+        'tests/t.py:9: error: Unexpected keyword argument "x" for "Settings"  [call-arg]',
+        'tests/t.py:227: note: "Settings" defined in "eng_crew.config"',
+    ]
+    assert verify.new_findings(after, before) == []
+
+
+def test_new_findings_keeps_the_notes_of_a_new_error():
+    before: list[str] = []
+    after = [
+        'app/x.py:3: error: Incompatible types  [assignment]',
+        'app/x.py:3: note: Revealed type is "int"',
+    ]
+    assert verify.new_findings(after, before) == after
+
+
 def _lint_repo() -> Path:
     import subprocess
 

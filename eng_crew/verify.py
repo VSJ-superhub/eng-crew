@@ -44,6 +44,9 @@ LINT = "lint"  # a Check.kind, alongside "test" and "build"
 # Line/column numbers inside a lint finding: noise when comparing against a
 # baseline, since an edit anywhere above a violation moves it.
 _NUMBERS = re.compile(r"\d+")
+#: A tool's hint attached to a finding, not a finding: mypy's
+#: ``file:12: note: "Settings" defined in ...``.
+_NOTE = re.compile(r":\d+(?::\d+)?: note: ")
 
 
 @dataclass
@@ -505,7 +508,17 @@ def new_findings(after: list[str], before: list[str]) -> list[str]:
             counts[key] -= 1
             continue
         fresh.append(line)
+    # A note explains an error; on its own it is not a violation. A note can
+    # look new while its error is old (the multiset matched the error but not
+    # every hint under it), so a run is held only to fresh errors, and their
+    # notes ride along with them.
+    if all(_is_note(line) for line in fresh):
+        return []
     return fresh
+
+
+def _is_note(line: str) -> bool:
+    return bool(_NOTE.search(line))
 
 
 def cap_findings(findings: list[str], max_chars: int = MAX_CHECK_OUTPUT) -> str:
@@ -617,7 +630,7 @@ def run_lint_check(
         return dataclasses.replace(result, output=result.output[:MAX_CHECK_OUTPUT])
 
     own = [line for line in result.output.splitlines() if _blames(line, relevant)]
-    if not own:
+    if all(_is_note(line) for line in own):
         return dataclasses.replace(
             result,
             status=SKIPPED,
