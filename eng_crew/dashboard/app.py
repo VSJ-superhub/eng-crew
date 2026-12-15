@@ -4,14 +4,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 # Mark this process as the dashboard so runs launched here use dashboard HITL
 # (in-process events).
 os.environ["_DASHBOARD_PROCESS"] = "1"
 
-from .routers import intake, manager, projects, runs, system
+from .routers import console, intake, manager, projects, runs, system
 
 # ── Autopilot's periodic check ────────────────────────────────────────────────
 #
@@ -50,7 +50,7 @@ if os.path.isdir(_assets_dir):
 
 _SPA_INDEX = Path(os.path.dirname(__file__)) / "static" / "index.html"
 
-def _spa():
+def _spa() -> Response:
     if _SPA_INDEX.exists():
         return FileResponse(str(_SPA_INDEX))
     return HTMLResponse("<h1>Dashboard not built. Run: cd eng_crew/dashboard/frontend && npm run build</h1>", status_code=404)
@@ -62,6 +62,7 @@ app.include_router(intake.router)
 app.include_router(manager.router)
 app.include_router(projects.router)
 app.include_router(runs.router)
+app.include_router(console.router)
 
 # ── Pages (SPA catch-all) ─────────────────────────────────────────────────────
 
@@ -79,6 +80,12 @@ async def backlog_page(request: Request):
 
 @app.get("/projects", response_class=HTMLResponse)
 async def projects_page(request: Request):
+    return _spa()
+
+@app.get("/console", response_class=HTMLResponse)
+async def console_page(request: Request) -> Response:
+    # Served whether or not the Console is on: while it is off, the page is
+    # what tells you how to switch it on. Its API answers 404 until then.
     return _spa()
 
 @app.get("/intake", response_class=HTMLResponse)

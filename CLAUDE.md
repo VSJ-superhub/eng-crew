@@ -413,5 +413,41 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   the verdict, the cost and the builder's turns. It never moves an existing
   branch, never touches the ticket or its budget, and removes its worktree and
   branch afterwards, also when the build raises.
+- The **Console** (`eng_crew/console.py`, `dashboard/routers/console.py`) is a
+  live Claude Code session the user drives from the dashboard, in a registered
+  project. It is off unless `ENG_CREW_CONSOLE_ENABLED=true`; while off, its page
+  says how to switch it on and every `/api/console` endpoint answers 404 and
+  starts nothing. Unlike a build, it does not skip permissions: it runs with
+  `--permission-prompt-tool stdio`, and each `can_use_tool` request becomes a
+  card in the chat (the full command, or the file path and diff) with Allow
+  once, Always allow for this session and Deny with a reason the agent reads.
+  For a shell command, Always allow is scoped the way the Claude Code
+  terminal's "don't ask again" rules are (`console.always_rules`): the command
+  is split into its parts — on `;`, `&&`, `||`, `|`, newlines, and into each
+  `$(…)`, backtick and `(…)` subshell — and gets one rule per part, the program
+  (`pytest`) or, for git, npm, cargo, docker, gh and similar, the program and
+  its subcommand (`git status`) — both levels where there are two (`gh pr
+  view`, `npm run test`, `docker compose ps`). A later command is allowed by
+  the session only when every part is covered, and the card's label names
+  exactly what will be. Interpreters and shells (python, node, bash,
+  powershell…), commands run through env, sudo, xargs, eval or `find -exec`,
+  subcommands that change what a later allowed call runs (`git config`), and
+  any command the splitter cannot read with confidence get no Always allow —
+  only Allow once and Deny. Any other
+  tool's rule is the tool itself. The tool waits for the answer. Silence past
+  `ENG_CREW_CONSOLE_PERMISSION_TIMEOUT_SECONDS` is a denial, and a disconnect is
+  never an allow: the transcript is a list the browser reads and replays, so a
+  reload finds the same pending card. A card that a dashboard restart left
+  unanswered is closed as denied. The session follows the agent policy (explicit
+  MCP config with `--strict-mcp-config`, project settings only, the guard hook,
+  explicit `--effort`). Each turn's cost is shown, and a session at
+  `ENG_CREW_CONSOLE_SESSION_CAP_USD` starts no new turn. Every decision goes to
+  `<data dir>/console/permissions.jsonl`, readable on the page, and `.env`
+  values are redacted from that log and from the chat. The session's Claude
+  process starts without eng-crew's secrets (`console.session_env`): every
+  variable eng-crew's .env files define and every credential-named one is
+  removed, while PATH, home, temp, system and locale variables stay so the CLI
+  still uses its own login. `ENG_CREW_CONSOLE_ENV_ALLOWLIST` (empty by
+  default) lets named variables through. Builds' agents are not filtered.
 - Dashboard at configurable port (default 9000)
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini

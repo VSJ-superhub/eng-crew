@@ -134,6 +134,10 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_TRIAGE_PROVIDER` | `ollama` | Provider for the failure triage model |
 | `ENG_CREW_TRIAGE_MODEL` | `llama3.2` | Model for the failure triage |
 | `ENG_CREW_TRIAGE_MAX_LOG_CHARS` | `8000` | How much of a run's log triage is shown, from the end |
+| `ENG_CREW_CONSOLE_ENABLED` | `false` | Switch on the dashboard's Console: a live Claude Code session that asks in the chat before each tool |
+| `ENG_CREW_CONSOLE_PERMISSION_TIMEOUT_SECONDS` | `300` | A Console permission request with no answer in this time is denied |
+| `ENG_CREW_CONSOLE_SESSION_CAP_USD` | `5.00` | What one Console session may spend before it takes no new message (0 = no cap) |
+| `ENG_CREW_CONSOLE_EFFORT` | `medium` | The `--effort` level of a Console session |
 | `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
 
 ## Tickets
