@@ -51,7 +51,7 @@ interface ConsoleEvent {
   request_id?: string
   tool?: string
   preview?: Preview
-  always_label?: string
+  always_label?: string | null
   timeout_seconds?: number
   decision?: 'allow' | 'deny'
   scope?: 'once' | 'session'
@@ -249,9 +249,16 @@ function PermissionCard({ event, decision, onDecide }: {
           </div>
           <div className='flex flex-wrap gap-2'>
             <button onClick={() => answer('allow')} disabled={busy} className={btnPrimary}>Allow once</button>
-            <button onClick={() => answer('always')} disabled={busy} className={btnQuiet}>{event.always_label ?? 'Always allow this session'}</button>
+            {event.always_label && (
+              <button onClick={() => answer('always')} disabled={busy} className={btnQuiet}>{event.always_label}</button>
+            )}
             <button onClick={() => answer('deny')} disabled={busy} className={btnDanger}>Deny</button>
           </div>
+          {!event.always_label && (
+            <p className='text-xs text-gray-400'>
+              “Always allow” is not offered here: this command can run other code, or part of it could not be checked, so each call asks.
+            </p>
+          )}
           {event.timeout_seconds ? <p className='text-xs text-amber-200/80'><Countdown at={event.at} seconds={event.timeout_seconds} /></p> : null}
         </div>
       ) : (

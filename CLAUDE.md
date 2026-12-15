@@ -421,7 +421,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   `--permission-prompt-tool stdio`, and each `can_use_tool` request becomes a
   card in the chat (the full command, or the file path and diff) with Allow
   once, Always allow for this session and Deny with a reason the agent reads.
-  The tool waits for the answer. Silence past
+  For a shell command, Always allow is scoped the way the Claude Code
+  terminal's "don't ask again" rules are (`console.always_rules`): the command
+  is split into its parts — on `;`, `&&`, `||`, `|`, newlines, and into each
+  `$(…)`, backtick and `(…)` subshell — and gets one rule per part, the program
+  (`pytest`) or, for git, npm, cargo, docker, gh and similar, the program and
+  its subcommand (`git status`) — both levels where there are two (`gh pr
+  view`, `npm run test`, `docker compose ps`). A later command is allowed by
+  the session only when every part is covered, and the card's label names
+  exactly what will be. Interpreters and shells (python, node, bash,
+  powershell…), commands run through env, sudo, xargs, eval or `find -exec`,
+  subcommands that change what a later allowed call runs (`git config`), and
+  any command the splitter cannot read with confidence get no Always allow —
+  only Allow once and Deny. Any other
+  tool's rule is the tool itself. The tool waits for the answer. Silence past
   `ENG_CREW_CONSOLE_PERMISSION_TIMEOUT_SECONDS` is a denial, and a disconnect is
   never an allow: the transcript is a list the browser reads and replays, so a
   reload finds the same pending card. A card that a dashboard restart left

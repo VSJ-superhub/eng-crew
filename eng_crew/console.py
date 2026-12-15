@@ -41,6 +41,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -315,23 +316,285 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
     return f"{tool}: {text}"[:limit]
 
 
-def always_rule(tool: str, tool_input: Json) -> tuple[str, str]:
-    """What "Always allow for this session" allows: (rule key, label).
+# --- what "Always allow for this session" covers --------------------------------------
+#
+# A shell command is a chain: `pytest -q; curl -d @.env …` runs curl as surely as
+# pytest. So a session rule never names a whole command. The command is split into
+# its parts — on ; && || | & and newlines, and into every $(…), `…` and (…) it
+# contains — and each part gets a rule of its own, the way the Claude Code
+# terminal's "don't ask again" rules work. A command is allowed by the session only
+# when every part is; a part the splitter cannot read with confidence, or one that
+# can run arbitrary code, has no rule and so always asks.
 
-    For a shell tool it is the program — `pytest` commands, the way the
-    terminal's "don't ask again for …" works — not every command there is.
-    Anything else is the tool itself.
+#: Programs that run whatever code they are handed. Allowing one is allowing anything.
+_INTERPRETERS = frozenset({
+    "python", "python3", "py", "pythonw", "pypy", "pypy3", "node", "deno", "bun",
+    "bash", "sh", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh",
+    "perl", "ruby", "php", "lua", "osascript", "wsl",
+})
+#: Commands that run another command named in their arguments.
+_WRAPPERS = frozenset({
+    "env", "sudo", "doas", "su", "runas", "xargs", "eval", "exec", "command", "builtin",
+    "nohup", "nice", "timeout", "time", "watch", "source", ".", "npx", "pnpx", "bunx",
+    "uvx", "iex", "invoke-expression", "invoke-command", "start-process",
+})
+#: Tools whose first argument is a subcommand: a rule names `git status`, not `git`.
+_SUBCOMMAND_TOOLS = frozenset({
+    "git", "npm", "pnpm", "yarn", "cargo", "docker", "gh", "kubectl", "pip", "pip3",
+    "uv", "poetry", "go", "dotnet", "make", "terraform", "helm", "conda", "brew",
+})
+#: Subcommands with a second level — a named script (`npm run test`) or an action
+#: (`gh pr view`, `docker compose up`): the rule names both levels. ``None`` means
+#: every subcommand of the tool has one.
+_TWO_LEVEL: dict[str, frozenset[str] | None] = {
+    "npm": frozenset({"run", "run-script"}), "pnpm": frozenset({"run"}),
+    "yarn": frozenset({"run"}), "gh": None,
+    "docker": frozenset({"compose", "container", "image", "volume", "network",
+                         "system", "buildx", "context"}),
+    "git": frozenset({"stash", "remote", "worktree", "submodule", "bisect"}),
+}
+#: Subcommands that run arbitrary packages or code, like a wrapper does, or that
+#: change configuration a later, allowed call reads (`git config core.pager …`).
+_NEVER_SUBCOMMANDS = {
+    "npm": {"exec", "x", "config"}, "pnpm": {"exec", "dlx", "config"},
+    "yarn": {"exec", "dlx", "config"}, "uv": {"run", "tool"}, "poetry": {"run"},
+    "conda": {"run"}, "go": {"run"}, "git": {"config", "filter-branch"},
+}
+#: Second-level actions that run a command they are handed.
+_NEVER_ACTIONS = {("git", "submodule"): {"foreach"}, ("git", "bisect"): {"run"}}
+#: Arguments with which a program runs another command (`find . -exec …`).
+_EXEC_ARGS = {"find": {"-exec", "-execdir", "-ok", "-okdir"}}
+#: Shell grammar that is not a plain command; a part starting with one is not read.
+_KEYWORDS = frozenset({
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
+    "esac", "function", "select", "!", "[[", "]]", "foreach",
+})
+_EXE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
+#: Output redirections that write no file.
+_HARMLESS_REDIRECT = re.compile(r">>?\s*(?:&\d|/dev/null|\$null|nul)(?=[\s;&|)]|$)", re.I)
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SUBCOMMAND = re.compile(r"^[A-Za-z0-9][\w.:-]*$")
+
+
+class _Unparseable(Exception):
+    """The splitter is not confident it read the command the way a shell would."""
+
+
+def _scan(cmd: str, i: int, close: str, parts: list[str]) -> tuple[str, int]:
+    """Read from ``cmd[i]`` up to ``close`` (``""`` for the end of the command).
+
+    Every finished simple command goes into ``parts``; substitutions and
+    subshells are read recursively, so their commands go there too. Returns
+    the unfinished command text and the index after ``close``.
     """
-    if tool.lower() in _SHELL_TOOLS and isinstance(tool_input, dict):
-        words = str(tool_input.get("command") or "").split()
-        program = os.path.basename(words[0]).lower() if words else ""
-        if program:
-            return f"{tool}({program})", f"Always allow `{program}` commands this session"
-    return tool, f"Always allow {tool} this session"
+    buf: list[str] = []
+    quote = ""
+    braces = 0
+    n = len(cmd)
+
+    def flush() -> None:
+        text = "".join(buf).strip()
+        if text:
+            parts.append(text)
+        buf.clear()
+
+    while i < n:
+        ch = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            if not nxt:
+                raise _Unparseable("a trailing backslash")
+            buf.append(ch + nxt)
+            i += 2
+            continue
+        if ch == "$" and nxt == "(":
+            if cmd.startswith("$((", i):
+                raise _Unparseable("arithmetic expansion")
+            _, i = _scan(cmd, i + 2, ")", parts)
+            buf.append("$()")
+            continue
+        if ch == "`":
+            if close == "`":
+                flush()
+                return "", i + 1
+            _, i = _scan(cmd, i + 1, "`", parts)
+            buf.append("``")
+            continue
+        if quote == '"':
+            buf.append(ch)
+            if ch == '"':
+                quote = ""
+            i += 1
+            continue
+        # Unquoted from here on.
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if close and ch == close:
+            flush()
+            return "", i + 1
+        if ch == ")":
+            raise _Unparseable("an unmatched )")
+        if ch == "(":
+            before = "".join(buf).strip()
+            _, i = _scan(cmd, i + 1, ")", parts)
+            if before:
+                buf.append("()")
+            continue
+        if ch == "$" and nxt == "{":
+            braces += 1
+            buf.append("${")
+            i += 2
+            continue
+        if ch == "}" and braces:
+            braces -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "{}":
+            raise _Unparseable("a brace group or script block")
+        if ch == "#" and (not buf or buf[-1][-1:].isspace()):
+            while i < n and cmd[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "<":
+            raise _Unparseable("an input redirection, here-document or process substitution")
+        if ch == ">" or (ch == "&" and nxt == ">"):
+            at = i + 1 if ch == "&" else i
+            match = _HARMLESS_REDIRECT.match(cmd, at)
+            if not match:
+                raise _Unparseable("an output redirection to a file")
+            buf.append(cmd[i:match.end()])
+            i = match.end()
+            continue
+        if ch in ";\r\n|&":
+            flush()
+            i += 2 if (ch + nxt) in ("&&", "||", "|&", ";;", "\r\n") else 1
+            continue
+        buf.append(ch)
+        i += 1
+    if quote or close or braces:
+        raise _Unparseable("an unterminated quote, substitution or subshell")
+    flush()
+    return "", i
 
 
-def _rule_for(tool: str, tool_input: Json) -> str:
-    return always_rule(tool, tool_input)[0]
+def split_command(command: str) -> list[str] | None:
+    """The simple commands a shell command line runs, or ``None`` when it cannot
+    be split with confidence (an unterminated quote, a here-document, a redirection
+    into a file, a brace group…). Substitutions and subshells are parts of their
+    own; the command that contained one keeps a ``$()``/````` placeholder."""
+    parts: list[str] = []
+    try:
+        _scan(str(command or ""), 0, "", parts)
+    except _Unparseable:
+        return None
+    return parts or None
+
+
+def _program_name(word: str) -> str:
+    name = re.split(r"[\\/]", word)[-1].lower()
+    for suffix in _EXE_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _part_rule(part: str) -> str | None:
+    """The rule one simple command needs — ``pytest``, ``git status`` — or ``None``
+    when no session rule may ever cover it."""
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        return None
+    raw_first = part.split()[0].strip("'\"") if part.split() else ""
+    if not words or not raw_first:
+        return None
+    program = words[0]
+    if (_ASSIGNMENT.match(program) or program in _KEYWORDS
+            or any(c in program for c in "$`*?[]()")):
+        return None
+    names = {_program_name(program), _program_name(raw_first)}
+    for name in names:
+        if (name in _INTERPRETERS or name in _WRAPPERS
+                or re.fullmatch(r"(?:python|pythonw|pypy|py)[\d.]*", name)):
+            return None
+    name = _program_name(program)
+    if _EXEC_ARGS.get(name, set()) & {w.lower() for w in words[1:]}:
+        return None
+    if name not in _SUBCOMMAND_TOOLS:
+        return program
+    # A subcommand tool: the rule is the tool and its subcommand, and an option
+    # before the subcommand (`git -c core.pager=… status`) is not read past.
+    if len(words) < 2 or not _SUBCOMMAND.match(words[1]):
+        return None
+    sub = words[1]
+    if sub.lower() in _NEVER_SUBCOMMANDS.get(name, ()):
+        return None
+    if name in _TWO_LEVEL:
+        levels = _TWO_LEVEL[name]
+        if levels is None or sub.lower() in levels:
+            if len(words) < 3 or not _SUBCOMMAND.match(words[2]):
+                return None
+            action = words[2]
+            if action.lower() in _NEVER_ACTIONS.get((name, sub.lower()), ()):
+                return None
+            return f"{program} {sub} {action}"
+    return f"{program} {sub}"
+
+
+def _shell_rules(tool: str, command: str) -> frozenset[str] | None:
+    """One rule per part of ``command``, or ``None`` when any part has none."""
+    parts = split_command(command)
+    if not parts:
+        return None
+    rules: list[str] = []
+    for part in parts:
+        rule = _part_rule(part)
+        if rule is None:
+            return None
+        if rule not in rules:
+            rules.append(rule)
+    return frozenset(f"{tool}({r})" for r in rules)
+
+
+def always_rules(tool: str, tool_input: Json) -> tuple[frozenset[str], str | None]:
+    """What "Always allow for this session" would add: (rule keys, card label).
+
+    A shell command gets one rule per part — the program, or the program and its
+    subcommand for a tool like git — and the label names each one. A command
+    with any part no rule may cover (an interpreter, a wrapper, a part the
+    splitter cannot read) gets no rules and no label: the card offers only
+    Allow once and Deny. Any other tool's rule is the tool itself.
+    """
+    if tool.lower() not in _SHELL_TOOLS:
+        return frozenset({tool}), f"Always allow {tool} this session"
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    rules = _shell_rules(tool, str(command or ""))
+    if not rules:
+        return frozenset(), None
+    prefix = len(tool) + 1
+    names = sorted(f"`{r[prefix:-1]}`" for r in rules)
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+    return rules, f"Always allow commands that start with {joined} this session"
+
+
+def session_allows(tool: str, tool_input: Json, allowed: set[str]) -> bool:
+    """Whether the session's "always allow" rules cover this call — every part
+    of a shell command, not only its first word."""
+    if tool.lower() not in _SHELL_TOOLS:
+        return tool in allowed
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    rules = _shell_rules(tool, str(command or ""))
+    return rules is not None and rules <= allowed
 
 
 def _now() -> str:
@@ -754,13 +1017,13 @@ class ConsoleSession:
         tool_input = request.get("input") or {}
         req = PermissionRequest(request_id, tool, tool_input,
                                 str(request.get("tool_use_id") or ""))
-        rule, label = always_rule(tool, tool_input)
+        rules, label = always_rules(tool, tool_input)
         with self._cond:
             self._pending[request_id] = req
-            auto = rule in self._always
+            auto = session_allows(tool, tool_input, self._always)
         if auto:
             self._resolve(request_id, "allow", by="session_rule",
-                          reason=f"allowed for this session ({rule})")
+                          reason=f"allowed for this session ({', '.join(sorted(rules))})")
             return
         timeout = permission_timeout()
         self._emit("permission", request_id=request_id, tool=tool, input=tool_input,
@@ -783,7 +1046,12 @@ class ConsoleSession:
             if req is None or req.decision is not None:
                 raise KeyError(request_id)
             if decision == "always":
-                self._always.add(_rule_for(req.tool, req.input))
+                rules, _ = always_rules(req.tool, req.input)
+                if not rules:
+                    raise ValueError(
+                        "Always allow is not offered for this command: it can run other "
+                        "code, or it could not be checked part by part. Allow it once instead.")
+                self._always.update(rules)
         return self._resolve(request_id, decision, by="user", reason=reason)
 
     def _resolve(self, request_id: str, decision: str, *, by: str, reason: str = "",
