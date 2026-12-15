@@ -200,6 +200,10 @@ class Settings(BaseSettings):
     # Variables a Console session may see although they are credential-named or
     # defined in eng-crew's .env. Comma-separated; empty by default.
     console_env_allowlist: str = ""
+    # Give the Console — and only the Console — eng-crew's own MCP server, so
+    # the chat can file and build tickets and manage services. Every call that
+    # starts, stops or spends asks each time; builds stay ordinary tickets.
+    console_eng_crew_mcp: bool = False
 
     # --- Verification gate ---
     # Runs the project's own tests/build after the agent tiers and decides the

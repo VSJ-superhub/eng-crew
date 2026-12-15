@@ -19,6 +19,12 @@ The promises, in the order they matter:
 * **Same policy as every other agent.** Explicit MCP configuration with
   ``--strict-mcp-config`` (eng-crew's own server never among them), project
   settings only, eng-crew's PreToolUse guard, and an explicit ``--effort``.
+* **eng-crew's own tools only on request.** With
+  ``ENG_CREW_CONSOLE_ENG_CREW_MCP=true`` — and for the Console alone — the
+  session gets eng-crew's own MCP server. A call that starts, stops or spends
+  offers no Always allow, and stopping the dashboard is refused outright: the
+  Console runs inside it. A build it dispatches is an ordinary ticket, charged
+  to that ticket's budget, never to this session's cap.
 * **Bounded spend.** Each turn's cost is recorded; a session at its cap
   (``ENG_CREW_CONSOLE_SESSION_CAP_USD``) starts no new turn, and a turn is
   capped with ``--max-budget-usd`` at what the session has left.
@@ -66,6 +72,7 @@ CAP_ENV = "ENG_CREW_CONSOLE_SESSION_CAP_USD"
 MODEL_ENV = "ENG_CREW_CONSOLE_MODEL"
 EFFORT_ENV = "ENG_CREW_CONSOLE_EFFORT"
 MAX_TURNS_ENV = "ENG_CREW_CONSOLE_MAX_TURNS"
+ENG_CREW_MCP_ENV = "ENG_CREW_CONSOLE_ENG_CREW_MCP"
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
 DEFAULT_CAP_USD = 5.0
@@ -101,11 +108,20 @@ def _setting(env: str, attr: str, default: Any) -> Any:
     return default if value is None or value == "" else value
 
 
-def enabled() -> bool:
-    value = _setting(ENABLED_ENV, "console_enabled", False)
+def _flag(env: str, attr: str) -> bool:
+    value = _setting(env, attr, False)
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in _TRUE
+
+
+def enabled() -> bool:
+    return _flag(ENABLED_ENV, "console_enabled")
+
+
+def eng_crew_mcp_enabled() -> bool:
+    """Whether Console sessions get eng-crew's own MCP server. Off by default."""
+    return _flag(ENG_CREW_MCP_ENV, "console_eng_crew_mcp")
 
 
 def _float(env: str, attr: str, default: float) -> float:
@@ -148,6 +164,7 @@ def settings_summary() -> Json:
         "effort": effort(),
         "session_cap_usd": session_cap_usd(),
         "permission_timeout_seconds": permission_timeout(),
+        "eng_crew_mcp": eng_crew_mcp_enabled(),
     }
 
 
@@ -267,6 +284,19 @@ def preview(tool: str, tool_input: Json, cwd: str) -> Json:
     out: dict[str, Any] = {}
     if not isinstance(tool_input, dict):
         return out
+    short = own_tool(tool)
+    if short is not None:
+        action, note = _OWN_TOOLS.get(short, (f"Use eng-crew's {short} tool", ""))
+        out["action"] = action
+        if note:
+            out["note"] = note
+        out["fields"] = [
+            {"label": _OWN_FIELD_LABELS.get(k, k.replace("_", " ").capitalize()),
+             "value": str(tool_input[k])}
+            for k in [*_OWN_FIELD_ORDER, *sorted(set(tool_input) - set(_OWN_FIELD_ORDER))]
+            if tool_input.get(k) not in (None, "")
+        ]
+        return out
     if name in _SHELL_TOOLS or (tool_input.get("command") and not tool_input.get("file_path")):
         out["command"] = str(tool_input.get("command") or "")
         if tool_input.get("description"):
@@ -303,6 +333,11 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
     """One line naming what the call would act on, for the permission log."""
     if not isinstance(tool_input, dict):
         return tool
+    if own_tool(tool) is not None:
+        values = [str(tool_input[k]) for k in _OWN_FIELD_ORDER
+                  if tool_input.get(k) not in (None, "")]
+        text = " · ".join(" ".join(v.split()) for v in values)
+        return (f"{tool}: {text}" if text else tool)[:limit]
     target = (
         tool_input.get("command")
         or tool_input.get("file_path")
@@ -314,6 +349,75 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
     )
     text = " ".join(str(target).split())
     return f"{tool}: {text}"[:limit]
+
+
+# --- eng-crew's own tools ---------------------------------------------------------------
+#
+# With ENG_CREW_CONSOLE_ENG_CREW_MCP=true the session has eng-crew's own MCP
+# server. Its tools are called mcp__project-starter__<name>. A call that starts,
+# stops or spends asks every time — Allow once or Deny, never Always allow — and
+# so does any tool the server adds later until it is named read-only here.
+
+#: eng-crew tools that only read: these may be always-allowed for a session.
+OWN_READ_ONLY_TOOLS = frozenset({"list_projects", "services_status"})
+
+#: What each eng-crew tool does, for the permission card: (action, note).
+_OWN_TOOLS: dict[str, tuple[str, str]] = {
+    "run_task": (
+        "File a ticket and build it",
+        "This files an ordinary eng-crew ticket and starts its build. The build has "
+        "its own budget, independent review, WIP limit and retro. Its cost goes to "
+        "that ticket's budget, not to this Console session's spend cap.",
+    ),
+    "resume_run": (
+        "Resume an interrupted run",
+        "The run continues on its ticket's budget, not this Console session's spend cap.",
+    ),
+    "start_services": (
+        "Start eng-crew services",
+        "Starts the dashboard and, when a Discord token is set, the Discord bot.",
+    ),
+    "stop_services": (
+        "Stop eng-crew services",
+        "The Console runs inside the dashboard, so it may stop only the Discord bot.",
+    ),
+    "list_projects": ("List the registered projects", "Read-only."),
+    "services_status": ("Check which eng-crew services are running", "Read-only."),
+}
+_OWN_FIELD_ORDER = ("task", "service", "run_id", "project_path", "acceptance_criteria",
+                    "base_branch")
+_OWN_FIELD_LABELS = {
+    "task": "Task", "service": "Service", "run_id": "Run", "project_path": "Project",
+    "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",
+}
+
+#: The reason the agent reads when it asks the Console to stop the dashboard.
+STOP_DASHBOARD_REFUSAL = (
+    "Refused by eng-crew: the Console runs inside the dashboard, so stopping the "
+    "dashboard (or 'all' services) would end this session. Stop only the Discord bot "
+    "with service='discord', or ask the user to stop the dashboard from a terminal."
+)
+
+
+def own_tool(tool: str) -> str | None:
+    """The eng-crew tool's own name (``run_task``) when ``tool`` is one of eng-crew's
+    MCP tools under any spelling of the server, else ``None``."""
+    if not str(tool).startswith("mcp__"):
+        return None
+    server, sep, name = str(tool)[len("mcp__"):].partition("__")
+    if not sep or not name or not mcp_policy.is_own_server(server):
+        return None
+    return name
+
+
+def policy_refusal(tool: str, tool_input: Json) -> str | None:
+    """A reason eng-crew refuses this call outright, before any card is shown."""
+    if own_tool(tool) != "stop_services":
+        return None
+    service = tool_input.get("service") if isinstance(tool_input, dict) else None
+    if str(service or "all").strip().lower() in ("dashboard", "all"):
+        return STOP_DASHBOARD_REFUSAL
+    return None
 
 
 # --- what "Always allow for this session" covers --------------------------------------
@@ -575,6 +679,9 @@ def always_rules(tool: str, tool_input: Json) -> tuple[frozenset[str], str | Non
     splitter cannot read) gets no rules and no label: the card offers only
     Allow once and Deny. Any other tool's rule is the tool itself.
     """
+    short = own_tool(tool)
+    if short is not None and short not in OWN_READ_ONLY_TOOLS:
+        return frozenset(), None
     if tool.lower() not in _SHELL_TOOLS:
         return frozenset({tool}), f"Always allow {tool} this session"
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -589,7 +696,11 @@ def always_rules(tool: str, tool_input: Json) -> tuple[frozenset[str], str | Non
 
 def session_allows(tool: str, tool_input: Json, allowed: set[str]) -> bool:
     """Whether the session's "always allow" rules cover this call — every part
-    of a shell command, not only its first word."""
+    of a shell command, not only its first word. An eng-crew tool that starts,
+    stops or spends is never covered."""
+    short = own_tool(tool)
+    if short is not None and short not in OWN_READ_ONLY_TOOLS:
+        return False
     if tool.lower() not in _SHELL_TOOLS:
         return tool in allowed
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -636,7 +747,10 @@ def build_command(project_path: str, *, resume: str = "",
         "--effort", effort(),
         "--max-turns", str(max_turns()),
     ]
-    cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path))
+    # eng-crew's own server only on the Console's explicit opt-in; every other
+    # agent's command line is built without ``own`` and never gets it.
+    own = mcp_policy.own_server("console") if eng_crew_mcp_enabled() else None
+    cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path), own=own)
     cmd += hooks.cli_args(project_path)
     if resume:
         cmd += ["--resume", resume]
@@ -1018,17 +1132,26 @@ class ConsoleSession:
         req = PermissionRequest(request_id, tool, tool_input,
                                 str(request.get("tool_use_id") or ""))
         rules, label = always_rules(tool, tool_input)
+        refusal = policy_refusal(tool, tool_input)
         with self._cond:
             self._pending[request_id] = req
-            auto = session_allows(tool, tool_input, self._always)
+            auto = refusal is None and session_allows(tool, tool_input, self._always)
+        if refusal:
+            self._emit("notice", level="info", text=refusal)
+            self._resolve(request_id, "deny", by="policy", reason=refusal)
+            return
         if auto:
             self._resolve(request_id, "allow", by="session_rule",
                           reason=f"allowed for this session ({', '.join(sorted(rules))})")
             return
         timeout = permission_timeout()
+        always_note = None
+        if label is None and own_tool(tool) is not None:
+            always_note = ("“Always allow” is not offered for an eng-crew action that "
+                           "starts, stops or spends, so each call asks.")
         self._emit("permission", request_id=request_id, tool=tool, input=tool_input,
                    preview=preview(tool, tool_input, self.project_path),
-                   always_label=label, timeout_seconds=timeout)
+                   always_label=label, always_note=always_note, timeout_seconds=timeout)
         threading.Thread(target=self._expire, args=(req, timeout), daemon=True).start()
 
     def _expire(self, req: PermissionRequest, timeout: float) -> None:
@@ -1047,6 +1170,10 @@ class ConsoleSession:
                 raise KeyError(request_id)
             if decision == "always":
                 rules, _ = always_rules(req.tool, req.input)
+                if not rules and own_tool(req.tool) is not None:
+                    raise ValueError(
+                        "Always allow is not offered for an eng-crew action that starts, "
+                        "stops or spends. Allow it once instead.")
                 if not rules:
                     raise ValueError(
                         "Always allow is not offered for this command: it can run other "

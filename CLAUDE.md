@@ -460,5 +460,19 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   removed, while PATH, home, temp, system and locale variables stay so the CLI
   still uses its own login. `ENG_CREW_CONSOLE_ENV_ALLOWLIST` (empty by
   default) lets named variables through. Builds' agents are not filtered.
+  With `ENG_CREW_CONSOLE_ENG_CREW_MCP=true` (unset means no) the Console — and
+  only the Console — also gets eng-crew's own MCP server, as `project-starter`
+  (`mcp_policy.own_server`, passed as `own=` by `console.build_command` and by
+  nothing else), so the chat can file and build tickets and manage services.
+  Builders, repair passes, the resolver, the reviewer, triage, the manager and
+  the discussion agent still never get it under any spelling. An eng-crew tool
+  that starts, stops or spends (`run_task`, `resume_run`, `start_services`,
+  `stop_services`, and any tool not named read-only) offers only Allow once and
+  Deny; the read-only `list_projects` and `services_status` may be
+  always-allowed. `stop_services` for the dashboard or `all` is refused before
+  any card (`console.policy_refusal`, logged `by: policy`), and the server
+  refuses it again for a Console caller, because the Console runs inside the
+  dashboard. A build the Console dispatches is an ordinary ticket, charged to
+  that ticket's budget and never to the session's cap.
 - Dashboard at configurable port (default 9000)
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini
