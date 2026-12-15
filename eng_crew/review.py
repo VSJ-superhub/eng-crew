@@ -127,6 +127,34 @@ MAX_DIFF_CHARS = 120000
 FILES_CHANGED_HEADING = "## Files changed on this branch"
 NOT_SHOWN_HEADING = "## Files not shown to you"
 
+#: Heading for the files left out of the diff because a build wrote them.
+GENERATED_HEADING = "## Generated files not reviewed"
+
+#: Build output a person never edits by hand: the dashboard's committed bundle,
+#: minified assets, source maps and package lockfiles. A UI ticket's diff is
+#: mostly the bundle, and a reviewer handed it sees the minified code instead
+#: of the change — then the cut leaves the real files unseen. Its source is
+#: what is reviewed; the output is named, not shown.
+_GENERATED_DIRS = ("dashboard/static/assets/",)
+_GENERATED_SUFFIXES = (".min.js", ".min.css", ".map")
+_LOCKFILES = frozenset({
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+    "bun.lock", "bun.lockb", "poetry.lock", "pipfile.lock", "uv.lock",
+    "cargo.lock", "composer.lock", "gemfile.lock",
+})
+
+
+def is_generated(path: str) -> bool:
+    """Whether a changed file is build output rather than written code."""
+    norm = (path or "").replace("\\", "/").strip().lower()
+    if not norm:
+        return False
+    name = norm.rsplit("/", 1)[-1]
+    if name in _LOCKFILES or norm.endswith(_GENERATED_SUFFIXES):
+        return True
+    return any(norm.startswith(d) or f"/{d}" in norm for d in _GENERATED_DIRS)
+
+
 #: ``diff --git a/<old> b/<new>``. The destination path is the one that matches
 #: what ``git_skill.branch_files`` lists.
 _DIFF_HEADER = re.compile(r"^diff --git a/(?P<old>.+?) b/(?P<new>.+)$", re.MULTILINE)
@@ -239,12 +267,47 @@ def run_diff(state: dict | None, *, max_chars: int = MAX_DIFF_CHARS) -> str:
     if not branch or not project:
         return ""
     try:
-        return git_skill.branch_diff(
-            project, branch, base=review_base(state), max_chars=max_chars,
-        )
+        # Read whole, then strip the generated files, then cut: cut first, and
+        # a bundle ahead of the real files in git's order would push them out.
+        text = git_skill.branch_diff(project, branch, base=review_base(state))
     except Exception as exc:
         log.warning("could not read the diff for branch %s: %s", branch, exc)
         return ""
+    text, _ = strip_generated(text)
+    if max_chars and len(text) > max_chars:
+        return text[:max_chars] + git_skill.TRUNCATION_NOTE
+    return text
+
+
+def strip_generated(diff: str) -> tuple[str, list[str]]:
+    """The diff without its generated files' sections, and those files' paths.
+
+    A diff that was already cut keeps saying so: when the section the cut fell
+    in is a generated one, removing it must not make the rest look complete.
+    """
+    from . import git_skill
+
+    text = diff or ""
+    headers = list(_DIFF_HEADER.finditer(text))
+    if not headers:
+        return text, []
+    note = git_skill.TRUNCATION_NOTE
+    truncated = text.endswith(note)
+    kept = [text[:headers[0].start()]]
+    removed: list[str] = []
+    for i, match in enumerate(headers):
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(text)
+        path = match.group("new")
+        if is_generated(path):
+            removed.append(path)
+        else:
+            kept.append(text[match.start():end])
+    if not removed:
+        return text, []
+    out = "".join(kept)
+    if truncated and not out.endswith(note):
+        out = out.rstrip("\n") + note
+    return out, removed
 
 
 def changed_files(state: dict | None) -> list[str]:
@@ -296,23 +359,39 @@ def files_not_shown(diff: str, files: list[str] | None) -> list[str]:
     return [path for path in files if path not in shown]
 
 
-def _file_context(diff: str, files: list[str] | None) -> str:
-    """The 'here is what you were not shown' section of the review prompt."""
-    missing = files_not_shown(diff, files)
-    if not missing:
-        return ""
-    listed = "\n".join(f"- {path}" for path in (files or []))
-    unshown = "\n".join(f"- {path}" for path in missing)
-    return (
-        f"\n{FILES_CHANGED_HEADING}\n"
-        "The diff above was truncated to fit. These are all the files the "
-        "branch changed:\n\n"
-        f"{listed}\n"
-        f"\n{NOT_SHOWN_HEADING}\n"
-        "The diff text above does not contain the changes to these files, or "
-        "cuts off partway through them:\n\n"
-        f"{unshown}\n"
-    )
+def _file_context(diff: str, files: list[str] | None,
+                  generated: list[str] | None = None) -> str:
+    """The 'here is what you were not shown' sections of the review prompt:
+    the generated files left out on purpose, then the real files a cut left
+    out."""
+    generated = sorted({*(generated or []), *(f for f in files or [] if is_generated(f))})
+    real = [f for f in files or [] if not is_generated(f)]
+    parts = []
+    if generated:
+        listed = "\n".join(f"- {path}" for path in generated)
+        parts.append(
+            f"\n{GENERATED_HEADING}\n"
+            "These files are generated build output (bundles, minified assets, "
+            "source maps, lockfiles). They are left out of the diff on purpose "
+            "and are not reviewed — judge the source that produces them. Do not "
+            "request changes because their contents are not shown:\n\n"
+            f"{listed}\n"
+        )
+    missing = files_not_shown(diff, real)
+    if missing:
+        listed = "\n".join(f"- {path}" for path in real)
+        unshown = "\n".join(f"- {path}" for path in missing)
+        parts.append(
+            f"\n{FILES_CHANGED_HEADING}\n"
+            "The diff above was truncated to fit. These are all the files the "
+            "branch changed:\n\n"
+            f"{listed}\n"
+            f"\n{NOT_SHOWN_HEADING}\n"
+            "The diff text above does not contain the changes to these files, or "
+            "cuts off partway through them:\n\n"
+            f"{unshown}\n"
+        )
+    return "".join(parts)
 
 
 def parse_verdict(text: str) -> tuple[str, str]:
@@ -463,6 +542,85 @@ def why_unreviewed(ticket_id: int, now: datetime | None = None) -> str | None:
     return NEVER_RAN if (now - landed).total_seconds() > REVIEW_START_GRACE_S else None
 
 
+_PARTIAL_COUNTS = re.compile(r"having seen (\d+) of (\d+)")
+
+
+def _short(text: str, limit: int = 140) -> str:
+    line = " ".join((text or "").split())
+    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
+def waiting_on_person(ticket_id: int) -> str | None:
+    """Why a ticket in review is waiting on a person, in a few words, or None.
+
+    A review gave its answer and that answer stops short of done: an approval
+    that did not see every file ("reviewer saw 10 of 16 files"), a review that
+    could not run, or changes requested. None when the ticket is not in
+    review, or the review it waits on is still to come.
+    """
+    from . import tickets
+
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket or ticket.get("status") != tickets.IN_REVIEW:
+        return None
+    for event in reversed(_since_review_began(ticket_id)[1]):
+        if event.get("actor") != REVIEWER_ACTOR:
+            continue
+        note = event.get("note") or ""
+        if note.startswith(PARTIAL_PREFIX):
+            counts = _PARTIAL_COUNTS.search(note)
+            if counts:
+                return f"reviewer saw {counts.group(1)} of {counts.group(2)} files"
+            return "reviewer did not see every file"
+        if note.startswith(_UNAVAILABLE_PREFIX):
+            return _short("review unavailable — " + note[len(_UNAVAILABLE_PREFIX):].strip())
+        if note.startswith(_NOTE_PREFIX):
+            if CHANGES_REQUESTED in note.split("—", 1)[0]:
+                reasons = note.split("—", 1)[-1].strip()
+                return _short("changes requested — " + reasons)
+            return None
+    return None
+
+
+def approve_to_done(ticket_id: int, actor: str, note: str = "") -> dict[str, Any]:
+    """A person's approval: in_review -> in_qa -> done in one action.
+
+    For a ticket the reviewer could not carry all the way — it saw part of the
+    diff, could not run, or asked for changes the person overrules. Refused
+    (:class:`~eng_crew.tickets.TransitionRefused`) for a ticket not in review,
+    for an eng-crew robot, and for a run that did not pass the verification
+    gate: QA is that gate, and a person's word does not stand in for it.
+    """
+    from . import tickets
+
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        raise tickets.TransitionRefused(f"no ticket {ticket_id}")
+    if ticket.get("status") != tickets.IN_REVIEW:
+        raise tickets.TransitionRefused(
+            f"ticket {ticket_id} is {ticket.get('status')}, not in review — "
+            f"only a ticket in review can be approved to done"
+        )
+    who = (actor or "").strip() or "user"
+    if who.lower() in tickets.ROBOTS:
+        raise tickets.TransitionRefused(
+            f"only a person can approve ticket {ticket_id} by hand — "
+            f"{who!r} is eng-crew itself"
+        )
+    run = tracker.get_ticket_run(ticket_id) or {}
+    run_status = run.get("status") or "unknown"
+    if run_status != VERIFIED:
+        raise tickets.TransitionRefused(
+            f"ticket {ticket_id}'s run finished as {run_status} — it did not pass "
+            f"the verification gate, so it cannot be approved to done. Build it again."
+        )
+    why = (note or "").strip() or "approved by hand from the dashboard"
+    tickets.move(ticket_id, tickets.IN_QA, who, f"approved by {who} — {why}")
+    tickets.move(ticket_id, tickets.DONE, who,
+                 f"verification gate passed on the run's branch; approved by {who} — {why}")
+    return tracker.get_backlog_item(ticket_id) or ticket
+
+
 def review_if_waiting(ticket_id: int, settings: Any = None) -> dict | None:
     """Run the review a ticket is waiting on, if it is waiting on one.
 
@@ -597,6 +755,10 @@ def _review_ticket(
         diff = run_diff(run, max_chars=max_diff_chars(cfg))
     if files is None:
         files = changed_files(run)
+    # Generated build output is named to the reviewer, never shown, and never
+    # counts as a file it missed: leaving it out is not truncation.
+    diff, _ = strip_generated(diff)
+    real_files = [f for f in files or [] if not is_generated(f)]
 
     # No diff is nothing to judge. A reviewer handed an empty diff answers on
     # the criteria and the prose alone, and that answer reads as a verdict on
@@ -633,14 +795,14 @@ def _review_ticket(
     tickets.note(ticket_id, REVIEWER_ACTOR, _note(verdict, reasons))
 
     status = tickets.IN_REVIEW
-    unseen = files_not_shown(diff, files)
+    unseen = files_not_shown(diff, real_files)
     if verdict == APPROVE and unseen:
         # An approval only vouches for what the reviewer was shown. Code past
         # the cut is not approved code, so a person looks at the rest.
-        seen = len(files or []) - len(unseen)
+        seen = len(real_files) - len(unseen)
         tickets.note(
             ticket_id, REVIEWER_ACTOR,
-            f"{PARTIAL_PREFIX} approved having seen {seen} of {len(files or [])} "
+            f"{PARTIAL_PREFIX} approved having seen {seen} of {len(real_files)} "
             f"changed files — the diff was truncated, so the ticket stays in review "
             f"for a person to check the rest. Not shown: " + ", ".join(unseen),
         )
@@ -681,6 +843,7 @@ def judge(ticket: dict[str, Any], diff: str, *, verification: str, files: list[s
 
     if reviewer is None:
         reviewer = reviewer_config(settings)
+    diff, generated = strip_generated(diff)
     prompt = prompts.render(
         "review-ticket",
         title=str(ticket.get("title") or "").strip(),
@@ -689,7 +852,7 @@ def judge(ticket: dict[str, Any], diff: str, *, verification: str, files: list[s
         or "(none recorded — say so and request changes)",
         verification=verification,
         diff=(diff or "").strip() or "(the diff could not be read)",
-        file_context=_file_context(diff, files),
+        file_context=_file_context(diff, files, generated),
     )
     # The review is a CLI call like any other, so its tool calls are traced
     # against the run it judges — a sandboxed reviewer that somehow reached a

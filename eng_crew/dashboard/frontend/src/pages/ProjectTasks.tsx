@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ApiError, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
+  ApiError, approveTicket, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
   diagnoseTicket, moveTicket, planFromClaudeMd, resolveConflicts, reviewTicket, runQueue, runTicket, setTicketArea,
   setTicketBudget,
   ROADMAP_STATES,
 } from '../api/client';
+import WaitingOnYou from '../components/WaitingOnYou';
 import type {
   Project, Roadmap, RoadmapCard, RoadmapState, Ticket, TicketEvent, TicketStatus, Wip,
 } from '../api/client';
@@ -179,7 +180,7 @@ function money(n: number): string {
   return '$' + n.toFixed(2)
 }
 
-function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose }: {
+function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove }: {
   ticket: Ticket
   busy: boolean
   focus?: boolean
@@ -191,6 +192,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   onReview: (id: number) => void
   onResolve: (id: number) => void
   onDiagnose: (id: number) => void
+  onApprove: (id: number) => void
 }) {
   const [open, setOpen] = useState(focus)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -261,6 +263,11 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
           </button>
         )}
       </div>
+
+      {ticket.status === 'in_review' && ticket.waiting_on && (
+        <WaitingOnYou className='mt-2' reason={ticket.waiting_on} busy={busy}
+          onApprove={() => onApprove(ticket.id)} />
+      )}
 
       {error && (
         <p className='mt-2 text-[11px] text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2 py-1'>
@@ -727,7 +734,8 @@ export default function ProjectTasks() {
                       onArea={(tid, area) => act(tid, () => setTicketArea(tid, area))}
                       onReview={tid => act(tid, () => reviewTicket(tid))}
                       onResolve={tid => act(tid, () => resolveConflicts(tid))}
-                      onDiagnose={tid => act(tid, () => diagnoseTicket(tid))} />
+                      onDiagnose={tid => act(tid, () => diagnoseTicket(tid))}
+                      onApprove={tid => act(tid, () => approveTicket(tid, 'approved from the project board'))} />
                   ))}
             </div>
           ))}

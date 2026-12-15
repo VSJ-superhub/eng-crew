@@ -12,6 +12,7 @@ own bookkeeping — the cost event, the run total — stays real and asserted.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -489,7 +490,7 @@ def test_a_usage_limit_reply_is_review_unavailable_not_a_rejection(db, reviewer,
 # HEAD, the reviewer would have judged #100758's sign-up work as #100765's.
 
 
-def _git_repo(root):
+def _git_repo(root: Path) -> Path:
     import subprocess
 
     root.mkdir()
@@ -949,3 +950,237 @@ def test_the_queue_tells_a_running_review_from_a_stopped_one(db, reviewer):
     assert cards[running]["review_stopped"] is None
     assert cards[stopped]["awaiting_review"] is True
     assert "budget" in cards[stopped]["review_stopped"]
+
+
+# --- generated build output is not the reviewer's to read -----------------
+#
+# A UI ticket's diff is mostly the committed, minified dashboard bundle
+# (eng_crew/dashboard/static/assets). It filled the diff, the reviewer never saw
+# every file, and every UI ticket waited in review for a person.
+
+BUNDLE = "eng_crew/dashboard/static/assets/index-AbC123.js"
+GENERATED = [
+    BUNDLE,
+    "eng_crew/dashboard/static/assets/index-AbC123.css",
+    "vendor/widget.min.js",
+    "vendor/widget.min.css",
+    "eng_crew/dashboard/static/assets/index-AbC123.js.map",
+    "eng_crew/dashboard/frontend/package-lock.json",
+]
+
+
+def test_generated_files_are_left_out_of_the_diff_and_listed_by_name(
+    db: Path, reviewer: dict[str, Any]
+) -> None:
+    real = ["eng_crew/dashboard/frontend/src/pages/Backlog.tsx", "eng_crew/review.py"]
+    diff = "".join(_diff_section(p, 5) for p in sorted(real + GENERATED))
+    ticket_id = in_review_ticket()
+
+    review.review_ticket(ticket_id, diff=diff, files=sorted(real + GENERATED),
+                         settings=Settings())
+
+    prompt = reviewer["calls"][0]["prompt"]
+    for path in real:
+        assert f"line 0 of {path}" in prompt, f"the real change to {path} was not shown"
+    for path in GENERATED:
+        assert f"line 0 of {path}" not in prompt, f"generated {path} was put in the diff"
+    _, _, generated = prompt.partition(review.GENERATED_HEADING)
+    assert generated, "the prompt does not list the generated files it left out"
+    for path in GENERATED:
+        assert path in generated, f"{path} is not named as generated and not reviewed"
+    assert "not reviewed" in generated.lower()
+    for path in real:
+        assert path not in generated.split("\n## ", 1)[0], \
+            f"a real file, {path}, is listed as generated"
+    assert review.NOT_SHOWN_HEADING not in prompt
+
+
+def ticket_run(ticket_id: int) -> dict[str, Any]:
+    """The ticket's latest run. Typed, like status_of."""
+    run = tracker.get_ticket_run(ticket_id)
+    assert run is not None, f"ticket {ticket_id} has no run"
+    return run
+
+
+def waiting_reason(ticket_id: int) -> str:
+    """Why the ticket waits on a person. Typed, like status_of."""
+    reason = review.waiting_on_person(ticket_id)
+    assert reason is not None, f"ticket {ticket_id} is not waiting on a person"
+    return reason
+
+
+def bundle_run(tmp_path: Path, ticket_id: int, *, real_lines: int = 5) -> int:
+    """A run whose branch committed a huge minified bundle next to its real change."""
+    import subprocess
+
+    root = _git_repo(tmp_path / "proj")
+    subprocess.run(["git", "checkout", "-q", "-b", "ai-team/ui"], cwd=root, check=True)
+    assets = root / "eng_crew" / "dashboard" / "static" / "assets"
+    assets.mkdir(parents=True)
+    # Minified: a few enormous lines, together far past the review's limit.
+    line = "var a=function(){return 1};" * 400
+    (assets / "index-AbC123.js").write_text(
+        "\n".join(line for _ in range(review.MAX_DIFF_CHARS // len(line) * 2)) + "\n",
+        encoding="utf-8")
+    # A file that sorts after the bundle, so a cut made before stripping loses it.
+    (root / "eng_crew" / "review.py").write_text(
+        "".join(f"REAL_CHANGE_{i} = {i}\n" for i in range(real_lines)), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "ui change"], cwd=root, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True)
+    run_id = int(ticket_run(ticket_id)["id"])
+    tracker.update_run_branch(run_id, "ai-team/ui")
+    tracker.update_run_base(run_id, "HEAD", "the project checkout's HEAD")
+    with tracker._connect() as conn:
+        conn.execute("UPDATE runs SET project_path=? WHERE id=?", (str(root), run_id))
+    tracker.finish_run(run_id, status="completed")
+    return run_id
+
+
+def test_an_overflow_of_only_generated_files_is_approved_through_to_done(
+    db: Path, reviewer: dict[str, Any], tmp_path: Path
+) -> None:
+    ticket_id = in_review_ticket()
+    run_id = bundle_run(tmp_path, ticket_id)
+
+    verdict = review.review_ticket(ticket_id, run_id, settings=Settings())
+
+    prompt = reviewer["calls"][0]["prompt"]
+    assert "REAL_CHANGE_4" in prompt, "the real change was cut behind the bundle"
+    assert "var a=function" not in prompt, "the minified bundle reached the reviewer"
+    assert review.NOT_SHOWN_HEADING not in prompt
+    assert verdict is not None
+    assert verdict["status"] == tickets.DONE
+    assert status_of(ticket_id) == tickets.DONE
+    assert review.PARTIAL_PREFIX not in notes_of(ticket_id)
+    latest = review.latest_verdict(ticket_id)
+    assert latest is not None and latest.get("partial") is not True
+
+
+def test_a_real_diff_over_the_limit_is_still_truncated_and_left_in_review(
+    db: Path, reviewer: dict[str, Any], tmp_path: Path
+) -> None:
+    ticket_id = in_review_ticket()
+    run_id = bundle_run(tmp_path, ticket_id, real_lines=review.MAX_DIFF_CHARS // 10)
+    import subprocess
+
+    detail = tracker.get_run_detail(run_id)
+    assert detail is not None
+    root = Path(detail["project_path"])
+    subprocess.run(["git", "checkout", "-q", "ai-team/ui"], cwd=root, check=True)
+    # Sorts before the bundle and fits: the one real file the reviewer sees whole.
+    (root / "eng_crew" / "aa_first.py").write_text("FIRST = 1\n", encoding="utf-8")
+    (root / "zz_after.py").write_text("AFTER_THE_CUT = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "more"], cwd=root, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=root, check=True)
+
+    verdict = review.review_ticket(ticket_id, run_id, settings=Settings())
+
+    assert verdict is not None
+    assert verdict["verdict"] == review.APPROVE
+    assert verdict["status"] == tickets.IN_REVIEW
+    assert status_of(ticket_id) == tickets.IN_REVIEW
+    notes = notes_of(ticket_id)
+    assert review.PARTIAL_PREFIX in notes
+    # Counted over the real files only: the bundle is neither seen nor unseen.
+    assert "1 of 3 changed files" in notes, notes
+    _, _, not_shown = notes.partition("Not shown:")
+    assert "zz_after.py" in not_shown and "eng_crew/review.py" in not_shown
+    assert BUNDLE not in not_shown, "a generated file is counted as one the reviewer missed"
+    latest = review.latest_verdict(ticket_id)
+    assert latest is not None and latest["partial"] is True
+
+
+# --- a ticket waiting on a person says why, and offers to approve it ------
+
+
+def partially_approved_ticket(run_status: str = "completed") -> tuple[int, list[str]]:
+    files = ["api/listings.py", "apps/web/ListingForm.tsx", "apps/web/ProfileForm.tsx"]
+    ticket_id = in_review_ticket()
+    tracker.finish_run(int(ticket_run(ticket_id)["id"]), status=run_status)
+    return ticket_id, files
+
+
+@pytest.fixture
+def client(db: Path) -> Iterator[Any]:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from eng_crew.dashboard.app import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def test_a_truncated_approval_says_how_much_the_reviewer_saw(
+    db: Path, reviewer: dict[str, Any], client: Any
+) -> None:
+    ticket_id, files = partially_approved_ticket()
+    project_id = tracker.add_project("proj", "/proj", "")
+    review.review_ticket(ticket_id, diff=truncated_diff(files), files=files,
+                         settings=Settings())
+
+    queue = client.get(f"/api/projects/{project_id}/queue").json()
+    card = next(t for t in queue["tickets"] if t["id"] == ticket_id)
+    assert card["waiting_on"] == "reviewer saw 1 of 3 files"
+    listed = next(t for t in client.get("/api/backlog").json() if t["id"] == ticket_id)
+    assert listed["waiting_on"] == "reviewer saw 1 of 3 files"
+
+
+def test_changes_requested_and_review_unavailable_are_waiting_on_a_person(
+    db: Path, reviewer: dict[str, Any]
+) -> None:
+    reviewer["box"]["text"] = "CHANGES_REQUESTED\n- the button is red"
+    asked = in_review_ticket()
+    review.review_ticket(asked, diff=DIFF, files=["app.py"], settings=Settings())
+    assert waiting_reason(asked).startswith("changes requested")
+
+    unreachable = in_review_ticket()
+    review._unavailable(unreachable, "the reviewer could not be reached: boom")
+    assert waiting_reason(unreachable).startswith("review unavailable")
+
+    approved = in_review_ticket()
+    tracker.finish_run(int(ticket_run(approved)["id"]), status="completed")
+    reviewer["box"]["text"] = "APPROVE\nfine"
+    review.review_ticket(approved, diff=DIFF, files=["app.py"], settings=Settings())
+    assert status_of(approved) == tickets.DONE
+    assert review.waiting_on_person(approved) is None
+
+
+def test_approve_to_done_moves_the_ticket_in_one_action_credited_to_the_user(
+    db: Path, reviewer: dict[str, Any], client: Any
+) -> None:
+    ticket_id, files = partially_approved_ticket()
+    review.review_ticket(ticket_id, diff=truncated_diff(files), files=files,
+                         settings=Settings())
+    assert status_of(ticket_id) == tickets.IN_REVIEW
+
+    reply = client.post(f"/api/tickets/{ticket_id}/approve",
+                        json={"actor": "alway", "note": "checked the rest by hand"})
+
+    assert reply.status_code == 200, reply.text
+    assert status_of(ticket_id) == tickets.DONE
+    moves = [e for e in tickets.events(ticket_id)
+             if e["to_status"] in (tickets.IN_QA, tickets.DONE)
+             and e["from_status"] != e["to_status"]]
+    assert [(e["from_status"], e["to_status"]) for e in moves] == [
+        (tickets.IN_REVIEW, tickets.IN_QA), (tickets.IN_QA, tickets.DONE)]
+    assert all(e["actor"] == "alway" for e in moves)
+    assert all("checked the rest by hand" in e["note"] for e in moves)
+    assert review.waiting_on_person(ticket_id) is None
+
+
+def test_approve_to_done_is_refused_when_the_run_missed_the_gate(
+    db: Path, reviewer: dict[str, Any], client: Any
+) -> None:
+    ticket_id, files = partially_approved_ticket(run_status="failed")
+    review.review_ticket(ticket_id, diff=truncated_diff(files), files=files,
+                         settings=Settings())
+
+    reply = client.post(f"/api/tickets/{ticket_id}/approve", json={"actor": "alway"})
+
+    assert reply.status_code == 409
+    assert "verification gate" in reply.json()["error"]
+    assert "failed" in reply.json()["error"]
+    assert status_of(ticket_id) == tickets.IN_REVIEW

@@ -63,7 +63,7 @@ export const TICKET_STATUSES: TicketStatus[] = ['backlog', 'ready', 'in_progress
 /** The triage model's reading of why a ticket failed (eng_crew/triage.py). */
 export type DiagnosisCategory = 'real_bug' | 'flaky_test' | 'environment' | 'unclear_criteria' | 'budget_exhausted' | 'merge_conflict' | 'unknown'
 export interface Diagnosis { category: DiagnosisCategory | string; summary: string; next_step: string; at?: string }
-export interface BacklogItem { id: number; title: string; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
+export interface BacklogItem { id: number; title: string; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
 
 /** A ticket this one waits on, as the tracker reports it. */
 export interface TicketRef { id: number; title: string; status: string }
@@ -146,6 +146,12 @@ export function setTicketBudget(id: number, budget_usd: number, actor = 'user'):
  *  has a verdict, or has no budget left for one. */
 export function reviewTicket(id: number): Promise<{ ok: boolean; started: boolean }> {
   return post('/api/tickets/' + id + '/review', {})
+}
+/** Approve → Done: a person moves a ticket in review through QA to done in
+ *  one action, credited to them. 409, with the reason, when the run did not
+ *  pass the verification gate. */
+export function approveTicket(id: number, note = '', actor = 'user'): Promise<{ ok: boolean; ticket: Ticket }> {
+  return post('/api/tickets/' + id + '/approve', { actor, note })
 }
 export function getTicketEvents(id: number): Promise<{ events: TicketEvent[] }> { return api('/api/tickets/' + id + '/events') }
 export function runTicket(id: number): Promise<{ ok: boolean }> { return post('/api/tickets/' + id + '/run', {}) }
