@@ -138,6 +138,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CONSOLE_PERMISSION_TIMEOUT_SECONDS` | `300` | A Console permission request with no answer in this time is denied |
 | `ENG_CREW_CONSOLE_SESSION_CAP_USD` | `5.00` | What one Console session may spend before it takes no new message (0 = no cap) |
 | `ENG_CREW_CONSOLE_EFFORT` | `medium` | The `--effort` level of a Console session |
+| `ENG_CREW_CONSOLE_ENG_CREW_MCP` | `false` | Give the Console (and no other agent) eng-crew's own MCP server: file and build tickets and manage services from the chat. A call that starts, stops or spends always asks, and the Console may not stop the dashboard |
 | `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
 
 ## Tickets

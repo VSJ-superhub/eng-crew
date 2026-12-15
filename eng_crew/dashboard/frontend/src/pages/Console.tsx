@@ -33,6 +33,10 @@ interface Preview {
   url?: string
   query?: string
   pattern?: string
+  /** eng-crew's own tools: what the call does, a note on its cost, its arguments. */
+  action?: string
+  note?: string
+  fields?: { label: string; value: string }[]
 }
 
 /** One transcript entry. `kind` decides which of the other fields are set. */
@@ -52,6 +56,7 @@ interface ConsoleEvent {
   tool?: string
   preview?: Preview
   always_label?: string | null
+  always_note?: string | null
   timeout_seconds?: number
   decision?: 'allow' | 'deny'
   scope?: 'once' | 'session'
@@ -104,6 +109,7 @@ const BY_LABEL: Record<string, string> = {
   interrupt: 'Interrupted',
   ended: 'Turn ended',
   cancelled: 'Withdrawn by Claude',
+  policy: 'eng-crew policy',
 }
 const OUTCOME_LABEL: Record<string, string> = {
   done: 'Turn finished',
@@ -120,6 +126,7 @@ function toolHeadline(tool: string, p: Preview): string {
   if (t === 'edit' || t === 'multiedit' || t === 'notebookedit') return 'Claude wants to edit a file'
   if (t === 'webfetch') return 'Claude wants to fetch a web page'
   if (t === 'websearch') return 'Claude wants to search the web'
+  if (p.action) return `Claude wants to: ${p.action}`
   if (t.startsWith('mcp__')) return 'Claude wants to use an MCP tool'
   return `Claude wants to use ${tool}`
 }
@@ -232,6 +239,22 @@ function PermissionCard({ event, decision, onDecide }: {
         </p>
       )}
       {p.diff ? <DiffView diff={p.diff} /> : null}
+      {p.action && (
+        <div className='space-y-2'>
+          <p className='text-[11px] font-semibold uppercase tracking-wider text-violet-300/90'>eng-crew action</p>
+          {p.fields && p.fields.length > 0 && (
+            <dl className='grid gap-x-4 gap-y-1.5 sm:grid-cols-[9rem_1fr] rounded-lg bg-[#0b0d13] border border-white/5 px-3 py-2.5 text-xs'>
+              {p.fields.map(f => (
+                <div key={f.label} className='contents'>
+                  <dt className='text-gray-500'>{f.label}</dt>
+                  <dd className='text-gray-100 whitespace-pre-wrap break-words min-w-0'>{f.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {p.note && <p className='text-xs text-gray-300 leading-relaxed'>{p.note}</p>}
+        </div>
+      )}
       {(p.url || p.query) && (
         <p className='text-xs text-gray-300 break-all'><span className='text-gray-500'>{p.url ? 'Address ' : 'Search '}</span><code className='font-mono text-gray-100'>{p.url || p.query}</code></p>
       )}
@@ -256,7 +279,7 @@ function PermissionCard({ event, decision, onDecide }: {
           </div>
           {!event.always_label && (
             <p className='text-xs text-gray-400'>
-              “Always allow” is not offered here: this command can run other code, or part of it could not be checked, so each call asks.
+              {event.always_note ?? '“Always allow” is not offered here: this command can run other code, or part of it could not be checked, so each call asks.'}
             </p>
           )}
           {event.timeout_seconds ? <p className='text-xs text-amber-200/80'><Countdown at={event.at} seconds={event.timeout_seconds} /></p> : null}

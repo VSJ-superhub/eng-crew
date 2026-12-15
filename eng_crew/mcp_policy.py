@@ -10,6 +10,10 @@ and ``--strict-mcp-config``, which makes the CLI ignore the user's global and
 project servers entirely. What an agent *does* get is configured here
 (``ENG_CREW_AGENT_MCP_SERVERS``), empty by default, and eng-crew's own server is
 removed from it whatever the configuration says.
+
+The one exception is the dashboard Console, a session a person drives and
+answers permission cards for: with ``ENG_CREW_CONSOLE_ENG_CREW_MCP=true`` it
+passes ``own=own_server("console")``. No other caller passes ``own``.
 """
 from __future__ import annotations
 
@@ -31,6 +35,14 @@ STRICT_FLAG = "--strict-mcp-config"
 #: eng_crew.mcp_server, which names it "project-starter"). Never given to an
 #: agent — a run must not be able to start other runs.
 OWN_SERVER_NAMES = ("project-starter", "eng-crew", "eng-crew-mcp")
+
+#: The name the Console registers eng-crew's own server under when it opts in
+#: (ENG_CREW_CONSOLE_ENG_CREW_MCP) — the name its tools are called by,
+#: ``mcp__project-starter__run_task``.
+OWN_SERVER_NAME = "project-starter"
+
+#: What the server is told about who launched it (eng_crew.mcp_server reads it).
+CALLER_ENV = "ENG_CREW_MCP_CALLER"
 
 _UNSET = object()
 
@@ -106,27 +118,53 @@ def servers(spec: Any = _UNSET) -> dict:
     return allowed
 
 
+def own_server(caller: str) -> dict[str, Any]:
+    """eng-crew's own MCP server as a CLI server definition, run by this
+    interpreter and told who ``caller`` is. Only the Console asks for it."""
+    from . import config
+
+    root = str(config._ENG_CREW_ROOT)
+    existing = os.environ.get("PYTHONPATH", "")
+    return {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "eng_crew.mcp_server"],
+        "env": {
+            CALLER_ENV: caller,
+            # So a source checkout that is not pip-installed still imports.
+            "PYTHONPATH": os.pathsep.join(p for p in (root, existing) if p),
+        },
+    }
+
+
 def config_json(
-    spec: Any = _UNSET, *, allow_servers: bool = True, extra: dict | None = None
+    spec: Any = _UNSET, *, allow_servers: bool = True,
+    extra: dict[str, Any] | None = None, own: dict[str, Any] | None = None,
 ) -> str:
     """The ``--mcp-config`` payload. ``allow_servers=False`` means none at all —
     what a sandboxed session (the ticket reviewer) gets. ``extra`` is servers
-    eng-crew's own integrations add (entroly); the own-server rule still holds."""
+    eng-crew's own integrations add (entroly); the own-server rule still holds
+    for both. ``own`` is eng-crew's own server definition, which nothing but the
+    Console's opt-in passes (``eng_crew.console.build_command``) — every other
+    caller leaves it out, so every other agent still never gets the server."""
     if not allow_servers:
         return json.dumps({"mcpServers": {}})
     merged = servers(spec)
     for name, definition in (extra or {}).items():
         if not is_own_server(name):
             merged[str(name)] = definition
+    if own:
+        merged[OWN_SERVER_NAME] = own
     return json.dumps({"mcpServers": merged})
 
 
 def cli_args(
-    spec: Any = _UNSET, *, allow_servers: bool = True, extra: dict | None = None
+    spec: Any = _UNSET, *, allow_servers: bool = True,
+    extra: dict[str, Any] | None = None, own: dict[str, Any] | None = None,
 ) -> list[str]:
     """The flags every agent CLI call carries."""
     return [
         CONFIG_FLAG,
-        config_json(spec, allow_servers=allow_servers, extra=extra),
+        config_json(spec, allow_servers=allow_servers, extra=extra, own=own),
         STRICT_FLAG,
     ]

@@ -400,6 +400,14 @@ def stop_services(service: str = "all") -> str:
     Args:
         service: 'dashboard', 'discord', or 'all' (default).
     """
+    # The Console runs inside the dashboard, so stopping the dashboard from it
+    # would end the session that asked. eng_crew.console refuses the call
+    # before it gets here; this holds even if a permission rule let it through.
+    if (os.environ.get("ENG_CREW_MCP_CALLER") == "console"
+            and str(service or "all").strip().lower() in ("dashboard", "all")):
+        return ("Refused: the Console runs inside the dashboard, so it may not stop "
+                "the dashboard. Stop only the Discord bot (service='discord'), or "
+                "stop the dashboard from a terminal.")
     state = _load_state()
     services = state.get("services", {})
     targets = list(services.keys()) if service == "all" else [service]

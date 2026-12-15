@@ -202,3 +202,26 @@ def test_builder_reviewer_and_discussion_exclude_eng_crews_own_server(
     )
     if role != "reviewer":
         assert A_USER_SERVER in servers, "the configured server never reached the agent"
+
+
+# --- the Console's opt-in to eng-crew's own server ------------------------
+
+
+@pytest.mark.parametrize("role", sorted(EVERY_ROLE))
+def test_with_the_console_opt_in_on_only_the_console_gets_eng_crews_server(
+    role: str, cmds: list[list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from eng_crew import console
+
+    monkeypatch.setenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", "true")
+    console_servers = mcp_config_of(console.build_command(str(tmp_path)))
+    assert ENG_CREW_SERVER in console_servers, "the Console's opt-in did nothing"
+
+    servers = mcp_config_of(EVERY_ROLE[role](cmds))
+    assert not any(mcp_policy.is_own_server(name) for name in servers), (
+        f"the {role} was handed eng-crew's own server because the Console opted in"
+    )
+    # And the policy's own default refuses it, whatever the opt-in says.
+    assert not any(mcp_policy.is_own_server(n)
+                   for n in json.loads(mcp_policy.config_json())["mcpServers"])
+

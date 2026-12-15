@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from eng_crew import console, tracker  # noqa: E402
+from eng_crew import console, mcp_policy, tracker  # noqa: E402
 
 #: A JSON object, as the CLI and eng-crew exchange them.
 Json = dict[str, Any]
@@ -939,3 +939,170 @@ def test_builder_env_is_unchanged_by_the_console_filter(
     session = console.session_env()
     assert not set(DASHBOARD_SECRETS) & set(session)
     assert "ANTHROPIC_API_KEY" not in session
+
+
+# --- eng-crew's own MCP server, for the Console only ------------------------------
+
+OWN_SPELLINGS = ("project-starter", "eng-crew", "eng_crew", "eng-crew-mcp")
+
+
+def mcp_servers_of(cmd: list[str]) -> Json:
+    servers: Json = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]
+    return servers
+
+
+def own_tool(name: str, tool_input: Json | None = None, n: int = 0) -> Json:
+    return {"id": f"own-{name}-{n}", "name": f"mcp__project-starter__{name}",
+            "input": tool_input or {}}
+
+
+@pytest.fixture
+def eng_crew_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", "true")
+
+
+def test_eng_crew_mcp_is_off_by_default_and_then_the_console_does_not_get_it(
+    tmp_path: Path, project: Path, enabled: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eng_crew.config import Settings
+
+    monkeypatch.delenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", raising=False)
+    assert Settings().console_eng_crew_mcp is False
+    assert console.eng_crew_mcp_enabled() is False
+    # Even a configured agent server under one of its spellings stays out.
+    monkeypatch.setenv("ENG_CREW_AGENT_MCP_SERVERS", json.dumps({"eng-crew": {"command": "x"}}))
+    spawner = Spawner([])
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("hi")
+    wait_for(lambda: session.state == "idle" and session.turns == 1)
+    servers = mcp_servers_of(spawner.procs[0].cmd)
+    assert not any(mcp_policy.is_own_server(name) for name in servers)
+    monkeypatch.setenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", "false")
+    assert console.eng_crew_mcp_enabled() is False
+    assert not any(mcp_policy.is_own_server(n)
+                   for n in mcp_servers_of(console.build_command(str(project))))
+
+
+def test_eng_crew_mcp_on_gives_the_console_eng_crews_own_server(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None,
+) -> None:
+    spawner = Spawner([])
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("what is running?")
+    wait_for(lambda: session.state == "idle" and session.turns == 1)
+    cmd = spawner.procs[0].cmd
+    assert "--strict-mcp-config" in cmd
+    servers = mcp_servers_of(cmd)
+    assert "project-starter" in servers
+    server = servers["project-starter"]
+    # It is eng-crew's real server, launched by this interpreter, and it knows
+    # the Console is the caller.
+    assert server["args"][-2:] == ["-m", "eng_crew.mcp_server"]
+    assert server["env"]["ENG_CREW_MCP_CALLER"] == "console"
+    assert console.settings_summary()["eng_crew_mcp"] is True
+
+
+@pytest.mark.parametrize("name", ["run_task", "resume_run", "start_services", "stop_services"])
+def test_eng_crew_tools_that_start_stop_or_spend_offer_no_always_allow(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None, name: str,
+) -> None:
+    rules, label = console.always_rules(f"mcp__project-starter__{name}", {})
+    assert rules == frozenset() and label is None
+    # Not under a differently spelled server name either.
+    assert console.always_rules(f"mcp__eng_crew__{name}", {}) == (frozenset(), None)
+
+    args = {"service": "discord"} if name == "stop_services" else {}
+    spawner = Spawner([own_tool(name, args, 0), own_tool(name, args, 1)])
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("go")
+    card = wait_for(lambda: session.pending())[0]
+    assert card["tool"] == f"mcp__project-starter__{name}"
+    assert card["always_label"] is None
+    with pytest.raises(ValueError):
+        session.decide(card["request_id"], "always")
+    session.decide(card["request_id"], "allow")
+    # The second call asks again: Allow once covered one call only.
+    second = wait_for(lambda: session.pending())[0]
+    assert second["request_id"] != card["request_id"]
+    session.decide(second["request_id"], "deny")
+    wait_for(lambda: "turn_end" in kinds(session))
+
+
+@pytest.mark.parametrize("service", ["dashboard", "all", "", None, " Dashboard "])
+def test_console_stop_services_for_the_dashboard_is_refused_with_a_reason(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None, service: Any,
+) -> None:
+    args = {} if service is None else {"service": service}
+    spawner = Spawner([own_tool("stop_services", args)])
+    manager = make_manager(tmp_path, spawner)
+    session = manager.create(str(project))
+    session.send("stop everything")
+    wait_for(lambda: "turn_end" in kinds(session))
+
+    assert session.pending() == []
+    assert not [e for e in session.events_after(0) if e["kind"] == "permission"]
+    [answer] = spawner.procs[0].responses()
+    assert answer["behavior"] == "deny"
+    assert "dashboard" in answer["message"] and "Console" in answer["message"]
+    [entry] = manager.permission_log()
+    assert entry["tool"] == "mcp__project-starter__stop_services"
+    assert entry["decision"] == "deny" and entry["by"] == "policy"
+
+
+def test_a_read_only_eng_crew_tool_can_be_always_allowed(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None,
+) -> None:
+    for name in ("list_projects", "services_status"):
+        rules, label = console.always_rules(f"mcp__project-starter__{name}", {})
+        assert rules and label
+    spawner = Spawner([own_tool("list_projects", n=0), own_tool("list_projects", n=1)])
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("list the projects twice")
+    card = wait_for(lambda: session.pending())[0]
+    assert "list" in card["preview"]["action"].lower()
+    session.decide(card["request_id"], "always")
+    wait_for(lambda: "turn_end" in kinds(session))
+    assert [a["behavior"] for a in spawner.procs[0].responses()] == ["allow", "allow"]
+    assert len([e for e in session.events_after(0) if e["kind"] == "permission"]) == 1
+
+
+def test_a_build_the_console_dispatches_is_a_ticket_not_session_spend(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None,
+) -> None:
+    task = {"project_path": str(project), "task": "add pagination"}
+    spawner = Spawner([own_tool("run_task", task)], cost=0.03)
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("build pagination")
+    card = wait_for(lambda: session.pending())[0]
+    # The card says what the build is: a ticket with its own budget.
+    note = card["preview"]["note"]
+    assert "ticket" in note and "budget" in note and "Console" in note
+    session.decide(card["request_id"], "allow")
+    wait_for(lambda: "turn_end" in kinds(session))
+    # Only what the Console's own CLI reported is the session's spend.
+    assert session.total_cost_usd == pytest.approx(0.03)
+
+
+def test_eng_crew_tool_decisions_are_in_the_permission_log(
+    tmp_path: Path, project: Path, enabled: None, eng_crew_mcp: None,
+) -> None:
+    spawner = Spawner([own_tool("services_status", n=0),
+                       own_tool("run_task", {"project_path": str(project), "task": "x"}, 1)])
+    manager = make_manager(tmp_path, spawner)
+    session = manager.create(str(project))
+    session.send("go")
+    first = wait_for(lambda: session.pending())[0]
+    session.decide(first["request_id"], "allow")
+    second = wait_for(lambda: [p for p in session.pending()
+                               if p["request_id"] != first["request_id"]])[0]
+    session.decide(second["request_id"], "deny", reason="not today")
+    wait_for(lambda: "turn_end" in kinds(session))
+    log = manager.permission_log()
+    tools = {e["tool"]: e for e in log}
+    assert tools["mcp__project-starter__services_status"]["decision"] == "allow"
+    denied = tools["mcp__project-starter__run_task"]
+    assert denied["decision"] == "deny" and denied["reason"] == "not today"
+    # Logged in words a person reads: the task, not a JSON dump of the input.
+    assert denied["summary"].startswith("mcp__project-starter__run_task: x")
+    assert "{" not in denied["summary"]
+    assert {e["by"] for e in log} == {"user"}

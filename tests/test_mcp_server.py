@@ -102,3 +102,30 @@ def test_run_task_reports_a_ticket_that_was_filed_but_not_started(monkeypatch):
 
     assert "not started" in out
     assert "WIP limit reached" in out
+
+
+@pytest.mark.parametrize("service", ["dashboard", "all", "DASHBOARD"])
+def test_stop_services_from_the_console_refuses_to_stop_the_dashboard(
+    monkeypatch: pytest.MonkeyPatch, service: str,
+) -> None:
+    """The Console runs inside the dashboard: stopping it would end the very
+    session that asked. The server refuses even if a permission rule let it through."""
+    monkeypatch.setenv("ENG_CREW_MCP_CALLER", "console")
+    monkeypatch.setattr(mcp_server, "_load_state",
+                        lambda: {"services": {"dashboard": {"pid": 4242}}})
+
+    def _never(*_a: object, **_k: object) -> None:
+        raise AssertionError("the dashboard was about to be stopped")
+
+    monkeypatch.setattr(mcp_server, "_is_running", _never)
+    monkeypatch.setattr(mcp_server, "_save_state", _never)
+    out = mcp_server.stop_services(service)
+    assert "refused" in out.lower() and "Console" in out
+
+    # The refusal is for the dashboard only: the Discord bot may still be stopped.
+    monkeypatch.setattr(mcp_server, "_load_state",
+                        lambda: {"services": {"discord": {"pid": 4243}}})
+    monkeypatch.setattr(mcp_server, "_is_running", lambda pid: False)
+    monkeypatch.setattr(mcp_server, "_save_state", lambda state: None)
+    out = mcp_server.stop_services("discord")
+    assert "refused" not in out.lower() and "discord" in out
