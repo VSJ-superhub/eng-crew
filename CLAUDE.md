@@ -430,6 +430,11 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   explicit `--effort`). Each turn's cost is shown, and a session at
   `ENG_CREW_CONSOLE_SESSION_CAP_USD` starts no new turn. Every decision goes to
   `<data dir>/console/permissions.jsonl`, readable on the page, and `.env`
-  values are redacted from that log and from the chat.
+  values are redacted from that log and from the chat. The session's Claude
+  process starts without eng-crew's secrets (`console.session_env`): every
+  variable eng-crew's .env files define and every credential-named one is
+  removed, while PATH, home, temp, system and locale variables stay so the CLI
+  still uses its own login. `ENG_CREW_CONSOLE_ENV_ALLOWLIST` (empty by
+  default) lets named variables through. Builds' agents are not filtered.
 - Dashboard at configurable port (default 9000)
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini

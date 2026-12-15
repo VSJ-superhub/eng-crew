@@ -382,10 +382,97 @@ def build_command(project_path: str, *, resume: str = "",
     return cmd
 
 
-def _cli_env() -> dict[str, str]:
-    from .providers.claude_cli import _cli_env as env
+# --- the session's environment ------------------------------------------------------
 
-    return env()
+#: Names a person may let through to Console sessions, comma-separated.
+ENV_ALLOWLIST_ENV = "ENG_CREW_CONSOLE_ENV_ALLOWLIST"
+
+#: What the CLI needs to start, find its own login and run a shell. A .env that
+#: happens to mention one of these does not take it away; a credential name would.
+_ESSENTIAL_ENV = frozenset({
+    "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USER",
+    "USERNAME", "USERDOMAIN", "LOGNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+    "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "SHELL", "TERM", "LANG", "LANGUAGE", "TZ", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+})
+_ESSENTIAL_PREFIXES = ("LC_", "XDG_")
+
+
+def env_allowlist() -> set[str]:
+    """Variables a person explicitly lets through to Console sessions."""
+    raw = str(_setting(ENV_ALLOWLIST_ENV, "console_env_allowlist", "") or "")
+    return {name.strip().upper() for name in re.split(r"[,\s]+", raw) if name.strip()}
+
+
+def _env_names(path: Path) -> set[str]:
+    """Every variable ``path`` defines, credential or not."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    names = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name = line.partition("=")[0].strip()
+        if name.startswith("export "):
+            name = name[len("export "):].strip()
+        if name:
+            names.add(name.upper())
+    return names
+
+
+def _eng_crew_env_files() -> list[Path]:
+    """eng-crew's own .env files: the checkout's, ~/.eng-crew's and the cwd's."""
+    from . import config
+
+    paths = [config._ENG_CREW_ROOT / ".env", config.user_dir() / ".env", Path.cwd() / ".env"]
+    try:
+        paths += list(config.env_files())
+    except Exception:                                          # pragma: no cover
+        pass
+    return list(dict.fromkeys(paths))
+
+
+def _essential(name: str) -> bool:
+    return name in _ESSENTIAL_ENV or name.startswith(_ESSENTIAL_PREFIXES)
+
+
+def session_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment a Console session's Claude process starts with.
+
+    The dashboard's own environment, minus everything eng-crew's .env files
+    define (the dashboard password, Discord tokens, webhooks, API keys...) and
+    every variable whose name says it is a credential, wherever it came from.
+    What the CLI needs to start and use its own login stays, and a name on
+    ``ENG_CREW_CONSOLE_ENV_ALLOWLIST`` passes through whatever it is. A build's
+    agents are not filtered like this: they are not driven from a browser.
+    """
+    source = dict(os.environ if environ is None else environ)
+    from_env_files = {n for p in _eng_crew_env_files() for n in _env_names(p)}
+    allowed = env_allowlist()
+    env = {}
+    for name, value in source.items():
+        key = name.upper()
+        if key in allowed:
+            env[name] = value
+        elif _SECRET_NAME.search(name):
+            continue
+        elif key in from_env_files and not _essential(key):
+            continue
+        else:
+            env[name] = value
+    return env
+
+
+def _cli_env() -> dict[str, str]:
+    """The Console's environment. The auth variables a builder strips
+    (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN) are credential-named, so they go
+    too — unless a person allowlists one on purpose."""
+    return session_env()
 
 
 # --- one permission request -------------------------------------------------------------

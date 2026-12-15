@@ -162,8 +162,10 @@ class Spawner:
         self.scripts = list(scripts)
         self.cost = cost
         self.procs: list[FakeCLI] = []
+        self.envs: list[dict[str, str]] = []
 
     def __call__(self, cmd: list[str], cwd: str, env: dict[str, str]) -> FakeCLI:
+        self.envs.append(dict(env))
         script = self.scripts.pop(0) if self.scripts else []
         proc = FakeCLI(script, self.cost, cmd)
         self.procs.append(proc)
@@ -626,3 +628,142 @@ def test_secrets_from_env_never_reach_the_chat_or_the_log(
     for path in (tmp_path / "console").rglob("*"):
         if path.is_file():
             assert SECRET not in path.read_text(encoding="utf-8"), path
+
+
+# --- the session's environment carries none of eng-crew's secrets -------------------
+
+#: What the dashboard process holds and a Console session must never see.
+DASHBOARD_SECRETS = {
+    "ENG_CREW_DASHBOARD_PASSWORD": "hunter2-dashboard-password",
+    "ENG_CREW_DASHBOARD_SECRET": "cookie-signing-secret-0123456789",
+    "DISCORD_BOT_TOKEN": "MTA0.discord.bot.token.value.0123456789",
+    "ENG_CREW_DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/abcdef",
+}
+
+
+@pytest.fixture
+def env_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """eng-crew's three .env locations, each defining one variable of its own."""
+    from eng_crew import config
+
+    root, home, cwd = (tmp_path / "checkout", tmp_path / "home", tmp_path / "cwd")
+    for path, line in ((root, "CHECKOUT_ONLY_SETTING=from-checkout\n"),
+                       (home, "HOME_DOTENV_SETTING=from-home\n"),
+                       (cwd, "CWD_DOTENV_SETTING=from-cwd\n")):
+        path.mkdir()
+        (path / ".env").write_text(line, encoding="utf-8")
+    monkeypatch.setattr(config, "_ENG_CREW_ROOT", root)
+    monkeypatch.setenv("ENG_CREW_HOME", str(home))
+    monkeypatch.chdir(cwd)
+    for name in ("CHECKOUT_ONLY_SETTING", "HOME_DOTENV_SETTING", "CWD_DOTENV_SETTING"):
+        monkeypatch.setenv(name, "loaded-into-the-dashboard")
+    for name, value in DASHBOARD_SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("ENG_CREW_CONSOLE_ENV_ALLOWLIST", raising=False)
+    return {"checkout": root, "home": home, "cwd": cwd}
+
+
+def spawned_env(tmp_path: Path, project: Path) -> dict[str, str]:
+    """The environment the Console handed the Claude process it spawned."""
+    spawner = Spawner([])
+    session = make_manager(tmp_path, spawner).create(str(project))
+    session.send("hi")
+    wait_for(lambda: session.state == "idle" and session.turns == 1)
+    return spawner.envs[0]
+
+
+def test_session_env_has_no_dashboard_password_discord_token_or_webhook(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+) -> None:
+    env = spawned_env(tmp_path, project)
+    for name in DASHBOARD_SECRETS:
+        assert name not in env, f"{name} reached the Console session"
+    for value in DASHBOARD_SECRETS.values():
+        assert value not in env.values()
+
+
+def test_session_env_has_nothing_defined_in_eng_crews_env_files(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+) -> None:
+    env = spawned_env(tmp_path, project)
+    for name in ("CHECKOUT_ONLY_SETTING", "HOME_DOTENV_SETTING", "CWD_DOTENV_SETTING"):
+        assert name not in env, f"{name}, defined in an eng-crew .env, reached the session"
+
+
+def test_credential_named_variable_from_no_env_file_is_stripped(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("STRIPE_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                 "DB_PASSWORD", "SLACK_WEBHOOK", "GOOGLE_APPLICATION_CREDENTIALS"):
+        monkeypatch.setenv(name, "shell-exported-value-0123456789")
+    monkeypatch.setenv("PLAIN_SETTING_FROM_SHELL", "kept")
+    env = spawned_env(tmp_path, project)
+    for name in ("STRIPE_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                 "DB_PASSWORD", "SLACK_WEBHOOK", "GOOGLE_APPLICATION_CREDENTIALS"):
+        assert name not in env, f"{name} reached the Console session"
+    assert env.get("PLAIN_SETTING_FROM_SHELL") == "kept"
+
+
+def test_session_env_keeps_what_the_cli_needs_to_run(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept = {"PATH": "/usr/bin", "HOME": "/home/me", "USERPROFILE": "C:\\Users\\me",
+            "APPDATA": "C:\\Users\\me\\AppData\\Roaming", "TEMP": "C:\\Temp",
+            "TMPDIR": "/tmp", "SYSTEMROOT": "C:\\Windows", "SHELL": "/bin/bash",
+            "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    for name, value in kept.items():
+        monkeypatch.setenv(name, value)
+    # Even a .env that happens to mention one of them does not take it away.
+    (env_files["cwd"] / ".env").write_text("PATH=/opt/bin\nCWD_DOTENV_SETTING=x\n",
+                                           encoding="utf-8")
+    env = spawned_env(tmp_path, project)
+    # The filter is at work — what it must remove is gone...
+    assert "CWD_DOTENV_SETTING" not in env and "DISCORD_BOT_TOKEN" not in env
+    # ...and what the CLI needs to start and to find its own login is not.
+    for name, value in kept.items():
+        assert env.get(name) == value, f"{name} was removed"
+
+
+def test_allowlist_passes_a_named_variable_through(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-console-may-use-this-0123456789")
+    monkeypatch.setenv("ENG_CREW_CONSOLE_ENV_ALLOWLIST", "GITHUB_TOKEN, HOME_DOTENV_SETTING")
+    env = spawned_env(tmp_path, project)
+    assert env["GITHUB_TOKEN"] == "ghp-console-may-use-this-0123456789"
+    assert env["HOME_DOTENV_SETTING"] == "loaded-into-the-dashboard"
+    # Allowing one name allows only that name.
+    assert "DISCORD_BOT_TOKEN" not in env
+    assert "ENG_CREW_DASHBOARD_PASSWORD" not in env
+
+
+def test_allowlist_is_empty_by_default(
+    tmp_path: Path, project: Path, enabled: None, env_files: dict[str, Path],
+) -> None:
+    assert console.env_allowlist() == set()
+    assert "GITHUB_TOKEN" not in console.session_env()
+
+
+def test_builder_env_is_unchanged_by_the_console_filter(
+    env_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eng_crew.providers import claude_cli
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-shadowing-key-0123456789")
+    builder = claude_cli._cli_env()
+    import os
+
+    # A builder still gets the parent environment minus only the auth vars
+    # that shadow the CLI's login, exactly as before...
+    assert builder == {k: v for k, v in os.environ.items()
+                       if k not in claude_cli._AUTH_VARS_TO_STRIP}
+    for name, value in DASHBOARD_SECRETS.items():
+        assert builder[name] == value
+    assert builder["CWD_DOTENV_SETTING"] == "loaded-into-the-dashboard"
+    # ...while the Console's filter, built from the same environment, drops them.
+    session = console.session_env()
+    assert not set(DASHBOARD_SECRETS) & set(session)
+    assert "ANTHROPIC_API_KEY" not in session

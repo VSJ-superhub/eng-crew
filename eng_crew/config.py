@@ -197,6 +197,9 @@ class Settings(BaseSettings):
     console_model: str = models.SONNET
     console_effort: str = models.DEFAULT_EFFORT
     console_max_turns: int = 50
+    # Variables a Console session may see although they are credential-named or
+    # defined in eng-crew's .env. Comma-separated; empty by default.
+    console_env_allowlist: str = ""
 
     # --- Verification gate ---
     # Runs the project's own tests/build after the agent tiers and decides the
