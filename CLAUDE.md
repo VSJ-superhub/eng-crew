@@ -107,7 +107,11 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   code, and is cut at `ENG_CREW_TICKET_REVIEW_MAX_DIFF_CHARS` (120000). A
   branch somebody has already merged into that base still reads as the change
   it made, off the merge commit's first parent (`git_skill.branch_diff`), like
-  the file list beside it. The
+  the file list beside it. Generated build output — the dashboard's
+  `static/assets` bundle, `*.min.js`/`*.min.css`, source maps and package
+  lockfiles (`review.is_generated`) — is stripped from that diff *before* the
+  cut, named in the prompt as generated and not reviewed, and never counts as
+  a file the reviewer missed. The
   verdict and its reasons go into `ticket_events`. An approved ticket whose run
   also passed the verification gate moves in_review → in_qa → done, credited to
   `reviewer` and `qa` — unless the diff was truncated: an approval that did not
@@ -122,7 +126,14 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   why, never `changes_requested`, and is *waiting on a review*
   (`review.awaiting_review`) until one gives a verdict.
   `eng-crew review <id>` and the dashboard's Run review button run that review;
-  a ticket with a verdict already is not reviewed again. `done → shipped` is
+  a ticket with a verdict already is not reviewed again. A ticket in review
+  waiting on a person — a truncated approval, a review unavailable, changes
+  requested — says why on its board card and Backlog row
+  (`review.waiting_on_person`, e.g. "reviewer saw 10 of 16 files") beside an
+  Approve → Done button (`POST /api/tickets/<id>/approve`,
+  `review.approve_to_done`): in_review → in_qa → done in one action, credited
+  to the person with a note, refused with the reason when the run did not pass
+  the verification gate or the actor is an eng-crew robot. `done → shipped` is
   refused for every eng-crew actor (`tickets.ROBOTS`) — shipping is a human
   action.
 - Every ticket carries a spending budget (`eng_crew/budget.py`) — the

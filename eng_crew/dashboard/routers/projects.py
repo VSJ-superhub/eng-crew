@@ -96,8 +96,14 @@ class PlanGoalPayload(BaseModel):
 async def api_backlog_list(status: Optional[str] = None, project: Optional[str] = None):
     # Annotated with what each ticket waits on: the list offers a Build button,
     # and a blocked ticket's build would be refused.
+    from ... import review
+
+    # And why a ticket in review is waiting on a person, so the list can say
+    # so and offer the one-click approve beside it.
     return JSONResponse([
-        tickets.with_dependencies(t)
+        {**tickets.with_dependencies(t),
+         "waiting_on": review.waiting_on_person(t["id"])
+         if t.get("status") == tickets.IN_REVIEW else None}
         for t in list_backlog_items(status=status, project_path=project)
     ])
 
@@ -159,6 +165,8 @@ async def api_ticket_get(ticket_id: int):
         # unreachable — so the page can offer to run it.
         "awaiting_review": review.awaiting_review(ticket_id) is not None,
         "review_stopped": review.why_unreviewed(ticket_id),
+        # A review answered and it stops short of done: a person decides.
+        "waiting_on": review.waiting_on_person(ticket_id),
         "allowed_transitions": sorted(tickets.allowed_transitions(ticket["status"])),
     })
 
@@ -177,6 +185,27 @@ async def api_ticket_status(ticket_id: int, payload: TicketStatusIn):
     except tickets.TransitionRefused as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse({"ok": True, "ticket": ticket})
+
+class TicketApproveIn(BaseModel):
+    """A person approving a ticket in review straight to done."""
+    actor: str = "user"
+    note: str = ""
+
+
+@router.post("/tickets/{ticket_id}/approve")
+async def api_ticket_approve(ticket_id: int, payload: TicketApproveIn) -> JSONResponse:
+    """Approve → Done: in_review -> in_qa -> done in one action, credited to
+    the person. Refused with the reason when the run missed the gate."""
+    if not get_backlog_item(ticket_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    from ... import review
+
+    try:
+        ticket = review.approve_to_done(ticket_id, payload.actor, payload.note)
+    except tickets.TransitionRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True, "ticket": ticket})
+
 
 class TicketBudgetIn(BaseModel):
     """A new spend authority for a ticket, and who authorised it."""
@@ -366,6 +395,9 @@ async def api_project_queue(project_id: int):
             and review.awaiting_review(t["id"]) is not None,
             # What stopped that review, or None while it is still on its way.
             "review_stopped": review.why_unreviewed(t["id"])
+            if t["status"] == tickets.IN_REVIEW else None,
+            # A review answered short of done — the card offers Approve → Done.
+            "waiting_on": review.waiting_on_person(t["id"])
             if t["status"] == tickets.IN_REVIEW else None,
             # An agent resolving the conflicts that refused its build, and how
             # the last resolution went.

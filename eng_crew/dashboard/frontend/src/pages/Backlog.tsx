@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ApiError, createBacklogItem, deleteBacklogItem, getBacklog, getProjects,
+  ApiError, approveTicket, createBacklogItem, deleteBacklogItem, getBacklog, getProjects,
   moveTicket, runTicket, updateBacklogItem,
 } from '../api/client';
 import type { BacklogItem, Project, TicketStatus } from '../api/client';
+import WaitingOnYou from '../components/WaitingOnYou';
 
 const TYPE_META: Record<string, { label: string; cls: string }> = {
   bug:     { label: 'Bug',     cls: 'bg-red-900/50 text-red-300' },
@@ -51,6 +52,9 @@ export default function Backlog() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<number | null>(null)
   const [error, setError] = useState('')
+  // The ticket a refused action belonged to: its row shows the refusal too,
+  // since the banner at the top is out of sight from a row further down.
+  const [errorItem, setErrorItem] = useState<number | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newCriteria, setNewCriteria] = useState('')
@@ -71,9 +75,9 @@ export default function Backlog() {
   useEffect(() => { load() }, [])
 
   const act = async (id: number, fn: () => Promise<unknown>) => {
-    setBusy(id); setError('')
+    setBusy(id); setError(''); setErrorItem(null)
     try { await fn() }
-    catch (e) { setError(errorText(e)) }
+    catch (e) { setError(errorText(e)); setErrorItem(id) }
     finally { setBusy(null); await load() }
   }
 
@@ -236,6 +240,16 @@ export default function Backlog() {
                   Delete
                 </button>
               </div>
+
+              {item.status === 'in_review' && item.waiting_on && (
+                <WaitingOnYou className='mt-3' reason={item.waiting_on} busy={busy === item.id}
+                  onApprove={() => act(item.id, () => approveTicket(item.id, 'approved from the Backlog page'))} />
+              )}
+              {errorItem === item.id && error && (
+                <p role='alert' className='mt-2 text-[11px] text-red-300 bg-red-500/10 border border-red-500/30 rounded px-2 py-1'>
+                  {error}
+                </p>
+              )}
 
               {/* Acceptance criteria — the gate on becoming ready, so it is editable here. */}
               <div className='mt-3 pt-3 border-t border-white/5'>
