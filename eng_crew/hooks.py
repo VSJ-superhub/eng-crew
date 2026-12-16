@@ -157,6 +157,43 @@ def _is_protected(ref: str) -> bool:
     return name.lower() in PROTECTED_BRANCHES
 
 
+#: `git branch` flags that create, delete, rename, copy, force or re-point a
+#: branch. With one of these, a protected name is the branch being changed.
+_BRANCH_CHANGING_LONG = frozenset({
+    "--delete", "--move", "--copy", "--force", "--set-upstream-to",
+    "--unset-upstream", "--edit-description", "--track", "--no-track",
+})
+_BRANCH_CHANGING_SHORT = frozenset("dDmMcCfut")
+
+#: `git branch` flags that only filter a listing. With one of these (and no
+#: changing flag), `main` is what branches are compared against, not a target:
+#: `git branch --no-merged main` moves nothing.
+_BRANCH_LISTING = frozenset({
+    "--merged", "--no-merged", "--contains", "--no-contains", "--points-at",
+    "--list",
+})
+
+
+def _branch_listing(subcommand: str, rest: list[str]) -> bool:
+    """Is this `git branch` command a read-only listing, whatever it names?"""
+    if subcommand != "branch":
+        return False
+    listing = False
+    for arg in rest:
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            flag = arg.split("=", 1)[0]
+            if flag in _BRANCH_CHANGING_LONG:
+                return False
+            listing = listing or flag in _BRANCH_LISTING
+        elif arg.startswith("-") and len(arg) > 1:
+            if any(ch in _BRANCH_CHANGING_SHORT for ch in arg[1:]):
+                return False
+            listing = listing or "l" in arg[1:]
+    return listing
+
+
 def _git_reason(args: list[str], work_dir: str, main_project_path: str) -> str | None:
     """Why this git command is refused, or None."""
     subcommand = ""
@@ -204,7 +241,7 @@ def _git_reason(args: list[str], work_dir: str, main_project_path: str) -> str |
                     f"{work_dir} instead."
                 )
 
-    if subcommand in _REF_MOVING:
+    if subcommand in _REF_MOVING and not _branch_listing(subcommand, rest):
         for arg in rest:
             if _is_protected(arg):
                 return (
