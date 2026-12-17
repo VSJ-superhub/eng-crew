@@ -455,19 +455,17 @@ def test_permission_card_label_states_what_always_allow_covers() -> None:
         "Always allow commands that start with `cd` or `pytest` this session")
     assert label("npm run test") == (
         "Always allow commands that start with `npm run test` this session")
-    assert console.always_rules("Edit", EDIT["input"]) == (
-        frozenset({"Edit"}), "Always allow Edit this session")
+    # A tool that is neither a shell nor a file tool: the rule is the tool itself.
+    assert console.always_rules("WebFetch", {"url": "https://example.com"}) == (
+        frozenset({"WebFetch"}), "Always allow WebFetch this session")
 
 
-def test_always_allow_for_a_non_shell_tool_is_unchanged(
+def test_always_allow_for_an_edit_covers_later_edits_inside_the_project(
     tmp_path: Path, project: Path, enabled: None,
 ) -> None:
     other: Json = {"file_path": "src/other.py", "old_string": "a", "new_string": "b"}
-    # The rule is the tool itself, whatever the file.
-    assert console.always_rules("Edit", other) == (
-        frozenset({"Edit"}), "Always allow Edit this session")
     asked = asked_after_always(tmp_path, project, EDIT["input"], other, tool="Edit")
-    assert asked == [], "every later Edit is allowed by the session rule"
+    assert asked == [], "a later Edit inside the project is allowed by the session rule"
 
 
 def test_permission_card_shows_the_file_path_and_diff_of_an_edit(
@@ -1111,3 +1109,183 @@ def test_eng_crew_tool_decisions_are_in_the_permission_log(
     assert denied["summary"].startswith("mcp__project-starter__run_task: x")
     assert "{" not in denied["summary"]
     assert {e["by"] for e in log} == {"user"}
+
+
+# --- a file tool's "Always allow" is scoped to the session's project folder ---------
+
+
+def edit(path: str) -> Json:
+    return {"file_path": path, "old_string": "a", "new_string": "b"}
+
+
+def first_card(tmp_path: Path, project: Path, tool: str, tool_input: Json) -> Json:
+    session = make_manager(tmp_path, Spawner([_tool(tool, tool_input, 0)])).create(str(project))
+    session.send("go")
+    return wait_for(lambda: session.pending())[0]
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Edit", edit("src/app.py")),
+    ("Write", {"file_path": "src/new.py", "content": "x = 1\n"}),
+    ("MultiEdit", {"file_path": "src/app.py", "edits": [{"old_string": "a", "new_string": "b"}]}),
+    ("NotebookEdit", {"notebook_path": "nb/analysis.ipynb", "new_source": "print(1)"}),
+    ("Read", {"file_path": "README.md"}),
+])
+def test_file_tool_card_offers_always_allow_in_the_project_folder(
+    tmp_path: Path, project: Path, enabled: None, tool: str, tool_input: Json,
+) -> None:
+    card = first_card(tmp_path, project, tool, tool_input)
+    label = card["always_label"]
+    assert label, "a path inside the project is offered the folder-scoped Always allow"
+    assert tool in label
+    assert str(project) in label
+    assert "project folder" in label and "this session" in label
+    # An absolute path inside the project is offered it too.
+    absolute = dict(tool_input)
+    key = "notebook_path" if "notebook_path" in tool_input else "file_path"
+    absolute[key] = str(project / str(tool_input[key]))
+    rules, abs_label = console.always_rules(tool, absolute, root=str(project))
+    assert rules and abs_label == label
+
+
+def test_folder_rule_allows_later_calls_inside_the_project_folder(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    (project / "src").mkdir()
+    inside = [edit("src/other.py"), edit(str(project / "src" / "deep" / "x.py")),
+              edit("src/../README.md"), edit("./notes.txt")]
+    root = str(project)
+    rules, _ = console.always_rules("Edit", edit("src/app.py"), root=root)
+    assert rules and rules != frozenset({"Edit"}), "the rule is scoped, not the bare tool"
+    for call in inside:
+        assert console.session_allows("Edit", call, set(rules), root=root), call
+    asked = asked_after_always(tmp_path, project, edit("src/app.py"), *inside, tool="Edit")
+    assert asked == [], "every later Edit inside the project is allowed by the rule"
+
+
+def test_folder_rule_does_not_allow_a_path_outside_the_project(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    sibling = tmp_path / (project.name + "-other")      # shares the folder's name prefix
+    outside = [edit(str(elsewhere / "x.py")), edit(str(sibling / "x.py")),
+               edit(str(Path.home() / ".bashrc"))]
+    asked = asked_after_always(tmp_path, project, edit("src/app.py"), *outside, tool="Edit")
+    assert asked == outside, "a path outside the project folder still shows a card"
+
+
+def test_folder_rule_does_not_allow_a_dotdot_escape(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    escapes = [edit("../secrets.txt"), edit("src/../../secrets.txt"),
+               edit(str(project / ".." / "secrets.txt"))]
+    asked = asked_after_always(tmp_path, project, edit("src/app.py"), *escapes, tool="Edit")
+    assert asked == escapes, "a ../ path that leaves the project still shows a card"
+
+
+def test_folder_rule_does_not_allow_a_symlink_that_resolves_outside(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    target = tmp_path / "outside-dir"
+    target.mkdir()
+    link = project / "linked"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system cannot create a symlink")
+    through_link = edit("linked/x.py")
+    asked = asked_after_always(tmp_path, project, edit("src/app.py"), through_link, tool="Edit")
+    assert asked == [through_link], "a symlink out of the project still shows a card"
+    assert console.always_rules("Edit", through_link, root=str(project)) == (frozenset(), None)
+
+
+@pytest.mark.parametrize("tool_input", [
+    edit("../outside.py"),
+    {"file_path": "", "old_string": "a", "new_string": "b"},
+    {"old_string": "a", "new_string": "b"},
+])
+def test_file_tool_outside_the_project_or_with_no_path_offers_no_always_allow(
+    tmp_path: Path, project: Path, enabled: None, tool_input: Json,
+) -> None:
+    assert console.always_rules("Edit", tool_input, root=str(project)) == (frozenset(), None)
+    card = first_card(tmp_path, project, "Edit", tool_input)
+    assert card["always_label"] is None
+    assert "project folder" in (card.get("always_note") or "")
+    outside_abs = edit(str(tmp_path / "elsewhere.py"))
+    assert console.always_rules("Edit", outside_abs, root=str(project)) == (frozenset(), None)
+
+
+def test_folder_rule_refuses_always_for_a_path_outside_the_project(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    session = make_manager(tmp_path, Spawner([_tool("Edit", edit("../x.py"), 0)])).create(
+        str(project))
+    session.send("go")
+    card = wait_for(lambda: session.pending())[0]
+    with pytest.raises(ValueError, match="project folder"):
+        session.decide(card["request_id"], "always")
+
+
+def test_folder_rule_does_not_carry_to_another_session_or_project(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    other_project = tmp_path / "proj2"
+    other_project.mkdir()
+    in_other = edit(str(other_project / "src" / "a.py"))
+    spawner = Spawner([_tool("Edit", edit("src/app.py"), 0), _tool("Edit", edit("src/app.py"), 1),
+                       _tool("Edit", in_other, 4)],
+                      [_tool("Edit", edit("src/b.py"), 2)],
+                      [_tool("Edit", edit(str(project / "src" / "c.py")), 3)])
+    manager = make_manager(tmp_path, spawner)
+    first = manager.create(str(project))
+    first.send("go")
+    card = wait_for(lambda: first.pending())[0]
+    first.decide(card["request_id"], "always")
+    # The same session's rule does not reach a file in another project.
+    other = wait_for(lambda: first.pending())[0]
+    assert other["input"] == in_other
+    first.decide(other["request_id"], "deny")
+    wait_for(lambda: "turn_end" in kinds(first))
+    assert len([e for e in first.events_after(0) if e["kind"] == "permission"]) == 2
+
+    # Another session in the same project asks again.
+    second = manager.create(str(project))
+    second.send("go")
+    assert wait_for(lambda: second.pending())[0]["input"] == edit("src/b.py")
+
+    # A session in another project asks, even for a path in the first project.
+    third = manager.create(str(other_project))
+    third.send("go")
+    assert wait_for(lambda: third.pending())[0]["input"] == edit(str(project / "src" / "c.py"))
+
+
+def test_folder_scoped_decision_is_logged_with_session_scope_and_the_folder(
+    tmp_path: Path, project: Path, enabled: None,
+) -> None:
+    spawner = Spawner([_tool("Edit", edit("src/app.py"), 0), _tool("Edit", edit("src/b.py"), 1)])
+    manager = make_manager(tmp_path, spawner)
+    session = manager.create(str(project))
+    session.send("go")
+    card = wait_for(lambda: session.pending())[0]
+    session.decide(card["request_id"], "always")
+    wait_for(lambda: "turn_end" in kinds(session))
+    log = manager.permission_log()
+    chosen = [e for e in log if e["by"] == "user"]
+    assert len(chosen) == 1
+    assert chosen[0]["decision"] == "allow" and chosen[0]["scope"] == "session"
+    assert chosen[0]["folder"] == str(project)
+    auto = [e for e in log if e["by"] == "session_rule"]
+    assert len(auto) == 1 and auto[0]["folder"] == str(project)
+    decision = [e for e in session.events_after(0)
+                if e["kind"] == "permission_decision" and e["by"] == "user"][0]
+    assert decision["scope"] == "session" and decision["folder"] == str(project)
+
+
+def test_shell_and_own_tool_always_rules_are_unchanged_by_a_root(project: Path) -> None:
+    for command in ("pytest -q", "git status", "cd src && pytest -q", "python x.py"):
+        assert (console.always_rules("Bash", cmd(command), root=str(project))
+                == console.always_rules("Bash", cmd(command)))
+    for name in ("run_task", "list_projects"):
+        tool = f"mcp__project-starter__{name}"
+        assert console.always_rules(tool, {}, root=str(project)) == console.always_rules(tool, {})

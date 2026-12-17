@@ -60,6 +60,7 @@ interface ConsoleEvent {
   timeout_seconds?: number
   decision?: 'allow' | 'deny'
   scope?: 'once' | 'session'
+  folder?: string
   by?: string
   reason?: string
   cost_usd?: number
@@ -78,6 +79,7 @@ interface LogEntry {
   summary: string
   decision: 'allow' | 'deny'
   scope: 'once' | 'session'
+  folder?: string
   by: string
   reason: string
 }
@@ -287,7 +289,9 @@ function PermissionCard({ event, decision, onDecide }: {
       ) : (
         <p className={'text-xs font-medium ' + (decision!.decision === 'allow' ? 'text-emerald-300' : 'text-red-300')}>
           {decision!.decision === 'allow'
-            ? (decision!.scope === 'session' ? 'Allowed for the rest of this session' : 'Allowed once')
+            ? (decision!.scope === 'session'
+              ? (decision!.folder ? `Allowed in ${decision!.folder} for the rest of this session` : 'Allowed for the rest of this session')
+              : 'Allowed once')
             : 'Denied'}
           <span className='text-gray-500 font-normal'> · {BY_LABEL[decision!.by ?? ''] ?? 'Unknown'} · {clock(decision!.at)}</span>
           {decision!.reason && decision!.by !== 'session_rule' && <span className='block text-gray-400 font-normal mt-1'>“{decision!.reason}”</span>}
@@ -368,7 +372,7 @@ function Transcript({ events, onDecide }: {
             return <li key={e.seq}><PermissionCard event={e} decision={decisions.get(e.request_id ?? '')} onDecide={onDecide} /></li>
           case 'permission_decision':
             return e.by === 'session_rule' ? (
-              <li key={e.seq} className='text-xs text-emerald-300/80 pl-1'>✓ {e.tool} allowed by this session’s “always allow” rule</li>
+              <li key={e.seq} className='text-xs text-emerald-300/80 pl-1'>✓ {e.tool} allowed by this session’s “always allow” rule{e.folder ? ' for the project folder' : ''}</li>
             ) : null
           case 'turn_end':
             return (
@@ -435,6 +439,7 @@ function PermissionLog() {
             <div className='min-w-0'>
               <p className='text-sm font-medium text-gray-100'>{e.tool}</p>
               <p className='text-xs font-mono text-gray-400 break-all'>{e.summary}</p>
+              {e.folder && <p className='text-xs text-gray-500 mt-0.5 break-all'>Project folder: <span className='font-mono text-gray-400'>{e.folder}</span></p>}
               {e.reason && <p className='text-xs text-gray-500 mt-0.5'>“{e.reason}”</p>}
             </div>
             <div className='flex sm:flex-col sm:items-end gap-2 sm:gap-1'>
