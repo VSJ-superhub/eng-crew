@@ -730,6 +730,8 @@ def test_session_follows_the_agent_policy(
     monkeypatch.setenv("ENG_CREW_AGENT_MCP_SERVERS", json.dumps({"mcpServers": {
         "project-starter": {"command": "x"}, "docs": {"command": "y"}}}))
     monkeypatch.setenv("ENG_CREW_CONSOLE_EFFORT", "high")
+    # A local .env may opt the Console in to eng-crew's own server; this test is about the default.
+    monkeypatch.setenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", "false")
     spawner = Spawner([])
     session = make_manager(tmp_path, spawner).create(str(project))
     session.send("hi")
@@ -964,10 +966,13 @@ def eng_crew_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_eng_crew_mcp_is_off_by_default_and_then_the_console_does_not_get_it(
     tmp_path: Path, project: Path, enabled: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from eng_crew import config
     from eng_crew.config import Settings
 
     monkeypatch.delenv("ENG_CREW_CONSOLE_ENG_CREW_MCP", raising=False)
-    assert Settings().console_eng_crew_mcp is False
+    # The default, not whatever the developer's own .env opts in to.
+    assert Settings(_env_file=None).console_eng_crew_mcp is False
+    monkeypatch.setattr(config.settings, "console_eng_crew_mcp", False)
     assert console.eng_crew_mcp_enabled() is False
     # Even a configured agent server under one of its spellings stays out.
     monkeypatch.setenv("ENG_CREW_AGENT_MCP_SERVERS", json.dumps({"eng-crew": {"command": "x"}}))
