@@ -670,18 +670,78 @@ def _shell_rules(tool: str, command: str) -> frozenset[str] | None:
     return frozenset(f"{tool}({r})" for r in rules)
 
 
-def always_rules(tool: str, tool_input: Json) -> tuple[frozenset[str], str | None]:
+# --- a file tool's "Always allow" covers the project folder only -----------------------
+#
+# Edit, Write, Read and the other file tools act on one path. Their session rule
+# names the tool *and* the session's project folder, and covers a later call only
+# when its path — relative to the folder, or absolute — resolves inside that
+# folder once `..` and symlinks are followed. A path outside the folder, or a
+# call with no path, is offered no Always allow and is never covered.
+
+#: File tools and the input key that holds the one path each acts on.
+FILE_TOOLS: dict[str, str] = {
+    "Read": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "Write": "file_path",
+    "NotebookEdit": "notebook_path",
+    "NotebookRead": "notebook_path",
+}
+
+#: The card's note when a file tool's path is outside the folder or missing.
+FILE_OUTSIDE_NOTE = ("“Always allow” is offered only for a file inside this session’s "
+                     "project folder, so this call asks each time.")
+
+
+def _real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def path_in_folder(path: str, root: str) -> bool:
+    """Whether ``path`` (relative to ``root``, or absolute) resolves inside ``root``
+    once ``~``, ``..`` and symlinks are followed."""
+    if not path or not root:
+        return False
+    path = os.path.expanduser(path)
+    target = path if os.path.isabs(path) else os.path.join(root, path)
+    try:
+        real_root, real_target = _real(root), _real(target)
+        return os.path.commonpath([real_root, real_target]) == real_root
+    except (OSError, ValueError):       # another drive, or a path that cannot resolve
+        return False
+
+
+def _folder_rule(tool: str, root: str) -> str:
+    return f"{tool}(folder:{_real(root)})"
+
+
+def file_path_of(tool: str, tool_input: Json) -> str:
+    """The path a file tool would act on, or ``""``."""
+    if not isinstance(tool_input, dict):
+        return ""
+    return str(tool_input.get(FILE_TOOLS[tool]) or "").strip()
+
+
+def always_rules(tool: str, tool_input: Json,
+                 root: str | None = None) -> tuple[frozenset[str], str | None]:
     """What "Always allow for this session" would add: (rule keys, card label).
 
     A shell command gets one rule per part — the program, or the program and its
     subcommand for a tool like git — and the label names each one. A command
     with any part no rule may cover (an interpreter, a wrapper, a part the
     splitter cannot read) gets no rules and no label: the card offers only
-    Allow once and Deny. Any other tool's rule is the tool itself.
+    Allow once and Deny. A file tool's rule is the tool in the project folder
+    ``root``, offered only when the call's path is inside it. Any other tool's
+    rule is the tool itself.
     """
     short = own_tool(tool)
     if short is not None and short not in OWN_READ_ONLY_TOOLS:
         return frozenset(), None
+    if tool in FILE_TOOLS:
+        if not root or not path_in_folder(file_path_of(tool, tool_input), root):
+            return frozenset(), None
+        return (frozenset({_folder_rule(tool, root)}),
+                f"Always allow {tool} in the project folder {root} this session")
     if tool.lower() not in _SHELL_TOOLS:
         return frozenset({tool}), f"Always allow {tool} this session"
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -694,13 +754,18 @@ def always_rules(tool: str, tool_input: Json) -> tuple[frozenset[str], str | Non
     return rules, f"Always allow commands that start with {joined} this session"
 
 
-def session_allows(tool: str, tool_input: Json, allowed: set[str]) -> bool:
+def session_allows(tool: str, tool_input: Json, allowed: set[str],
+                   root: str | None = None) -> bool:
     """Whether the session's "always allow" rules cover this call — every part
-    of a shell command, not only its first word. An eng-crew tool that starts,
-    stops or spends is never covered."""
+    of a shell command, not only its first word; a file tool only for a path
+    inside the project folder ``root``. An eng-crew tool that starts, stops or
+    spends is never covered."""
     short = own_tool(tool)
     if short is not None and short not in OWN_READ_ONLY_TOOLS:
         return False
+    if tool in FILE_TOOLS:
+        return (bool(root) and _folder_rule(tool, str(root)) in allowed
+                and path_in_folder(file_path_of(tool, tool_input), str(root)))
     if tool.lower() not in _SHELL_TOOLS:
         return tool in allowed
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
@@ -1131,24 +1196,30 @@ class ConsoleSession:
         tool_input = request.get("input") or {}
         req = PermissionRequest(request_id, tool, tool_input,
                                 str(request.get("tool_use_id") or ""))
-        rules, label = always_rules(tool, tool_input)
+        rules, label = always_rules(tool, tool_input, root=self.project_path)
         refusal = policy_refusal(tool, tool_input)
         with self._cond:
             self._pending[request_id] = req
-            auto = refusal is None and session_allows(tool, tool_input, self._always)
+            auto = refusal is None and session_allows(tool, tool_input, self._always,
+                                                      root=self.project_path)
         if refusal:
             self._emit("notice", level="info", text=refusal)
             self._resolve(request_id, "deny", by="policy", reason=refusal)
             return
         if auto:
-            self._resolve(request_id, "allow", by="session_rule",
-                          reason=f"allowed for this session ({', '.join(sorted(rules))})")
+            if tool in FILE_TOOLS:
+                reason = f"allowed for this session ({tool} in {self.project_path})"
+            else:
+                reason = f"allowed for this session ({', '.join(sorted(rules))})"
+            self._resolve(request_id, "allow", by="session_rule", reason=reason)
             return
         timeout = permission_timeout()
         always_note = None
         if label is None and own_tool(tool) is not None:
             always_note = ("“Always allow” is not offered for an eng-crew action that "
                            "starts, stops or spends, so each call asks.")
+        elif label is None and tool in FILE_TOOLS:
+            always_note = FILE_OUTSIDE_NOTE
         self._emit("permission", request_id=request_id, tool=tool, input=tool_input,
                    preview=preview(tool, tool_input, self.project_path),
                    always_label=label, always_note=always_note, timeout_seconds=timeout)
@@ -1169,11 +1240,15 @@ class ConsoleSession:
             if req is None or req.decision is not None:
                 raise KeyError(request_id)
             if decision == "always":
-                rules, _ = always_rules(req.tool, req.input)
+                rules, _ = always_rules(req.tool, req.input, root=self.project_path)
                 if not rules and own_tool(req.tool) is not None:
                     raise ValueError(
                         "Always allow is not offered for an eng-crew action that starts, "
                         "stops or spends. Allow it once instead.")
+                if not rules and req.tool in FILE_TOOLS:
+                    raise ValueError(
+                        "Always allow is offered only for a file inside this session's "
+                        "project folder. Allow it once instead.")
                 if not rules:
                     raise ValueError(
                         "Always allow is not offered for this command: it can run other "
@@ -1214,10 +1289,15 @@ class ConsoleSession:
             "by": by,
             "reason": reason,
         }
+        folder: Json = {}
+        if req.tool in FILE_TOOLS and (decision == "always" or by == "session_rule"):
+            folder = {"folder": self.project_path}
+            entry.update(folder)
         entry = redact(entry, self._secrets)
         self.manager.log_decision(entry)
         self._emit("permission_decision", request_id=request_id, tool=req.tool,
-                   decision=entry["decision"], scope=entry["scope"], by=by, reason=reason)
+                   decision=entry["decision"], scope=entry["scope"], by=by, reason=reason,
+                   **folder)
         return entry
 
     # --- interrupt -------------------------------------------------------------------

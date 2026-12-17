@@ -444,7 +444,14 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   powershell…), commands run through env, sudo, xargs, eval or `find -exec`,
   subcommands that change what a later allowed call runs (`git config`), and
   any command the splitter cannot read with confidence get no Always allow —
-  only Allow once and Deny. Any other
+  only Allow once and Deny. A file tool's
+  (Read, Edit, MultiEdit, Write, NotebookEdit, NotebookRead — `console.FILE_TOOLS`)
+  Always allow is scoped to the session's project folder: it is offered only
+  when the call's path is inside that folder, its label names the tool and the
+  folder, and it covers a later call of that tool only when the path resolves
+  inside the folder once `..` and symlinks are followed (`console.path_in_folder`).
+  A path outside the folder, or no path, gets only Allow once and Deny; the log
+  records the decision with scope `session` and the `folder`. Any other
   tool's rule is the tool itself. The tool waits for the answer. Silence past
   `ENG_CREW_CONSOLE_PERMISSION_TIMEOUT_SECONDS` is a denial, and a disconnect is
   never an allow: the transcript is a list the browser reads and replays, so a
