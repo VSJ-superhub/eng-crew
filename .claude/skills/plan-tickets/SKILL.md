@@ -33,6 +33,38 @@ Rules:
   are the roadmap's columns: a new name per ticket makes the roadmap useless.
 - Write the description as the instruction the engineer will actually read.
 
+Non-functional quality:
+- Write security acceptance criteria on every ticket whose requirement touches
+  a security concern: authentication (who the caller is), authorization (what
+  they may do — and that they are refused what they may not), input validation
+  (malformed or hostile input is rejected), and no secrets in code (keys and
+  passwords come from configuration, never from the source or the logs). Make
+  each one checkable, e.g. "a request without a valid session gets 401". Do not
+  add security criteria to a ticket whose requirement touches none of these.
+- Write a performance budget only for a hot path — a request, loop or query the
+  requirement says is frequent, latency-sensitive or large — and only where the
+  requirement calls for one. State each budget as a measurable threshold checked
+  by a test (e.g. "p95 of GET /search over 1,000 seeded rows stays under 200 ms
+  in tests/test_search_perf.py"), never as "fast" or "efficient". Everything off
+  the hot path gets no performance criteria.
+
+Milestone gates — after an area's feature tickets, add its gate tickets:
+- Emit a security review gate ticket per area that has feature tickets (type
+  `chore`, that area as its `area`). Its `depends_on` lists that area's feature
+  tickets, so it runs once they are built, and it reviews them together.
+- Emit a load test gate ticket only for an area whose architecture and deploy
+  target are stable — the project context names how it is built and where it
+  runs, and this plan does not change either. Its `depends_on` lists that
+  area's feature tickets. For an area still in flux, emit no load test gate.
+- A gate ticket's acceptance criteria must produce a reviewable change the
+  verification gate can judge, not a meeting or a sign-off: for example a
+  permission-matrix test that checks every role against every endpoint, a DAST
+  config (e.g. an OWASP ZAP baseline) committed and wired to run, or a load test
+  script with its target rate and pass thresholds. Name the file it adds.
+- Do not emit standalone tickets that only add tests for features that do not
+  exist yet. Tests belong in the ticket that builds the feature; a gate ticket
+  tests features its `depends_on` has already built.
+
 Respond with ONLY valid JSON in this exact format — no prose, no markdown fences:
 {
   "areas": ["Engine", "Website"],
