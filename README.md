@@ -420,7 +420,7 @@ Run IDs are shown in the dashboard and in terminal output.
 
 ## Optional MCP integrations
 
-eng-crew works alongside a set of MCP servers that give the agents and your Claude/Gemini CLI sessions persistent memory, smart task prioritisation, and structured reasoning. All three are optional but recommended for the best experience.
+eng-crew works alongside yourmemory, an MCP server that gives the agents and your Claude/Gemini CLI sessions persistent memory. It is optional but recommended.
 
 ---
 
@@ -456,60 +456,12 @@ Open a new Claude Code session and memory is active. Source: [github.com/VSJ-sup
 
 ---
 
-### decisions — task ranking and agent routing
+### Not needed: decisions and cognitive-stack
 
-A stateless decisioning engine (Python + Rust core) that ranks task lists, recommends the next highest-value action, and tells you which agent type should handle a given task. Useful when you have a backlog and want the pipeline to work in the right order.
+Earlier versions recommended two more servers. eng-crew now does their work itself, so do not add them:
 
-**Install:**
-```bash
-git clone https://github.com/VSJ-superhub/decisions
-cd decisions
-maturin develop --release       # builds the Rust scoring core
-pip install "mcp[cli]>=1.0"
-mcp run src/server.py           # starts the MCP server
-```
-
-**Register with Claude Code** (`~/.claude/settings.json`):
-```json
-{
-  "mcpServers": {
-    "decisions": {
-      "command": "python",
-      "args": ["/path/to/decisions/src/server.py"]
-    }
-  }
-}
-```
-
-**Tools exposed:** `score_tasks`, `next_action`, `route_to_agent`, `plan_sprint`
-
----
-
-### cognitive-stack — structured reasoning layers
-
-A meta-router MCP server that sits in front of 7 cognitive layers (memory, perception, reasoning, decision, planning, action, communication). Call a single `route(task)` tool and it fans out to the right layers in the right order, returning a unified result. Useful for complex architectural decisions or multi-step analysis tasks.
-
-**Install:**
-```bash
-git clone https://github.com/VSJ-superhub/cognitive-stack
-cd cognitive-stack
-pip install -e .
-python src/server.py            # starts the MCP server
-```
-
-**Register with Claude Code** (`~/.claude/settings.json`):
-```json
-{
-  "mcpServers": {
-    "cognitive_stack": {
-      "command": "python",
-      "args": ["/path/to/cognitive-stack/src/server.py"]
-    }
-  }
-}
-```
-
-**Tools exposed:** `route(task)`, `status`
+- **decisions** (task ranking, next action, agent routing, sprint planning): tickets carry a priority and `depends_on`, the queue picks the next unblocked ticket, autopilot pulls it, and the complexity tier sets the effort. There are no sprints.
+- **cognitive-stack** (System 1 / System 2 routing with a lesson loop): the complexity tier routes each ticket, and retros written at `done → shipped` feed later builds through the lessons store.
 
 ---
 
