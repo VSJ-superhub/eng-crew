@@ -119,7 +119,7 @@ def test_resume_passes_the_session_id():
 
 def test_allowed_tools_and_max_turns_are_forwarded():
     cmd = _cmd(allowed_tools="Read,Edit", max_turns=42)
-    assert cmd[cmd.index("--allowedTools") + 1] == "Read,Edit"
+    assert cmd[cmd.index("--tools") + 1] == "Read,Edit"
     assert cmd[cmd.index("--max-turns") + 1] == "42"
 
 
