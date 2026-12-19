@@ -9,6 +9,10 @@ could start any number of them at once.
 So a dispatch is now a ticket, filed and built through the same path the queue
 and the dashboard use:
 
+  0. Is it code at all? An operation an existing command does, or behaviour
+     that already exists, is answered with the command or the place and files
+     nothing (:func:`eng_crew.manager.operation_command`, and the Manager's own
+     decision in :func:`eng_crew.manager.draft_ticket`).
   1. Acceptance criteria. Given by the caller, or the Manager drafts them from
      the task and the real codebase (:func:`eng_crew.manager.draft_ticket`). A
      dispatch with no definition of done files a ticket and starts nothing —
@@ -100,6 +104,13 @@ def dispatch_task(
     if not str(task or "").strip():
         return Dispatch(False, "a dispatch needs a task")
 
+    # An operation an existing command does — switch autopilot, raise a budget,
+    # retry, build, ship or move a ticket — is never code, whatever criteria came
+    # with it. Built, it changes nothing and is rejected (tickets #100874, #100876).
+    operation = manager.operation_command(task)
+    if operation:
+        return Dispatch(False, f"nothing was filed — {operation.reply}")
+
     cfg = settings or load_settings()
     project_id = tracker.ensure_project(path)
 
@@ -110,6 +121,8 @@ def dispatch_task(
         # writes one against the actual code before anything is built.
         try:
             proposal = manager.draft_ticket(task, path, _orientation(path))
+        except manager.NoCodeChange as exc:
+            return Dispatch(False, f"nothing was filed — {exc}")
         except manager.DraftFailed as exc:
             return Dispatch(
                 False,
