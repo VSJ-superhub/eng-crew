@@ -404,9 +404,15 @@ class ClaudeCLIProvider(Provider):
             "--effort", _effort(kwargs.get("effort")),
             "--dangerously-skip-permissions",
         ]
+        # A tool list restricts the session with --tools, not --allowedTools:
+        # under --dangerously-skip-permissions --allowedTools only pre-approves,
+        # so a session given `--allowedTools Read` still ran Bash. --tools sets
+        # which built-in tools exist in the session at all. It names built-in
+        # tools only — MCP tools come from the --mcp-config below and are not
+        # filtered by it, so a restricted session keeps its configured servers.
         allowed_tools = kwargs.get("allowed_tools")
         if allowed_tools:
-            cmd.extend(["--allowedTools", allowed_tools])
+            cmd.extend(["--tools", allowed_tools])
         # A session that must not touch the tree — the ticket reviewer is one —
         # names what it may not use, since an empty allow-list is not a denial.
         disallowed_tools = kwargs.get("disallowed_tools")

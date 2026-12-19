@@ -292,6 +292,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   plan or build other eng-crew work from inside itself. What agents do get is
   `ENG_CREW_AGENT_MCP_SERVERS` — inline JSON or a path to a JSON file, empty by
   default — and a sandboxed call (the reviewer) gets none at all.
+- A session that names its tools is limited to them: the Claude CLI provider
+  passes the caller's `allowed_tools` as `--tools` rather than `--allowedTools`
+  (`providers/claude_cli._build_cmd`). Every agent session runs with
+  `--dangerously-skip-permissions`, under which `--allowedTools` only
+  pre-approves — a session given `--allowedTools Read` still ran Bash — while
+  `--tools` decides which built-in tools exist in the session at all. So the
+  simple executor, the single-agent builder, a repair pass, the conflict
+  resolver, calibration, the manager and the discussion agent can each use
+  only the tools they name, and one whose list leaves out Bash cannot run
+  Bash. `--tools` covers built-in tools only: MCP tools come from the
+  session's explicit MCP config and stay usable beside it. A session that
+  names no tools keeps the default set, and the reviewer sandbox is unchanged
+  — no tool list, `--disallowedTools` for every file and shell tool, no MCP,
+  one turn.
 - Every such session also loads **project settings only**
   (`--setting-sources project`), so it does not inherit the user's own settings
   or hooks — a personal SessionStart brief, a Stop hook that posts somewhere —
