@@ -37,9 +37,17 @@ Thin, single-agent-first bot:
   /build ticket_id:<id>               Build a ticket that already exists. A
                                       backlog ticket is approved to `ready` in
                                       your name first; nothing new is filed.
-  /retry ticket_id:<id> build:true|false
-                                      Put a rejected ticket back in `ready`;
-                                      with build:true, build it as well.
+  /retry ticket_id:<id> [force] [build]
+                                      Put a rejected ticket back in `ready`,
+                                      after showing why it failed and what it
+                                      spent, behind a Retry button. Refused when
+                                      the red phase showed no code change is
+                                      needed, when it failed the same way twice
+                                      in a row, or when a person rejected it —
+                                      `force` overrides that, on the record.
+                                      With build:true, build it as well.
+  /resume project:<alias>             Show a Claude usage-limit pause and its
+                                      reset time; past it, continue autopilot.
   /move ticket_id:<id> status:<s>     Move a ticket to backlog, ready,
                                       rejected or shipped (shipping is yours).
   /budget ticket_id:<id> amount:<usd> Show or change a ticket's budget.
@@ -413,31 +421,139 @@ def slash_command_reply(text: str) -> str | None:
 
 
 # ── Explicit ticket actions ─────────────────────────────────────────────────────
-def retry_reply(ticket_id: int, build: bool, actor: str, settings: Any = None) -> str:
-    """Put a rejected ticket back in `ready`, and build it only when asked.
+# /retry looks before it acts. It shows why the ticket failed and what it has
+# spent, refuses what eng_crew.retry refuses (the same check `eng-crew retry`
+# runs), and moves nothing until the Retry button is pressed. /resume starts
+# nothing before a usage limit's reset time.
+def retry_preview(ticket_id: int, force: bool = False, build: bool = False,
+                  settings: Any = None) -> tuple[bool, str]:
+    """(may the button be offered, what to show) for `/retry <ticket_id>`."""
+    from . import retry as retry_mod
+    from .notify import defang  # ticket and note text: no @everyone from a card
 
-    `/retry ticket_id:<id> build:true` is one of the two commands that start a
-    build from Discord (the other is `/build`). Without `build:true` the ticket
-    waits in `ready` for `/build` or for autopilot.
+    found = retry_mod.check(ticket_id, settings)
+    if found.error:
+        return False, f"❌ {found.error}"
+
+    lines = [
+        f"🔁 **Retry #{ticket_id}** — {defang(found.title[:120])}",
+        f"**Last failure:** {defang(found.cause[:600])}",
+        f"**Spend:** ${found.spent_usd:.2f} of a ${found.budget_usd:.2f} budget "
+        f"(${max(0.0, found.remaining_usd):.2f} left)",
+    ]
+    if found.warning:
+        lines.append(f"⚠️ {found.warning}")
+    if found.refusals and not force:
+        lines.append(f"⛔ **Not retried:** {defang(found.refusal)}.")
+        lines.append(f"Run `/retry ticket_id:{ticket_id} force:true` to retry it "
+                     f"anyway — the override is recorded on the ticket.")
+        return False, "\n".join(lines)
+    if found.refusals:
+        lines.append(f"⚠️ **Forcing past:** {defang(found.refusal)}. The override "
+                     f"is recorded on the ticket.")
+    lines.append(
+        "Press **Retry** to move it from **rejected** to **ready**"
+        + (" and start the build now." if build
+           else " — autopilot or `/build` picks it up from there.")
+    )
+    return True, "\n".join(lines)
+
+
+def retry_reply(ticket_id: int, actor: str, force: bool = False,
+                build: bool = False, settings: Any = None) -> str:
+    """Retry the ticket and say what happened. What the Retry button runs.
+
+    The check is :func:`eng_crew.retry.retry`'s. `/retry ... build:true` is one
+    of the two commands that start a build from Discord (the other is
+    `/build`), and it builds through :func:`build_reply`, as `/build` does.
+    Without `build:true` the ticket waits in `ready` for `/build` or autopilot.
     """
-    from . import tickets, tracker
+    from . import retry as retry_mod
 
-    ticket = tracker.get_backlog_item(ticket_id)
-    if not ticket:
-        return f"❌ No ticket #{ticket_id}."
-    status = ticket.get("status") or tickets.BACKLOG
-    if status != tickets.REJECTED:
-        return (f"❌ #{ticket_id} is {status.replace('_', ' ')}, not rejected — "
-                f"there is nothing to retry. `/build ticket_id:{ticket_id}` builds "
-                f"a ticket that is waiting.")
+    outcome = retry_mod.retry(ticket_id, actor, force=force, build=False,
+                              settings=settings)
+    if not outcome.ok:
+        return f"❌ {outcome.detail}"
+    forced = " (forced — recorded on the ticket)" if outcome.forced else ""
     if build:
-        return build_reply(ticket_id, actor, settings)
-    try:
-        tickets.move(ticket_id, tickets.READY, actor, "retry requested", settings=settings)
-    except tickets.TransitionRefused as exc:
-        return f"❌ {exc}"
-    return (f"📋 #{ticket_id} is back in **ready**. Nothing was built: "
-            f"`/build ticket_id:{ticket_id}` builds it, or autopilot pulls it.")
+        built = build_reply(ticket_id, actor, settings)
+        return f"{built}\nRetried #{ticket_id}{forced}." if forced else built
+    return (f"📋 **#{ticket_id}** is back in **ready**{forced}. Nothing was built: "
+            f"`/build {ticket_id}` builds it, or autopilot pulls it.")
+
+
+class RetryView(discord.ui.View):
+    """The confirm card for `/retry`: nothing moves until Retry is pressed."""
+
+    def __init__(self, ticket_id: int, force: bool = False, build: bool = False,
+                 settings: Any = None) -> None:
+        super().__init__(timeout=300)
+        self._ticket_id = ticket_id
+        self._force = force
+        self._build = build
+        self._settings = settings
+
+    def _close(self) -> None:
+        for item in self.children:
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+        self.stop()
+
+    @discord.ui.button(label="🔁 Retry", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction: discord.Interaction[Any],
+                      button: discord.ui.Button[RetryView]) -> None:
+        try:
+            await interaction.response.defer()
+            self._close()
+            actor = str(getattr(interaction.user, "name", None) or interaction.user)
+            loop = asyncio.get_running_loop()
+            reply = await loop.run_in_executor(
+                bot.executor, retry_reply, self._ticket_id, actor,
+                self._force, self._build, self._settings,
+            )
+            await interaction.edit_original_response(content=reply[:2000], view=self)
+        except Exception as e:
+            try:
+                await interaction.edit_original_response(content=f"❌ Error: {e}", view=None)
+            except Exception:
+                pass
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction[Any],
+                     button: discord.ui.Button[RetryView]) -> None:
+        self._close()
+        await interaction.response.edit_message(
+            content=f"Cancelled — **#{self._ticket_id}** stays rejected.", view=None
+        )
+
+
+def resume_reply(cfg: dict[str, Any], actor: str, settings: Any = None) -> str:
+    """Show a usage-limit pause, and continue past it if its time has come."""
+    from . import autopilot as autopilot_mod
+    from .notify import defang
+
+    name = cfg.get("name") or cfg["path"]
+    found = autopilot_mod.resume(cfg["path"], actor, settings=settings)
+    if found.state == "none":
+        return (f"▶️ No usage-limit pause is recorded — there is nothing to resume "
+                f"for **{name}**, and nothing was started.")
+    head = (f"⏸️ Paused by a Claude usage limit — it resets at "
+            f"**{found.until_text}**.")
+    if found.message:
+        head += f"\n> {defang(found.message[:300])}"
+    if found.state == "waiting":
+        return (f"{head}\nThat time has not come yet, so nothing was started. "
+                f"Autopilot continues by itself then, or run `/resume` again.")
+
+    lines = [head, f"The reset time has passed — continuing autopilot for **{name}**."]
+    if found.switched_on:
+        lines.append("Autopilot was off for this project; it is on again in your name.")
+    pulled = found.pull
+    if pulled and pulled.started:
+        lines.append(f"🚀 Building ticket **#{pulled.ticket_id}**.")
+    else:
+        lines.append(f"Nothing started yet — {pulled.detail if pulled else 'no pull ran'}.")
+    return "\n".join(lines)
 
 
 #: Where a person may move a ticket from Discord. In-flight statuses belong to a
@@ -1526,17 +1642,55 @@ async def cmd_build(interaction: discord.Interaction, ticket_id: int):
 
 
 @bot.tree.command(name="retry",
-                  description="Put a rejected ticket back in ready; build:true builds it")
-@app_commands.describe(ticket_id="Ticket ID — a rejected one",
-                       build="Build it now as well (default: no, it waits in ready)")
+                  description="Put a rejected ticket back in ready, after a check")
+@app_commands.describe(
+    ticket_id="Ticket ID — a rejected one",
+    force="Retry even if the check refuses it. The override is recorded.",
+    build="Build it now as well (default: no, it waits in ready)",
+)
 async def cmd_retry(interaction: discord.Interaction, ticket_id: int,
-                    build: bool = False) -> None:
+                    force: bool = False, build: bool = False) -> None:
+    """Show why the ticket failed and its spend, then retry it on a button press.
+
+    The check is :func:`eng_crew.retry.check`, the one `eng-crew retry` runs:
+    it refuses a ticket whose red phase showed no code change is needed, one
+    that failed the same way twice in a row, and one a person rejected — unless
+    ``force`` is set. Nothing moves until the card's Retry button is pressed.
+    """
     loop = asyncio.get_running_loop()
     await interaction.response.defer()
+    try:
+        can_confirm, text = await loop.run_in_executor(
+            bot.executor, retry_preview, ticket_id, bool(force), bool(build)
+        )
+    except Exception as e:
+        await interaction.followup.send(f"❌ {e}")
+        return
+    if not can_confirm:
+        await interaction.followup.send(text[:2000])
+        return
+    await interaction.followup.send(
+        text[:2000], view=RetryView(ticket_id, bool(force), bool(build)))
+
+
+@bot.tree.command(name="resume",
+                  description="Continue a project's autopilot after a Claude usage limit")
+@app_commands.describe(project="Project alias (see /projects)")
+async def cmd_resume(interaction: discord.Interaction, project: str) -> None:
+    """Show the usage-limit pause; past its reset time, continue autopilot now."""
+    projects = load_projects()
+    if project not in projects:
+        await interaction.response.send_message(
+            _unknown_project(project, projects), ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    loop = asyncio.get_running_loop()
     actor = str(getattr(interaction.user, "name", None) or interaction.user)
     try:
         message = await loop.run_in_executor(
-            bot.executor, retry_reply, ticket_id, bool(build), actor)
+            bot.executor, resume_reply, projects[project], actor
+        )
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return

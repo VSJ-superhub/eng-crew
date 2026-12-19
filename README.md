@@ -242,7 +242,8 @@ eng-crew discord                        # run it in the foreground
 | `/backlog <project> [status]` | The whole tracker as an embed: WIP, a tally per status, and the tickets grouped in lifecycle order — optionally one status only |
 | `/ticket <id>` | One ticket in full: description, acceptance criteria, spend, the latest review verdict, its runs and its history |
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
-| `/retry <ticket_id> [build]` | Put a `rejected` ticket back in `ready`. With `build:true` it is built as well; without, it waits for `/build` or autopilot |
+| `/retry <ticket_id> [force] [build]` | Put a `rejected` ticket back in `ready`. It first shows the last failure, the spend and the budget, and moves nothing until you press **Retry**. It refuses when the red phase found the new tests pass without the change, when the ticket failed the same way two times in a row, or when a person rejected it; `force:true` overrides that, and the override is recorded on the ticket. It warns when less than 25% of the budget is left. With `build:true` it is built as well, under the WIP limit; without, it waits for `/build` or autopilot. Same check as `eng-crew retry` |
+| `/resume <project>` | Show a Claude usage-limit pause and its reset time. Before the reset it starts nothing; after it, it continues that project's autopilot at once (and switches it on again in your name if the limit switched it off) |
 | `/move <ticket_id> <status>` | Move a ticket to `backlog`, `ready`, `rejected` or `shipped`, in your name. Starts no build |
 | `/budget <ticket_id> [amount]` | Show or change a ticket's budget, as `eng-crew budget` does. Starts no build |
 | `/resolve <ticket_id>` | Resolve the merge conflicts that refused a ticket's build: an agent merges its prerequisites onto HEAD on a branch of their own and fixes them there. Charged to the ticket's budget, credited to you, and it starts no build — the next `/build` forks from the resolved branch |
@@ -372,6 +373,7 @@ eng-crew resume   RUN_ID                               Resume an interrupted run
 eng-crew status                                         Show recent runs
 eng-crew dashboard                                      Open the dashboard
 eng-crew triage   TICKET_ID                            Diagnose why a ticket failed (records nothing else)
+eng-crew retry    TICKET_ID [--force] [--build]        Put a rejected ticket back in ready, after a check of why it failed
 eng-crew autopilot PATH [on|off] [--cap N] [--sweep]   Show or set whether the queue pulls its own next ticket
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```
