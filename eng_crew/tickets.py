@@ -26,6 +26,7 @@ here; the SQL lives in :mod:`eng_crew.tracker`.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Iterable
 
 # tracker imports the status constants below during its schema migration, so the
@@ -343,6 +344,129 @@ def _find_cycle(graph: dict[int, list[int]], start: int) -> list[int]:
     return walk(start)
 
 
+def chain(ticket_id: int) -> list[int]:
+    """A ticket, everything it waits on and everything that waits on it.
+
+    Transitive both ways and bounded to the ticket's own project: approving
+    "this and its chain" means the whole run of work it sits in, not only its
+    immediate neighbours. Returns [] for a ticket that does not exist.
+    """
+    tracker = _tracker()
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        return []
+    rows = tracker.list_project_tickets(ticket.get("project_path") or "")
+    graph = {int(t["id"]): dependencies(t) for t in rows}
+    graph.setdefault(ticket_id, dependencies(ticket))
+    waiting_on_me: dict[int, list[int]] = {}
+    for node, parents in graph.items():
+        for parent in parents:
+            waiting_on_me.setdefault(parent, []).append(node)
+
+    def reach(start: int, edges: dict[int, list[int]]) -> set[int]:
+        seen: set[int] = set()
+        todo = [start]
+        while todo:
+            for nxt in edges.get(todo.pop(), []):
+                if nxt in graph and nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        return seen
+
+    found = {ticket_id} | reach(ticket_id, graph) | reach(ticket_id, waiting_on_me)
+    return sorted(found)
+
+
+# A ticket another ticket makes redundant is marked with a note, not a status:
+# it is still in the backlog, still visible, and the mark says why nobody should
+# build it. "superseded by #7" — the newer ticket replaces it; "duplicate of
+# #7" — it asks for the same thing.
+SUPERSEDED_BY = "superseded by"
+DUPLICATE_OF = "duplicate of"
+_REPLACED = re.compile(r"^\s*(superseded by|duplicate of)\s+#?(\d+)", re.IGNORECASE)
+
+
+def mark_replaced(ticket_id: int, by_id: int, actor: str = "user", *,
+                  duplicate: bool = False) -> bool:
+    """Record that ``by_id`` supersedes ``ticket_id`` (or that it duplicates it)."""
+    if int(ticket_id) == int(by_id):
+        raise TransitionRefused(f"ticket {ticket_id} cannot replace itself")
+    if not _tracker().get_backlog_item(int(by_id)):
+        raise TransitionRefused(f"no ticket {by_id}")
+    kind = DUPLICATE_OF if duplicate else SUPERSEDED_BY
+    return note(int(ticket_id), actor, f"{kind} #{int(by_id)}")
+
+
+def replaced_by(ticket: dict[str, Any] | int) -> tuple[str, dict[str, Any]] | None:
+    """(kind, the replacing ticket) when a ticket is superseded or a duplicate.
+
+    Only a replacement that still stands counts: one that was rejected replaces
+    nothing, so a duplicate of a dropped ticket is worth building after all.
+    The latest mark wins.
+    """
+    ticket_id = ticket if isinstance(ticket, int) else int((ticket or {}).get("id") or 0)
+    for event in reversed(events(ticket_id) if ticket_id else []):
+        match = _REPLACED.match(event.get("note") or "")
+        if not match:
+            continue
+        other = _tracker().get_ticket_summaries([int(match.group(2))]).get(
+            int(match.group(2))
+        )
+        if other and (other.get("status") or BACKLOG) != REJECTED:
+            return match.group(1).lower(), other
+        return None
+    return None
+
+
+def rejected_prerequisites(ticket: dict[str, Any] | int) -> list[dict[str, Any]]:
+    """Rejected tickets anywhere up this ticket's dependency chain.
+
+    A ticket that waits — directly or through another — on rejected work can
+    never start, so approving it would put a ticket in ``ready`` that the queue
+    passes over for ever.
+    """
+    tracker = _tracker()
+    seen: set[int] = set()
+    rejected: list[dict[str, Any]] = []
+    todo = list(dependencies(ticket))
+    while todo:
+        ticket_id = todo.pop(0)
+        if ticket_id in seen:
+            continue
+        seen.add(ticket_id)
+        row = tracker.get_backlog_item(ticket_id)
+        if not row:
+            continue
+        if (row.get("status") or BACKLOG) == REJECTED:
+            rejected.append(row)
+            continue
+        todo.extend(dependencies(row))
+    return rejected
+
+
+def approval_skip(ticket: dict[str, Any]) -> str:
+    """Why a ticket should not be approved to ``ready`` now, or "".
+
+    The checks a bulk approval makes before it asks anybody to confirm: the
+    ones the lifecycle itself enforces (criteria, status), and the ones it
+    cannot see — a ticket something else replaces, or one that waits on work
+    nobody will ever finish.
+    """
+    status = ticket.get("status") or BACKLOG
+    if status != BACKLOG:
+        return f"already {status}"
+    if not (ticket.get("acceptance_criteria") or "").strip():
+        return "no acceptance criteria"
+    replaced = replaced_by(ticket)
+    if replaced:
+        kind, other = replaced
+        return f"{kind} #{other['id']} ({other.get('status') or BACKLOG})"
+    rejected = rejected_prerequisites(ticket)
+    if rejected:
+        return "waits on rejected " + ", ".join(f"#{r['id']}" for r in rejected)
+    return ""
+
+
 def allowed_transitions(status: str) -> frozenset[str]:
     return TRANSITIONS.get(status, frozenset())
 
@@ -354,7 +478,7 @@ def wip_limit(settings: Any = None) -> int:
     return max(1, int(getattr(settings, "wip_limit", 3)))
 
 
-def _tracker():
+def _tracker() -> Any:
     from . import tracker
     return tracker
 

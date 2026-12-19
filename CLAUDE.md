@@ -178,6 +178,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   in lifecycle order, and `/ticket <id>` renders one ticket in full — criteria,
   spend, the latest review verdict, its runs and its history. Both are
   read-only; neither moves a ticket or starts a run.
+- Discord's `/ready` approves `backlog` tickets to `ready` in bulk — by ids
+  (`tickets:12,14`), every backlog ticket in one area (`project:<alias>
+  area:<name>`), or a ticket's whole dependency chain (`ticket:<id>
+  chain:true`, `tickets.chain`). Approval is what lets autopilot spend, so it
+  moves nothing until a button click: first it lists the tickets in build
+  order with each budget and the total, skips — with the reason
+  (`tickets.approval_skip`) — any with no acceptance criteria, superseded or a
+  duplicate of a ticket that is not rejected (a `superseded by #N` /
+  `duplicate of #N` note, `tickets.mark_replaced`), waiting on a rejected
+  ticket anywhere up its chain, or already `ready` or later, and warns when
+  autopilot is on (then it pulls them at once) or the total passes the rest of
+  today's autopilot cap. More than 8 tickets needs a second click. Each move is
+  credited to the Discord user who clicked, and an approved ticket with no area
+  gets an offer to set one with `/area`.
 - The Discord bot's own dependency and credentials are checked before it is
   launched, and its output is kept in `<data dir>/logs/discord_bot.log`
   (`eng_crew/discord_service.py`), so a bot that dies at startup says why

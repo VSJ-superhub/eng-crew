@@ -18,6 +18,16 @@ Thin, single-agent-first bot:
                                       start, in flight, or blocked by what is
                                       unfinished
   /area ticket_id:<id> area:<name>    Put a ticket in an area, or clear it
+  /ready tickets:<ids>                Approve backlog tickets to `ready`: by
+  /ready project:<alias> area:<name>  ids, every backlog ticket in an area, or
+  /ready ticket:<id> chain:true       a ticket with what it waits on and what
+                                      waits on it. It lists them in build order
+                                      with each budget and the total, names
+                                      what it skips and why, warns when
+                                      autopilot will start them at once or the
+                                      total passes today's cap, and moves
+                                      nothing until you click Approve (twice
+                                      for more than 8). Credited to you.
   /queue project:<alias>              That project's ticket queue — id, priority,
                                       status, acceptance criteria, spend, WIP
   /build ticket_id:<id>               Build a ticket that already exists. A
@@ -63,8 +73,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -704,6 +716,254 @@ def area_reply(ticket_id: int, area: str, actor: str) -> str:
     )
 
 
+# ── Approving tickets to ready ──────────────────────────────────────────────────
+# Approval is what lets the queue — and autopilot — spend money on a ticket, so
+# /ready never acts on the first word. It works out what it would approve, says
+# so with the budgets and anything that should give pause, and waits for a click.
+
+#: Past this many tickets, one click is not enough.
+READY_CONFIRM_ABOVE = 8
+
+READY_NOTE = "approved from Discord /ready"
+
+
+@dataclass
+class ReadyPlan:
+    """What a `/ready` would approve and why it leaves the rest alone."""
+    approve: list[dict[str, Any]] = field(default_factory=list)     # build order, with budget_usd
+    skipped: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    total_usd: float = 0.0
+    title: str = "Approve to ready"
+    error: str = ""
+
+    @property
+    def large(self) -> bool:
+        return len(self.approve) > READY_CONFIRM_ABOVE
+
+
+def _ticket_ids(text: str) -> list[int]:
+    """The ids in "12, #14 15", in order, once each."""
+    ids: list[int] = []
+    for raw in re.findall(r"\d+", text or ""):
+        if int(raw) > 0 and int(raw) not in ids:
+            ids.append(int(raw))
+    return ids
+
+
+def ready_plan(projects: dict[str, Any], *, tickets: str = "", project: str = "",
+               area: str = "", ticket: int | None = None, chain: bool = False,
+               settings: Any = None) -> ReadyPlan:
+    """Work out a `/ready` selection without moving anything.
+
+    Three ways to choose: by ids (``tickets``), every backlog ticket in one
+    ``area`` of a ``project``, or one ``ticket`` with ``chain`` — the ticket,
+    what it waits on and what waits on it. Each candidate is checked by
+    :func:`eng_crew.tickets.approval_skip`; what passes comes back in build
+    order with its budget, and the warnings say what approving it will set off.
+    """
+    from . import autopilot as autopilot_mod
+    from . import budget as budget_mod
+    from . import tickets as tickets_mod
+    from . import tracker
+
+    plan = ReadyPlan()
+    rows: list[dict[str, Any]] = []
+    missing: list[int] = []
+
+    if tickets.strip():
+        ids = _ticket_ids(tickets)
+        if not ids:
+            plan.error = f"❓ `{tickets}` has no ticket ids in it — e.g. `12, 14`."
+            return plan
+    elif area.strip():
+        if project not in projects:
+            plan.error = _unknown_project(project, projects)
+            return plan
+        wanted = tickets_mod.normalize_area(area).casefold()
+        in_project = tracker.list_project_tickets(projects[project]["path"])
+        ids = [int(t["id"]) for t in in_project
+               if tickets_mod.area_of(t).casefold() == wanted
+               and (t.get("status") or tickets_mod.BACKLOG) == tickets_mod.BACKLOG]
+        name = projects[project].get("name") or project
+        if not ids:
+            used = sorted({tickets_mod.area_of(t) for t in in_project})
+            plan.error = (f"❓ **{name}** has no backlog tickets in area `{area}`."
+                          + (f" Areas in use: {', '.join(used)}." if used else ""))
+            return plan
+        plan.title = f"Approve area {tickets_mod.area_of({'area': area})} — {name}"
+    elif ticket:
+        ids = tickets_mod.chain(int(ticket)) if chain else [int(ticket)]
+        if not ids:
+            plan.error = f"❓ No ticket #{ticket}."
+            return plan
+        if chain:
+            plan.title = f"Approve #{ticket} and its chain"
+    else:
+        plan.error = ("❓ Say what to approve: `tickets:12,14`, or "
+                      "`project:<alias> area:<name>`, or `ticket:<id> chain:true`.")
+        return plan
+
+    for ticket_id in ids:
+        row = tracker.get_backlog_item(ticket_id)
+        if not row:
+            missing.append(ticket_id)
+            continue
+        reason = tickets_mod.approval_skip(row)
+        if reason:
+            plan.skipped.append((row, reason))
+        else:
+            rows.append(row)
+    for ticket_id in missing:
+        plan.skipped.append(({"id": ticket_id, "title": ""}, "no such ticket"))
+
+    plan.approve = [
+        {**t, "budget_usd": budget_mod.budget_for(t, settings)}
+        for t in tickets_mod._in_build_order(rows)
+    ]
+    plan.total_usd = sum(t["budget_usd"] for t in plan.approve)
+
+    by_project: dict[str, float] = {}
+    for t in plan.approve:
+        path = t.get("project_path") or ""
+        by_project[path] = by_project.get(path, 0.0) + t["budget_usd"]
+    names = {cfg.get("path"): cfg.get("name") for cfg in projects.values()}
+    for path, total in by_project.items():
+        state = autopilot_mod.state(path, settings)
+        name = names.get(path) or state.get("name") or path
+        if state["enabled"]:
+            plan.warnings.append(
+                f"Autopilot is on for **{name}** — these tickets will start at "
+                f"once, as WIP slots free."
+            )
+        left = max(0.0, state["remaining_usd"])
+        if total > left:
+            plan.warnings.append(
+                f"The total budget (${total:.2f}) is more than the ${left:.2f} "
+                f"left of today's ${state['cap_usd']:.2f} autopilot cap on "
+                f"**{name}** — autopilot stops at the cap."
+            )
+    return plan
+
+
+def render_ready_plan(plan: ReadyPlan) -> str:
+    """The preview a `/ready` shows above its confirm button."""
+    if plan.error:
+        return plan.error
+    lines: list[str] = []
+    if plan.approve:
+        lines.append(f"**{len(plan.approve)} ticket(s) to approve**, in build order:")
+        for n, t in enumerate(plan.approve, 1):
+            lines.append(
+                f"{n}. `#{t['id']}` {str(t.get('title') or '')[:60]} · "
+                f"${t['budget_usd']:,.2f}"
+            )
+        lines.append(f"**Total budget: ${plan.total_usd:,.2f}**")
+    else:
+        lines.append("**Nothing to approve.**")
+    if plan.skipped:
+        lines.append("\n**Skipped**")
+        for t, reason in plan.skipped:
+            title = str(t.get("title") or "")[:50]
+            lines.append(f"• `#{t['id']}`{' ' + title if title else ''} — {reason}")
+    for warning in plan.warnings:
+        lines.append(f"\n⚠️ {warning}")
+    if plan.large:
+        lines.append(f"\n🛑 This approves more than {READY_CONFIRM_ABOVE} tickets — "
+                     f"you will be asked to confirm twice.")
+    return "\n".join(lines)
+
+
+def known_areas(project_path: str) -> list[str]:
+    """The areas a project's tickets already use, for an offer to reuse one."""
+    from . import tracker
+
+    names = {
+        (t.get("area") or "").strip()
+        for t in tracker.list_project_tickets(project_path)
+    }
+    return sorted(n for n in names if n)
+
+
+def ready_apply(plan: ReadyPlan, actor: str, settings: Any = None) -> str:
+    """Approve the plan's tickets to `ready`, each move credited to ``actor``."""
+    from . import autopilot as autopilot_mod
+    from . import tickets as tickets_mod
+
+    approved: list[dict[str, Any]] = []
+    refused: list[str] = []
+    for t in plan.approve:
+        try:
+            tickets_mod.move(int(t["id"]), tickets_mod.READY, actor, READY_NOTE,
+                             settings=settings)
+            approved.append(t)
+        except tickets_mod.TransitionRefused as exc:
+            refused.append(f"`#{t['id']}` not approved — {exc}")
+
+    lines = []
+    if approved:
+        lines.append(f"✅ Approved {len(approved)} ticket(s) to **ready**: "
+                     + ", ".join(f"`#{t['id']}`" for t in approved))
+    else:
+        lines.append("Nothing was approved.")
+    lines.extend(f"❌ {r}" for r in refused)
+
+    # The warning said autopilot would start them at once, so it does — one
+    # pull per free slot, under the same WIP limit, budget and daily cap.
+    started: list[int] = []
+    for path in dict.fromkeys(t.get("project_path") or "" for t in approved):
+        if not path or not autopilot_mod.enabled(path):
+            continue
+        for _ in range(tickets_mod.wip(path, settings)["slots"]):
+            pulled = autopilot_mod.pull(path, settings=settings)
+            if not pulled.started:
+                break
+            started.append(int(pulled.ticket_id or 0))
+    if started:
+        lines.append("🤖 Autopilot started " + ", ".join(f"`#{i}`" for i in started) + ".")
+
+    homeless = [t for t in approved if not (t.get("area") or "").strip()]
+    if homeless:
+        areas = known_areas(homeless[0].get("project_path") or "")
+        lines.append(
+            "📁 " + ", ".join(f"`#{t['id']}`" for t in homeless)
+            + " ha" + ("s" if len(homeless) == 1 else "ve") + " no area. Set one "
+            f"with `/area ticket_id:{homeless[0]['id']} area:<name>`"
+            + (f" — this project uses {', '.join(areas)}." if areas else ".")
+        )
+    return "\n".join(lines)
+
+
+class ReadyConfirmation:
+    """The click count behind `/ready`'s button: one click, or two for a big batch.
+
+    Kept apart from the Discord view so the rule — nothing moves before the
+    last confirmation — can be tested without Discord.
+    """
+
+    def __init__(self, plan: ReadyPlan, settings: Any = None):
+        self.plan = plan
+        self.settings = settings
+        self.clicks = 0
+        self.done = False
+
+    @property
+    def needed(self) -> int:
+        return 2 if self.plan.large else 1
+
+    def click(self, actor: str) -> str:
+        """Count one confirmation. Applies the plan on the last one."""
+        if self.done:
+            return "Already done."
+        self.clicks += 1
+        if self.clicks < self.needed:
+            return (f"🛑 **Second check:** this approves **{len(self.plan.approve)} "
+                    f"tickets** with a total budget of ${self.plan.total_usd:,.2f}. "
+                    f"Click again to approve all {len(self.plan.approve)}.")
+        self.done = True
+        return ready_apply(self.plan, actor, self.settings)
+
+
 def render_ticket(ticket_id: int) -> tuple[str, str] | None:
     """(title, body) for one ticket, or None if there is no such ticket."""
     from . import review as review_mod
@@ -987,8 +1247,7 @@ async def cmd_area(interaction: discord.Interaction, ticket_id: int, area: str =
     await interaction.followup.send(message[:2000])
 
 
-@cmd_area.autocomplete("area")
-async def _area_autocomplete(interaction: discord.Interaction, current: str):
+def _area_choices(current: str) -> list[app_commands.Choice[str]]:
     """The areas a configured project already uses — reusing one is the point."""
     from . import tracker
 
@@ -1002,6 +1261,115 @@ async def _area_autocomplete(interaction: discord.Interaction, current: str):
     except Exception:
         return []
     return [app_commands.Choice(name=n, value=n) for n in sorted(names)][:25]
+
+
+@cmd_area.autocomplete("area")
+async def _area_autocomplete(
+        interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    return _area_choices(current)
+
+
+def _actor(interaction: discord.Interaction) -> str:
+    return str(getattr(interaction.user, "name", None) or interaction.user)
+
+
+class ReadyView(discord.ui.View):
+    """Approve / Cancel under a `/ready` preview. Only the person who asked may click."""
+
+    def __init__(self, plan: ReadyPlan, owner_id: int):
+        super().__init__(timeout=600)
+        self._confirmation = ReadyConfirmation(plan)
+        self._owner_id = owner_id
+        self.approve.label = f"Approve {len(plan.approve)}"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self._owner_id:
+            return True
+        await interaction.response.send_message(
+            "Only the person who ran this `/ready` can confirm it.", ephemeral=True
+        )
+        return False
+
+    @discord.ui.button(label="Approve", style=discord.ButtonStyle.success)
+    async def approve(self, interaction: discord.Interaction,
+                      button: discord.ui.Button[ReadyView]) -> None:
+        plan = self._confirmation.plan
+        if self._confirmation.clicks + 1 < self._confirmation.needed:
+            message = self._confirmation.click(_actor(interaction))
+            button.label = f"Yes, approve all {len(plan.approve)}"
+            button.style = discord.ButtonStyle.danger
+            # The preview embed stays: the second check is about what it lists.
+            await interaction.response.edit_message(content=message, view=self)
+            return
+        for item in self.children:
+            if isinstance(item, discord.ui.Button):
+                item.disabled = True
+        await interaction.response.edit_message(content="⏳ Approving…", view=self)
+        self.stop()
+        loop = asyncio.get_running_loop()
+        try:
+            reply = await loop.run_in_executor(
+                bot.executor, self._confirmation.click, _actor(interaction)
+            )
+        except Exception as e:
+            reply = f"❌ Error: {e}"
+        await interaction.edit_original_response(content="Confirmed.", view=None)
+        await interaction.followup.send(reply[:2000])
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction,
+                     button: discord.ui.Button[ReadyView]) -> None:
+        self.stop()
+        await interaction.response.edit_message(
+            content="Cancelled — nothing was approved.", embed=None, view=None
+        )
+
+
+@bot.tree.command(name="ready",
+                  description="Approve backlog tickets to ready — by ids, by area, or as a chain")
+@app_commands.describe(
+    tickets="Ticket ids, e.g. 12, 14",
+    project="Project alias, with area (see /projects)",
+    area="Approve every backlog ticket in this area of the project",
+    ticket="One ticket id — with chain, also what it waits on and what waits on it",
+    chain="With ticket: approve its whole dependency chain",
+)
+async def cmd_ready(interaction: discord.Interaction, tickets: str = "",
+                    project: str = "", area: str = "", ticket: int | None = None,
+                    chain: bool = False) -> None:
+    """Show what would be approved, then approve it on a confirm click."""
+    await interaction.response.defer()
+    loop = asyncio.get_running_loop()
+    try:
+        plan = await loop.run_in_executor(
+            bot.executor, lambda: ready_plan(
+                load_projects(), tickets=tickets, project=project, area=area,
+                ticket=ticket, chain=chain,
+            )
+        )
+    except Exception as e:
+        await interaction.followup.send(f"❌ Error: {e}")
+        return
+    body = render_ready_plan(plan)
+    embed = discord.Embed(
+        title=f"📋 {plan.title}"[:256], description=body[:4000],
+        color=discord.Color.orange() if plan.warnings or plan.large
+        else discord.Color.blurple(),
+    )
+    if plan.error or not plan.approve:
+        await interaction.followup.send(embed=embed)
+        return
+    embed.set_footer(text="Nothing moves until you click Approve. "
+                          "Approved tickets join the build queue.")
+    await interaction.followup.send(
+        embed=embed, view=ReadyView(plan, interaction.user.id)
+    )
+
+
+@cmd_ready.autocomplete("area")
+async def _ready_area_autocomplete(
+        interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    return _area_choices(current)
 
 
 @bot.tree.command(name="queue", description="Show a project's ticket queue")
