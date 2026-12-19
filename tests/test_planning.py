@@ -403,3 +403,74 @@ def test_a_planner_returning_junk_is_recorded_on_the_plan(client, project, monke
                               project_path=str(project["path"]), plan_id=plan_id)
 
     assert "planning failed" in tracker.get_project_plan(plan_id)["review_result"]
+
+
+# --- non-functional quality in the plan ------------------------------------
+
+
+def _plan_skill() -> str:
+    from eng_crew import prompts
+
+    return " ".join(prompts.render(
+        "plan-tickets", project_context="c", goal="g",
+    ).lower().split())
+
+
+def test_the_planner_is_told_to_write_security_criteria_where_they_apply() -> None:
+    body = _plan_skill()
+    assert "security acceptance criteria" in body, \
+        "the template never asks for security acceptance criteria"
+    rule = body.split("security acceptance criteria", 1)[1][:800]
+    for concern in ("authentication", "authorization", "input validation", "secrets"):
+        assert concern in rule, f"the security rule does not name {concern}"
+    assert "touches" in rule, \
+        "the security rule does not limit itself to tickets whose requirement touches it"
+
+
+def test_the_planner_writes_performance_budgets_only_for_hot_paths() -> None:
+    body = _plan_skill()
+    assert "performance budget" in body, "the template never asks for performance budgets"
+    rule = body.split("performance budget", 1)[1][:800]
+    assert "only" in rule and "hot path" in rule, \
+        "the performance rule is not limited to hot paths"
+    assert "measurable threshold" in rule and "test" in rule, \
+        "a performance budget is not stated as a measurable threshold a test checks"
+
+
+def test_the_planner_emits_a_security_review_gate_per_area() -> None:
+    body = _plan_skill()
+    assert "security review gate" in body, "the template never asks for a security review gate"
+    rule = body.split("security review gate", 1)[1][:800]
+    assert "per area" in rule or "each area" in rule
+    assert "depends_on" in rule and "feature tickets" in rule, \
+        "the security gate does not depend on the area's feature tickets"
+
+
+def test_the_planner_emits_a_load_test_gate_only_for_a_stable_area() -> None:
+    body = _plan_skill()
+    assert "load test gate" in body, "the template never asks for a load test gate"
+    rule = body.split("load test gate", 1)[1][:800]
+    assert "only" in rule and "stable" in rule, "the load test gate is not limited to stable areas"
+    assert "architecture" in rule and "deploy target" in rule
+    assert "depends_on" in rule and "feature tickets" in rule, \
+        "the load test gate does not depend on the area's feature tickets"
+
+
+def test_gate_tickets_carry_criteria_that_produce_a_reviewable_change() -> None:
+    body = _plan_skill()
+    assert "reviewable change" in body, \
+        "the template does not require gate tickets to produce a reviewable change"
+    rule = body.split("reviewable change", 1)[1][:800]
+    for artefact in ("permission-matrix test", "dast config", "load test script"):
+        assert artefact in body, f"the template does not name {artefact} as a gate artefact"
+    assert "verification gate" in rule, \
+        "the template does not say the verification gate judges the gate ticket"
+
+
+def test_the_planner_does_not_emit_tests_for_features_that_do_not_exist() -> None:
+    body = _plan_skill()
+    assert "only add tests" in body, \
+        "the template does not forbid tickets that only add tests"
+    rule = body.split("only add tests", 1)[1][:400]
+    assert "do not exist yet" in rule, \
+        "the ban is not about features that do not exist yet"
