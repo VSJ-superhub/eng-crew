@@ -540,7 +540,12 @@ def test_a_pull_runs_no_git_command(
 
     autopilot.pull(project, settings=cfg())
 
+    assert launched, "the pull launched no build at all"
     for cmd in launched:
         joined = " ".join(cmd)
-        assert "git" not in joined, f"autopilot ran a git command: {joined}"
-        assert "push" not in joined and "merge" not in joined
+        # Compare the command's own words, not the text of the paths in it: a
+        # checkout under a folder named "...-unmerged-..." is not a merge.
+        program = Path(cmd[0]).stem.lower()
+        words = {part.lower() for part in cmd[1:] if not ("/" in part or "\\" in part)}
+        assert program != "git" and "git" not in words, f"autopilot ran a git command: {joined}"
+        assert not words & {"push", "merge"}, f"autopilot pushed or merged: {joined}"

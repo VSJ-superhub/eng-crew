@@ -311,6 +311,23 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   pre-flight (`triage.refusal`). The card shows the latest diagnosis — its
   category, summary and next step — for as long as the ticket is still in
   that failure, and not once it has moved past it.
+- A rejected ticket goes back in the queue only after a check of why it
+  failed (`eng_crew/retry.py`). `retry.check` reads the last failure cause, the
+  spend and the budget; `retry.retry` refuses — and says why — when the last
+  run's red phase found its new tests pass without the change (`[RED]`, so no
+  code change may be needed), when the last two builds failed the same way, or
+  when a person rejected it (a run-settling note is a failed run, whoever it is
+  credited to). `force` overrides the refusals, is recorded on the ticket with
+  the actor, and is never an eng-crew robot's to give. Under 25% of the budget
+  left is a warning naming `eng-crew budget <id> <amount>`, not a refusal.
+  Discord has one `/retry <ticket_id> [force] [build]`: it shows the check and
+  moves nothing until its Retry button is pressed, and only with `build:true`
+  does it build — through `build_reply`, the path `/build` takes, under the WIP
+  limit; without it the ticket waits in `ready` for autopilot or `/build`.
+  `eng-crew retry <id> [--force] [--build]` is the same function. Discord's
+  `/resume <project>` (`autopilot.resume`) shows a usage-limit pause and its
+  reset time: before it, nothing starts; after it, autopilot continues for
+  that project at once, switched back on in the person's name if it was off.
 - Every agent CLI call eng-crew makes — builders, repair passes, the ticket
   reviewer, the manager, the discussion agent — runs with an explicit MCP
   configuration and `--strict-mcp-config` (`eng_crew/mcp_policy.py`), so it

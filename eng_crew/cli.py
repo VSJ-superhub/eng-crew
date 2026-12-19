@@ -429,6 +429,46 @@ def triage(
 
 
 @app.command()
+def retry(
+    ticket_id: int = typer.Argument(..., help="Rejected ticket to put back in the queue."),
+    force: bool = typer.Option(
+        False, "--force", help="Retry even if the check refuses it; the override is recorded."
+    ),
+    build: bool = typer.Option(
+        False, "--build", help="Also start the build now, under the WIP limit."
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Move a rejected ticket back to ready — after a check of why it failed.
+
+    Refused when the last run's red phase found its new tests pass without the
+    change (no code change may be needed), when the ticket failed the same way
+    twice in a row, or when a person rejected it. --force overrides that, and
+    the override is recorded on the ticket. The same check as Discord's /retry.
+    """
+    from eng_crew import retry as retry_mod
+
+    cfg = load_settings(env_file)
+    outcome = retry_mod.retry(ticket_id, "cli", force=force, build=build, settings=cfg)
+    found = outcome.check
+    if found.cause:
+        console.print(f"last failure: {found.cause}")
+    if found.budget_usd or found.spent_usd:
+        console.print(f"spend: ${found.spent_usd:.2f} of a ${found.budget_usd:.2f} budget")
+    if found.warning:
+        console.print(f"[yellow]{found.warning}[/yellow]")
+    if not outcome.ok:
+        console.print(f"[red]{outcome.detail}[/red]")
+        raise typer.Exit(1)
+    if outcome.forced:
+        console.print(f"[yellow]forced past: {found.refusal}[/yellow]")
+    console.print(f"[green]ticket {ticket_id} is ready[/green]")
+    if outcome.build is not None:
+        colour = "green" if outcome.build.started else "yellow"
+        console.print(f"[{colour}]{outcome.build.detail}[/]")
+
+
+@app.command()
 def resolve(
     ticket_id: int = typer.Argument(..., help="Ticket whose build was refused for conflicts."),
     env_file: Optional[Path] = typer.Option(None, "--env", help="Path to .env file."),

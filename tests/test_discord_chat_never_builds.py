@@ -467,12 +467,14 @@ def test_the_only_discord_commands_that_build_are_build_and_retry_with_build() -
     # Free-text dispatch is gone from the bot: it files and builds in one go.
     assert "dispatch_task" not in src
     # Only build_reply reaches dispatch.build_ticket, and only /build (directly)
-    # and /retry (through retry_reply, when build:true) reach build_reply.
+    # and /retry (through its Retry button's retry_reply, when build:true)
+    # reach build_reply.
     assert src.count("dispatch.build_ticket(") == 1
     assert "build_reply(" in inspect.getsource(discord_bot.retry_reply)
+    assert "retry_reply" in inspect.getsource(discord_bot.RetryView)
     callers = [c.name for c in discord_bot.bot.tree.get_commands()
                if any(f in inspect.getsource(c.callback)
-                      for f in ("build_reply", "retry_reply"))]
+                      for f in ("build_reply", "retry_reply", "RetryView"))]
     assert sorted(callers) == ["build", "retry"]
     for name in ("on_message", "_handle_discuss", "_handle_ideate"):
         fn = getattr(discord_bot.EngCrewBot, name, None) or getattr(discord_bot, name)
@@ -488,7 +490,9 @@ def test_retry_without_build_readies_the_ticket_and_starts_nothing(
         title="Rejected work", description="d", project_path="/p", claude_md_path="",
         priority=50, acceptance_criteria="- it works", created_by="planner",
     )
-    tracker.set_ticket_status(ticket_id, tickets.BACKLOG, tickets.REJECTED, "test", "setup")
+    # A failed run rejected it (a person's rejection is refused by eng_crew.retry).
+    tracker.set_ticket_status(ticket_id, tickets.BACKLOG, tickets.REJECTED, "queue",
+                              "run 1 finished as failed")
     built: list[int] = []
 
     def _build_reply(tid: int, actor: str, settings: Any = None) -> str:
@@ -497,13 +501,14 @@ def test_retry_without_build_readies_the_ticket_and_starts_nothing(
 
     monkeypatch.setattr(discord_bot, "build_reply", _build_reply)
 
-    reply = discord_bot.retry_reply(ticket_id, False, "sylvanballwin", cfg)
+    reply = discord_bot.retry_reply(ticket_id, "sylvanballwin", build=False, settings=cfg)
     item = tracker.get_backlog_item(ticket_id)
     assert item is not None and item["status"] == tickets.READY
     assert built == [] and "/build" in reply
 
-    tracker.set_ticket_status(ticket_id, tickets.READY, tickets.REJECTED, "test", "again")
-    discord_bot.retry_reply(ticket_id, True, "sylvanballwin", cfg)
+    tracker.set_ticket_status(ticket_id, tickets.READY, tickets.REJECTED, "queue",
+                              "run 2 finished as failed")
+    discord_bot.retry_reply(ticket_id, "sylvanballwin", build=True, settings=cfg)
     assert built == [ticket_id]
 
 

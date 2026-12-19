@@ -266,6 +266,63 @@ def paused_until() -> datetime | None:
     return until if until > _now() else None
 
 
+def usage_limit_pause() -> dict[str, Any] | None:
+    """The recorded usage-limit pause — ``until``, ``message``, ``zone`` — or None.
+
+    Unlike :func:`paused_until` this still returns a pause whose reset time
+    has passed but that no pull has cleared yet: that is the pause a person
+    asks `/resume` to continue past.
+    """
+    read = _read_pause()
+    return dict(read[1]) if read else None
+
+
+@dataclass
+class Resume:
+    """What :func:`resume` found and did."""
+    project_path: str
+    #: "none" (no pause), "waiting" (before the reset) or "continued".
+    state: str
+    until: datetime | None = None
+    until_text: str = ""
+    message: str = ""
+    switched_on: bool = False
+    pull: Pull | None = None
+
+
+def resume(project_path: str, actor: str = "user", *,
+           settings: Any = None) -> Resume:
+    """Continue a project's autopilot after a usage-limit pause, if it is over.
+
+    Before the reset time nothing starts: the limit is still there, and a
+    build would only meet it again. After it, this is the continue the next
+    pull would have made, made now — and a project whose autopilot is off (the
+    limit came back too often and switched it off, which asks for a person) is
+    switched back on in ``actor``'s name, since asking to resume it is that
+    person's answer. With no pause recorded there is nothing to resume.
+    """
+    path = tracker.normalize_project_path(project_path)
+    cfg = _settings(settings)
+    pause = usage_limit_pause()
+    if not pause:
+        return Resume(path, "none")
+    until = pause["until"]
+    found = Resume(
+        path, "waiting", until=until,
+        until_text=usage_limit.describe(until, pause.get("zone") or "", cfg),
+        message=str(pause.get("message") or ""),
+    )
+    if _now() < until:
+        return found
+
+    found.state = "continued"
+    if not enabled(path):
+        set_enabled(path, True, actor, settings=cfg)
+        found.switched_on = True
+    found.pull = pull(path, settings=cfg)
+    return found
+
+
 def _today(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%d")
 
