@@ -69,7 +69,8 @@ app.include_router(runs.router)
 app.include_router(console.router)
 
 # eng-crew's MCP tools over streamable HTTP, for a remote Claude connector.
-# Bearer-token only (ENG_CREW_MCP_TOKEN); nothing else here is behind it.
+# Bearer token (ENG_CREW_MCP_TOKEN) or a Cloudflare Access JWT
+# (ENG_CREW_CF_ACCESS_*); nothing else here is behind it.
 app.router.routes.append(Route(mcp_http.PATH, endpoint=mcp_http.endpoint))
 
 # ── Pages (SPA catch-all) ─────────────────────────────────────────────────────

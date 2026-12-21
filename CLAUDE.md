@@ -545,8 +545,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   (`eng_crew.mcp_server.mcp`): over stdio for Claude Code, unchanged, and over
   streamable HTTP at the dashboard's `/mcp` (`eng_crew/dashboard/mcp_http.py`)
   for a remote Claude connector. `/mcp` checks `Authorization: Bearer
-  <ENG_CREW_MCP_TOKEN>` itself, independent of Cloudflare Access, and with no
-  token configured refuses everyone (401). It is stateless with JSON replies,
-  and the SDK's DNS rebinding check is off so a tunnel's public Host header is
-  accepted — the token is what protects it. No other route needs the token.
+  <ENG_CREW_MCP_TOKEN>` itself, independent of Cloudflare Access. As an
+  alternative, not a replacement, it admits a connector that signed in through
+  Access OAuth: a `Cf-Access-Jwt-Assertion` that verifies (RS256 only) against
+  the keys at `ENG_CREW_CF_ACCESS_TEAM_DOMAIN`'s `/cdn-cgi/access/certs`, is
+  issued by that domain for `ENG_CREW_CF_ACCESS_AUD`, is not expired and
+  carries an email in `ENG_CREW_CF_ACCESS_ALLOWED_EMAILS` (case-insensitive).
+  Either valid credential admits — a wrong bearer does not cancel a valid JWT.
+  With any of the three unset the header is ignored and no key is fetched. The
+  keys are cached (`KEY_CACHE_SECONDS`) and refetched — for an unknown key id
+  or after a failed fetch — at most once per `KEY_REFRESH_SECONDS`, off the
+  event loop's blocking path. With neither credential configured it refuses
+  everyone (401); a key fetch or verify error is a 401, never a 500, and every
+  401 reads the same. Neither the JWT nor the keys are logged. It is stateless
+  with JSON replies, and the SDK's DNS rebinding check is off so a tunnel's
+  public Host header is accepted — the credentials are what protect it. No
+  other route needs them.
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini
