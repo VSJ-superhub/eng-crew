@@ -541,4 +541,12 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   dashboard. A build the Console dispatches is an ordinary ticket, charged to
   that ticket's budget and never to the session's cap.
 - Dashboard at configurable port (default 9000)
+- eng-crew's MCP tools are served two ways from one server object
+  (`eng_crew.mcp_server.mcp`): over stdio for Claude Code, unchanged, and over
+  streamable HTTP at the dashboard's `/mcp` (`eng_crew/dashboard/mcp_http.py`)
+  for a remote Claude connector. `/mcp` checks `Authorization: Bearer
+  <ENG_CREW_MCP_TOKEN>` itself, independent of Cloudflare Access, and with no
+  token configured refuses everyone (401). It is stateless with JSON replies,
+  and the SDK's DNS rebinding check is off so a tunnel's public Host header is
+  accepted — the token is what protects it. No other route needs the token.
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini
