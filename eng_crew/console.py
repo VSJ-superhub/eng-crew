@@ -383,17 +383,22 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
         "Stop eng-crew services",
         "The Console runs inside the dashboard, so it may stop only the Discord bot.",
     ),
+    "set_autopilot": (
+        "Turn a project's autopilot on or off",
+        "On, the project's queue builds its next ready ticket whenever a slot frees, "
+        "charged to that ticket's budget and the project's daily autopilot cap.",
+    ),
     "list_projects": ("List the registered projects", "Read-only."),
     "services_status": ("Check which eng-crew services are running", "Read-only."),
     "list_tickets": ("List a project's tickets", "Read-only. The same view as Discord's /backlog."),
     "show_ticket": ("Show one ticket in full", "Read-only. The same view as Discord's /ticket."),
     "show_roadmap": ("Show a project's roadmap", "Read-only. The same view as Discord's /roadmap."),
 }
-_OWN_FIELD_ORDER = ("task", "service", "run_id", "project_path", "acceptance_criteria",
+_OWN_FIELD_ORDER = ("task", "service", "run_id", "project_path", "state", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
     "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
-    "project_path": "Project",
+    "project_path": "Project", "state": "Autopilot",
     "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",
 }
 

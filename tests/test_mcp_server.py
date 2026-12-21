@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "resume_run",
     "run_task",
     "services_status",
+    "set_autopilot",
     "show_roadmap",
     "show_ticket",
     "start_services",

@@ -560,5 +560,11 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   401 reads the same. Neither the JWT nor the keys are logged. It is stateless
   with JSON replies, and the SDK's DNS rebinding check is off so a tunnel's
   public Host header is accepted — the credentials are what protect it. No
-  other route needs them.
+  other route needs them. A connector can act as well as read: `run_task`
+  files and builds a ticket over `/mcp` as over stdio, and `set_autopilot
+  (project_path, state)` turns a registered project's autopilot on or off
+  through `autopilot.set_enabled` — the CLI's and Discord's `/autopilot` path —
+  in a person's name (`user`, never one of `tickets.ROBOTS`), replying with the
+  new state and today's spend against the cap. An unregistered path is refused
+  with a reason, not registered.
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini
