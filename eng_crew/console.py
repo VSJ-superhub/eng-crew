@@ -359,7 +359,9 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
 # so does any tool the server adds later until it is named read-only here.
 
 #: eng-crew tools that only read: these may be always-allowed for a session.
-OWN_READ_ONLY_TOOLS = frozenset({"list_projects", "services_status"})
+OWN_READ_ONLY_TOOLS = frozenset({
+    "list_projects", "services_status", "list_tickets", "show_ticket", "show_roadmap",
+})
 
 #: What each eng-crew tool does, for the permission card: (action, note).
 _OWN_TOOLS: dict[str, tuple[str, str]] = {
@@ -383,11 +385,15 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
     ),
     "list_projects": ("List the registered projects", "Read-only."),
     "services_status": ("Check which eng-crew services are running", "Read-only."),
+    "list_tickets": ("List a project's tickets", "Read-only. The same view as Discord's /backlog."),
+    "show_ticket": ("Show one ticket in full", "Read-only. The same view as Discord's /ticket."),
+    "show_roadmap": ("Show a project's roadmap", "Read-only. The same view as Discord's /roadmap."),
 }
 _OWN_FIELD_ORDER = ("task", "service", "run_id", "project_path", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
-    "task": "Task", "service": "Service", "run_id": "Run", "project_path": "Project",
+    "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
+    "project_path": "Project",
     "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",
 }
 

@@ -35,6 +35,9 @@ EXPECTED_TOOLS = {
     "start_services",
     "services_status",
     "stop_services",
+    "list_tickets",
+    "show_ticket",
+    "show_roadmap",
 }
 
 HEADERS = {
