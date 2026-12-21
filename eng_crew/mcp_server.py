@@ -11,6 +11,9 @@ Tools:
   start_services(project_path?)  — start dashboard (+ discord bot if token set)
   stop_services(service?)        — stop managed services
   services_status()              — what is running + ports
+  list_tickets(project_path, status?, limit?) — a project's tickets (Discord /backlog)
+  show_ticket(ticket_id)         — one ticket in full (Discord /ticket)
+  show_roadmap(project_path)     — tickets by area, prerequisites first (/roadmap)
 
 Design notes:
   - A dispatched task is a ticket (see eng_crew/dispatch.py), so its build gets
@@ -31,6 +34,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from eng_crew import config as _config
 from eng_crew import discord_service
@@ -83,6 +87,27 @@ def _port_in_use(port: int) -> bool:
     import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _dashboard_port() -> int:
+    """The configured dashboard port (ENG_CREW_DASHBOARD_PORT, default 9000)."""
+    try:
+        return int(os.environ.get("ENG_CREW_DASHBOARD_PORT") or _DEFAULT_DASH_PORT)
+    except ValueError:
+        return _DEFAULT_DASH_PORT
+
+
+def _answering_dashboard_port(services: dict[str, Any]) -> int | None:
+    """The port a dashboard answers on — the recorded one, else the configured one.
+
+    A dashboard started by hand, by `eng-crew` itself or by a previous MCP
+    server leaves no live entry in services_state.json, but it still answers.
+    """
+    recorded = (services.get("dashboard") or {}).get("port")
+    for port in dict.fromkeys(p for p in (recorded, _dashboard_port()) if p):
+        if _port_in_use(int(port)):
+            return int(port)
+    return None
 
 
 def _find_free_port(start: int, attempts: int = 10) -> int:
@@ -287,15 +312,19 @@ def start_services(project_path: str = "") -> str:
 
     # ── Dashboard ──────────────────────────────────────────────────────────
     dash_pid = services.get("dashboard", {}).get("pid")
-    dash_port = services.get("dashboard", {}).get("port", _DEFAULT_DASH_PORT)
-    if _port_in_use(dash_port):
-        results.append(f"dashboard  already listening -> http://localhost:{dash_port}")
-        services["dashboard"] = {"pid": dash_pid or 0, "port": dash_port}
+    dash_port = services.get("dashboard", {}).get("port", _dashboard_port())
+    answering = _answering_dashboard_port(services)
+    if answering is not None:
+        # Something already answers — this server's dashboard or one started
+        # elsewhere. A second one would only take the next free port.
+        results.append(f"dashboard  already running -> http://localhost:{answering}")
+        alive = dash_pid if dash_pid and _is_running(dash_pid) else 0
+        services["dashboard"] = {"pid": alive, "port": answering}
     elif dash_pid and _is_running(dash_pid):
         results.append(f"dashboard  already running (pid {dash_pid}) -> http://localhost:{dash_port}")
     else:
         try:
-            dash_port = _find_free_port(_DEFAULT_DASH_PORT)
+            dash_port = _find_free_port(_dashboard_port())
             env_override = {
                 **_base_env,
                 "ENG_CREW_DASHBOARD_PORT": str(dash_port),
@@ -371,6 +400,15 @@ def services_status() -> str:
         lines.extend(f"  - {e}" for e in errors)
         lines.append("")
 
+    # A dashboard answering on its port is running, whoever started it: one
+    # launched by hand or by another process has no live pid on record here.
+    dash = services.get("dashboard") or {}
+    if not (dash.get("pid") and _is_running(dash["pid"])):
+        answering = _answering_dashboard_port(services)
+        if answering is not None:
+            services = {**services, "dashboard": {"pid": None, "port": answering,
+                                                  "unmanaged": True}}
+
     if not services:
         lines.append("No services started yet. Call start_services() to begin.")
         return "\n".join(lines)
@@ -379,6 +417,10 @@ def services_status() -> str:
     for name, info in services.items():
         pid = info.get("pid")
         port = info.get("port")
+        if info.get("unmanaged"):
+            lines.append(f"  {name:<10} {'running':<8} not started by start_services"
+                         f" -> http://localhost:{port}")
+            continue
         running = _is_running(pid) if pid else _port_in_use(port) if port else False
         status = "running" if running else "stopped"
         tail = f" -> http://localhost:{port}" if port and running else ""
@@ -390,6 +432,107 @@ def services_status() -> str:
                 f"    {line}" for line in discord_service.log_tail(6).splitlines()
             )
     return "\n".join(lines)
+
+
+# ── Tracker views (read-only) ────────────────────────────────────────────────────
+# The same text Discord's /backlog, /ticket and /roadmap post, from
+# eng_crew.tracker_views — which needs no `discord`, so these work without the
+# optional extra. They only read: no ticket moves, no event, no process, no file.
+def _tracker_cfg(project_path: str) -> dict[str, Any]:
+    """A project as the views take it: its registered name, else its folder."""
+    from eng_crew import tracker
+
+    path = str(project_path or "").strip()
+    name = ""
+    try:
+        project = tracker.get_project_by_path(path)
+        name = (project or {}).get("name") or ""
+    except Exception:
+        pass
+    return {"name": name or Path(path).name or path, "path": path}
+
+
+def _view(title_body: tuple[str, str]) -> str:
+    title, body = title_body
+    return f"{title}\n\n{body}"
+
+
+@mcp.tool()
+def list_tickets(project_path: str, status: str = "", limit: int = 20) -> str:
+    """
+    List a project's tickets, as Discord's /backlog does. Read-only.
+
+    Shows the WIP line (in flight / limit / free slots), a tally per status, and
+    the tickets grouped in lifecycle order, each with its id, title, priority,
+    spend against budget, a no-criteria flag and what it is blocked by.
+
+    Args:
+        project_path: Absolute path to the project root, as for run_task.
+        status:       Optional; show only this status (backlog, ready, in_progress,
+                      in_review, in_qa, done, rejected, shipped).
+        limit:        How many tickets to show (default 20); the rest are counted.
+    """
+    from eng_crew import tickets, tracker_views
+
+    if not str(project_path or "").strip():
+        return "Error: a project path is needed."
+    status = str(status or "").strip().lower()
+    if status and status not in tickets.STATUSES:
+        return f"Error: unknown status '{status}'. Use one of: {', '.join(tickets.STATUSES)}."
+    try:
+        return _view(tracker_views.render_backlog(
+            _tracker_cfg(project_path), status=status or None, limit=max(1, int(limit)),
+        ))
+    except Exception as e:
+        return f"Error reading the tickets: {e}"
+
+
+@mcp.tool()
+def show_ticket(ticket_id: int) -> str:
+    """
+    Show one ticket in full, as Discord's /ticket does. Read-only.
+
+    Status, priority, spend against budget, area, prerequisites and whether they
+    are met, description, acceptance criteria, the latest review verdict, recent
+    runs with their branch and base branch, and recent history.
+
+    Args:
+        ticket_id: The ticket id (from list_tickets, run_task or the dashboard).
+    """
+    from eng_crew import tracker_views
+
+    try:
+        view = tracker_views.render_ticket(int(ticket_id))
+    except Exception as e:
+        return f"Error reading ticket #{ticket_id}: {e}"
+    if view is None:
+        return f"No such ticket: #{ticket_id}."
+    return _view(view)
+
+
+@mcp.tool()
+def show_roadmap(project_path: str, limit: int = 30) -> str:
+    """
+    Show a project's roadmap, as Discord's /roadmap and `eng-crew roadmap` do. Read-only.
+
+    One section per area, prerequisites above what waits on them, each ticket
+    marked done, ready to start, in flight, or blocked with the unfinished
+    prerequisites named. Bounded in size; the dashboard's Roadmap tab has the rest.
+
+    Args:
+        project_path: Absolute path to the project root, as for run_task.
+        limit:        How many tickets to show (default 30); the rest are counted.
+    """
+    from eng_crew import tracker_views
+
+    if not str(project_path or "").strip():
+        return "Error: a project path is needed."
+    try:
+        return _view(tracker_views.render_roadmap(
+            _tracker_cfg(project_path), limit=max(1, int(limit)),
+        ))
+    except Exception as e:
+        return f"Error reading the roadmap: {e}"
 
 
 @mcp.tool()
