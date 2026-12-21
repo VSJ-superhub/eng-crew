@@ -3,7 +3,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
@@ -757,10 +757,90 @@ def prune_worktrees(
 
 
 calibrate_app = typer.Typer(
-    help="Check the model stack against what the provider offers. Read-only.",
+    help="Check the model stack against what the provider offers, and compare "
+         "model/effort pairs on the golden set.",
     no_args_is_help=True,
 )
 app.add_typer(calibrate_app, name="calibrate")
+
+
+@calibrate_app.command("replay")
+def calibrate_replay(
+    pair: list[str] = typer.Option(
+        ..., "--pair",
+        help="A <model>:<effort> pair to replay the golden set with. Repeat to compare.",
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Replay every golden ticket with each pair and print them side by side.
+
+    Each replay builds in a throwaway worktree, takes the bounded repair passes
+    (ENG_CREW_CALIBRATION_MAX_REPAIR_PASSES) and records nothing on the ticket.
+    Every replay is a real, paid model call.
+    """
+    from eng_crew import calibrate
+
+    try:
+        pairs = [calibrate.parse_pair(p) for p in pair]
+    except ValueError as exc:
+        console.print(str(exc), style="red", markup=False, highlight=False, soft_wrap=True)
+        raise typer.Exit(1)
+    settings = calibrate.load_settings(env_file)
+    try:
+        golden = calibrate.golden_set(settings)
+    except calibrate.GoldenSetError as exc:
+        console.print(f"Invalid golden set: {exc}", style="red", markup=False,
+                      highlight=False, soft_wrap=True)
+        raise typer.Exit(1)
+    if not golden:
+        console.print("The golden set is empty: nothing to replay.", style="yellow")
+        raise typer.Exit(1)
+
+    console.print(
+        f"Replaying {len(golden)} golden ticket(s) with {len(pairs)} pair(s), "
+        f"up to {calibrate.repair_bound(settings)} repair pass(es) each.",
+        markup=False, highlight=False, soft_wrap=True,
+    )
+
+    def _checks(names: list[str]) -> str:
+        return ", ".join(names) if names else "none"
+
+    def _report(summary: Any, outcome: Any) -> None:
+        head = f"  #{outcome.ticket_id}  {summary.label}  "
+        result = outcome.result
+        if result is None:
+            console.print(f"{head}error: {outcome.error}", style="red", markup=False,
+                          highlight=False, soft_wrap=True)
+            return
+        gate = "gate passed" if result.gate_passed else "gate failed"
+        verdict = result.verdict or "no verdict"
+        console.print(
+            f"{head}{gate}, {result.repair_passes} repair(s), {verdict}  "
+            f"before: {_checks(result.failed_before)}  "
+            f"after: {_checks(result.failed_after)}  ${result.cost_usd:.2f}",
+            markup=False, highlight=False, soft_wrap=True,
+        )
+
+    summaries = calibrate.compare(pairs, golden, settings=settings, on_outcome=_report)
+
+    rows: list[tuple[str, list[str]]] = [
+        ("Pair", [s.label for s in summaries]),
+        ("Gate passed", [f"{s.passed}/{len(s.outcomes)}" for s in summaries]),
+        ("Approved", [str(s.approved) for s in summaries]),
+        ("Total cost", [f"${s.cost_usd:.2f}" for s in summaries]),
+        ("Cost per pass", [f"${s.cost_per_pass:.2f}" if s.cost_per_pass is not None
+                           else "-" for s in summaries]),
+    ]
+    if any(s.errors for s in summaries):
+        rows.append(("Errors", [str(s.errors) for s in summaries]))
+    label_w = max(len(label) for label, _ in rows)
+    col_w = [max(len(cells[i]) for _, cells in rows) for i in range(len(summaries))]
+    console.print("")
+    for label, cells in rows:
+        line = f"{label:<{label_w}}  " + "  ".join(
+            f"{cell:>{col_w[i]}}" for i, cell in enumerate(cells))
+        console.print(line.rstrip(), markup=False, highlight=False, soft_wrap=True,
+                      style="bold" if label == "Pair" else None)
 
 
 @calibrate_app.command("models")

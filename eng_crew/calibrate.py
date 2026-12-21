@@ -18,7 +18,9 @@ id and the commit its build started from (:func:`golden_set`, configured by
 ``ENG_CREW_CALIBRATION_GOLDEN_SET``). :func:`replay` rebuilds one of them from
 that commit with a given ``(model, effort)`` and reports what came of it — did
 the project's own gate pass, what did the independent reviewer say, what did
-it cost and how many turns did it take.
+it cost and how many turns did it take. ``eng-crew calibrate replay --pair
+<model>:<effort>`` replays the whole set for each pair (:func:`compare`) and
+prints them side by side.
 
 A replay is a measurement, not a build of the ticket:
 
@@ -28,14 +30,22 @@ A replay is a measurement, not a build of the ticket:
   afterwards, also when the build raises.
 - It records nothing on the ticket: no status change, no ``ticket_events``, no
   charge against the ticket's budget. A shipped ticket stays shipped.
-- It is one shot: the gate runs once and there is no repair pass, so the
-  result says what the model and effort did on their own.
+- It gets the repair passes a real build gets, and no more: when the gate
+  fails, a repair pass on the replay's own model and effort is handed the same
+  failure report and prompt a real build's repair is (``VerifierAgent``), in
+  the replay's worktree, and the gate runs again — until it passes or
+  :func:`repair_bound` passes have run (``ENG_CREW_CALIBRATION_MAX_REPAIR_PASSES``,
+  else ``verification_max_fix_attempts``; 0 is one shot). The result names the
+  checks that failed before any repair and after the last, so a model that
+  only needed a lint fix is told apart from one that broke the tests.
 - Past retros are not carried into the prompt — the ticket's own retro would
   hand the builder the answer it is being measured on.
 
-The builder is a parameter, so a test can stand one in and nothing here makes a
-paid call it did not ask for. The default is :func:`claude_builder`, the
-single-agent builder's prompt run on the given model and effort.
+The builder and the repairer are parameters, so a test can stand them in and
+nothing here makes a paid call it did not ask for. The defaults are
+:func:`claude_builder`, the single-agent builder's prompt, and
+:func:`claude_repairer`, the repair prompt, both run on the given model and
+effort.
 """
 from __future__ import annotations
 
@@ -44,8 +54,9 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from dataclasses import replace as dc_replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -61,6 +72,8 @@ __all__ = [
     "calibrate_models", "load_settings", "stack_models",
     "GoldenSetError", "CalibrationError", "GoldenTicket", "BuildRequest",
     "BuildOutcome", "ReplayResult", "golden_set", "replay", "claude_builder",
+    "RepairRequest", "claude_repairer", "repair_bound", "parse_pair",
+    "TicketOutcome", "PairSummary", "compare",
 ]
 
 #: The provider whose model list is read, and the stack providers that run its
@@ -261,6 +274,29 @@ class BuildOutcome:
 Builder = Callable[[BuildRequest], BuildOutcome]
 
 
+@dataclass(frozen=True)
+class RepairRequest:
+    """What a repairer is asked to do: fix ``failures`` in ``worktree``.
+
+    ``prompt`` is the one a real build's repair pass is handed for the same
+    failures (:func:`eng_crew.agents.verifier.repair_prompt`).
+    """
+    ticket_id: int
+    task: str
+    worktree: Path
+    project_path: str
+    base_commit: str
+    model: str
+    effort: str
+    attempt: int
+    failures: str
+    prompt: str
+    max_turns: int
+
+
+Repairer = Callable[[RepairRequest], BuildOutcome]
+
+
 @dataclass
 class ReplayResult:
     """The outcome of one replay.
@@ -268,7 +304,12 @@ class ReplayResult:
     ``verdict`` is :data:`review.APPROVE` or :data:`review.CHANGES_REQUESTED`,
     or None when there was no verdict — the gate failed, the build changed
     nothing, or the reviewer could not judge — with ``verdict_reasons`` saying
-    which. ``cost_usd`` is the build and the review together.
+    which. ``cost_usd`` is the build, its repair passes and the review
+    together, and ``turns`` the build's and the repairs'.
+
+    ``failed_before`` names the checks the first gate run failed, before any
+    repair; ``failed_after`` those the last gate run failed — the same list
+    when no repair ran — and ``repair_passes`` how many repairs ran.
     """
     ticket_id: int
     base_commit: str
@@ -281,7 +322,11 @@ class ReplayResult:
     cost_usd: float
     turns: int
     build_cost_usd: float = 0.0
+    repair_cost_usd: float = 0.0
     review_cost_usd: float = 0.0
+    failed_before: list[str] = field(default_factory=list)
+    failed_after: list[str] = field(default_factory=list)
+    repair_passes: int = 0
 
 
 # --- the golden set ---------------------------------------------------------
@@ -386,14 +431,33 @@ def _checked(entries: list[GoldenTicket], source: str) -> list[GoldenTicket]:
 
 # --- replay -----------------------------------------------------------------
 
+def repair_bound(settings: Any = None) -> int:
+    """How many repair passes a replay may take.
+
+    ``calibration_max_repair_passes`` when set, else the bound a real build
+    gets (``verification_max_fix_attempts``). Never below 0.
+    """
+    cfg = _settings(settings)
+    bound: Any = getattr(cfg, "calibration_max_repair_passes", None)
+    if bound is None:
+        bound = getattr(cfg, "verification_max_fix_attempts", 1)
+    return max(0, int(bound or 0))
+
+
 def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = None,
-           builder: Builder | None = None) -> ReplayResult:
+           builder: Builder | None = None,
+           repairer: Repairer | None = None) -> ReplayResult:
     """Rebuild one golden ticket from its base commit with ``model`` and ``effort``.
+
+    When the gate fails, up to :func:`repair_bound` repair passes run on the
+    same model and effort, each followed by the gate again; the reviewer runs
+    only when the last gate passes.
 
     Raises ValueError for an unknown effort or an empty model, and
     :class:`CalibrationError` when the ticket, its project or the base commit
     cannot be found — all before anything is created. An exception from the
-    builder is passed on, after the worktree and branch are removed.
+    builder or the repairer is passed on, after the worktree and branch are
+    removed.
     """
     cfg = _settings(settings)
     model = (model or "").strip()
@@ -419,6 +483,8 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
     test_first = bool(tickets.acceptance_criteria_of(task))
     max_turns = int(cfg.builder_test_first_max_turns if test_first else cfg.builder_max_turns)
     build = builder or (lambda request: claude_builder(request, cfg))
+    repair = repairer or (lambda request: claude_repairer(request, cfg))
+    max_repairs = repair_bound(cfg)
     branch = f"{BRANCH_PREFIX}/ticket-{golden.ticket_id}-{time.time_ns()}"
     worktree_dir = cfg.worktree_dir or None
 
@@ -437,6 +503,24 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
             wt, agent_output=outcome.text, timeout=cfg.verification_timeout,
             base=base, lint=cfg.verification_lint,
         )
+        failed_before = [r.name for r in gate.failures]
+        # Truncation is a fact about the build, not the repair's account of
+        # it, so it survives the re-verify — exactly as in VerifierAgent.run.
+        was_truncated = gate.truncated
+        repair_passes, repair_cost, repair_turns = 0, 0.0, 0
+        while not gate.passed and repair_passes < max_repairs:
+            repair_passes += 1
+            fixed = repair(_repair_request(golden, task, wt, project_path, base,
+                                           model, effort, repair_passes, gate))
+            repair_cost += float(fixed.cost_usd or 0.0)
+            repair_turns += int(fixed.turns or 0)
+            gate = verify_mod.verify(
+                wt, agent_output="", truncated=was_truncated,
+                timeout=cfg.verification_timeout, base=base, lint=cfg.verification_lint,
+            )
+            if was_truncated and gate.ran_any and not gate.failures:
+                gate = dc_replace(gate, truncated=False)
+                was_truncated = False
         git_skill.commit_all(wt, f"Calibration replay of #{golden.ticket_id} "
                                  f"({model}, effort {effort})")
         verdict, reasons, review_cost = _review(ticket, project_path, branch, base, gate, cfg)
@@ -449,9 +533,57 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
         model=model, effort=effort,
         gate_passed=gate.passed, gate_summary=gate.summary(),
         verdict=verdict, verdict_reasons=reasons,
-        cost_usd=build_cost + review_cost, turns=int(outcome.turns or 0),
-        build_cost_usd=build_cost, review_cost_usd=review_cost,
+        cost_usd=build_cost + repair_cost + review_cost,
+        turns=int(outcome.turns or 0) + repair_turns,
+        build_cost_usd=build_cost, repair_cost_usd=repair_cost,
+        review_cost_usd=review_cost,
+        failed_before=failed_before, failed_after=[r.name for r in gate.failures],
+        repair_passes=repair_passes,
     )
+
+
+def _repair_request(golden: GoldenTicket, task: str, wt: Path, project_path: str,
+                    base: str, model: str, effort: str, attempt: int,
+                    gate: verify_mod.VerificationResult) -> RepairRequest:
+    """The request for one repair pass, with a real build's report and prompt."""
+    from .agents.verifier import VerifierAgent, repair_prompt
+
+    return RepairRequest(
+        ticket_id=golden.ticket_id, task=task, worktree=wt, project_path=project_path,
+        base_commit=base, model=model, effort=effort, attempt=attempt,
+        failures=gate.failure_report(), prompt=repair_prompt(task, gate),
+        max_turns=VerifierAgent.REPAIR_MAX_TURNS,
+    )
+
+
+def claude_repairer(request: RepairRequest, settings: Any = None) -> BuildOutcome:
+    """A real build's repair pass, on the request's model and effort, in its worktree.
+
+    No budget cap: a replay is charged to no ticket.
+    """
+    from .agents.verifier import VerifierAgent
+    from .providers import call_llm
+
+    cfg = _settings(settings)
+    result = call_llm(
+        _provider_for(request.model, cfg), request.model, request.prompt,
+        allowed_tools=VerifierAgent.REPAIR_TOOLS,
+        max_turns=request.max_turns,
+        effort=request.effort,
+        cwd=str(request.worktree),
+        main_project_path=request.project_path,
+        ticket_brief=hooks.ticket_brief(request.task, request.base_commit),
+    )
+    return BuildOutcome(
+        cost_usd=float(result.cost_usd or 0.0),
+        turns=int(getattr(result, "num_turns", 0) or 0),
+        text=result.text or "",
+    )
+
+
+def _provider_for(model: str, cfg: Any) -> str:
+    return ("claude_cli" if model.startswith("claude")
+            else cfg.get_agent_config("single_agent")["provider"])
 
 
 def claude_builder(request: BuildRequest, settings: Any = None) -> BuildOutcome:
@@ -469,10 +601,8 @@ def claude_builder(request: BuildRequest, settings: Any = None) -> BuildOutcome:
         context_block="",
         lessons_block="",
     )
-    provider = ("claude_cli" if request.model.startswith("claude")
-                else cfg.get_agent_config("single_agent")["provider"])
     result = call_llm(
-        provider, request.model, prompt,
+        _provider_for(request.model, cfg), request.model, prompt,
         allowed_tools=BUILDER_TOOLS,
         max_turns=request.max_turns,
         effort=request.effort,
@@ -539,3 +669,93 @@ def _clean(project_path: str, wt: Path | None, branch: str,
             git_skill.delete_branch(project_path, branch)
     except Exception as exc:
         log.warning("could not delete the calibration branch %s: %s", branch, exc)
+
+
+# --- comparing pairs --------------------------------------------------------
+
+def parse_pair(text: str) -> tuple[str, str]:
+    """``<model>:<effort>`` as (model, effort). Raises ValueError saying why."""
+    model, sep, effort = (text or "").strip().rpartition(":")
+    model, effort = model.strip(), effort.strip()
+    if not sep or not model or not effort:
+        raise ValueError(f"invalid pair {text!r}: write it as <model>:<effort>")
+    if effort not in models.EFFORTS:
+        raise ValueError(f"invalid pair {text!r}: unknown effort {effort!r}; "
+                         f"use one of {', '.join(models.EFFORTS)}")
+    return model, effort
+
+
+@dataclass
+class TicketOutcome:
+    """One golden ticket under one pair: its replay, or why it could not run."""
+    ticket_id: int
+    result: ReplayResult | None = None
+    error: str = ""
+
+
+@dataclass
+class PairSummary:
+    """Every golden ticket replayed with one (model, effort)."""
+    model: str
+    effort: str
+    outcomes: list[TicketOutcome] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return f"{self.model}:{self.effort}"
+
+    @property
+    def results(self) -> list[ReplayResult]:
+        return [o.result for o in self.outcomes if o.result is not None]
+
+    @property
+    def passed(self) -> int:
+        return sum(1 for r in self.results if r.gate_passed)
+
+    @property
+    def approved(self) -> int:
+        return sum(1 for r in self.results if r.verdict == review.APPROVE)
+
+    @property
+    def errors(self) -> int:
+        return sum(1 for o in self.outcomes if o.result is None)
+
+    @property
+    def cost_usd(self) -> float:
+        return sum(r.cost_usd for r in self.results)
+
+    @property
+    def cost_per_pass(self) -> float | None:
+        """Total cost over the tickets whose gate passed; None when none did."""
+        return self.cost_usd / self.passed if self.passed else None
+
+
+def compare(pairs: Sequence[tuple[str, str]], golden: Sequence[GoldenTicket], *,
+            settings: Any = None, builder: Builder | None = None,
+            repairer: Repairer | None = None,
+            on_outcome: Callable[[PairSummary, TicketOutcome], None] | None = None,
+            ) -> list[PairSummary]:
+    """Replay every golden ticket with each pair, in the order given.
+
+    A replay that raises is recorded against its ticket as an error, and the
+    rest of the set still runs. ``on_outcome`` hears of each ticket as it
+    finishes, so a long comparison can show progress.
+    """
+    summaries = []
+    for model, effort in pairs:
+        summary = PairSummary(model=model, effort=effort)
+        for entry in golden:
+            try:
+                outcome = TicketOutcome(entry.ticket_id, result=replay(
+                    entry, model, effort, settings=settings,
+                    builder=builder, repairer=repairer))
+            except Exception as exc:  # noqa: BLE001 — one ticket never stops the set
+                log.warning("calibration replay of #%s with %s:%s raised: %s",
+                            entry.ticket_id, model, effort, exc)
+                outcome = TicketOutcome(entry.ticket_id,
+                                        error=str(exc).strip() or type(exc).__name__)
+            summary.outcomes.append(outcome)
+            if on_outcome is not None:
+                on_outcome(summary, outcome)
+        summaries.append(summary)
+    return summaries

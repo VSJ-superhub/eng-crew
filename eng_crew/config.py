@@ -235,6 +235,10 @@ class Settings(BaseSettings):
     # Empty: the set shipped with eng-crew (eng_crew/golden_tickets.yaml), which
     # names eng-crew's own tickets — point this at your own for your projects.
     calibration_golden_set: str = ""
+    # How many repair passes a replay may take when its gate fails, each on the
+    # replay's own model and effort. Unset: the same bound a real build gets
+    # (verification_max_fix_attempts). 0: one shot, no repair pass.
+    calibration_max_repair_passes: int | None = None
 
     # --- Ticket queue ---
     # There are no sprints: tickets form one continuous queue, and this is the

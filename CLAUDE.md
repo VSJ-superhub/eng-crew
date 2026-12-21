@@ -478,11 +478,24 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   ticket id and the commit its build started from, and an invalid entry is
   refused naming the entry. `calibrate.replay` rebuilds one golden ticket in a
   fresh worktree on a throwaway branch at that commit with the given model and
-  effort, runs the gate once (no repair pass) and, when it passes, the ticket
-  reviewer (`review.judge`, which records nothing), and returns gate pass/fail,
-  the verdict, the cost and the builder's turns. It never moves an existing
+  effort and runs the gate. When the gate fails, the replay takes the repair
+  passes a real build gets — the same failure report and repair prompt
+  (`agents/verifier.repair_prompt`), on the replay's own model and effort, in
+  its worktree — and runs the gate again, until it passes or
+  `ENG_CREW_CALIBRATION_MAX_REPAIR_PASSES` passes have run (unset: the build's
+  `verification_max_fix_attempts`; 0 is the old one-shot replay). Only when
+  the last gate passes does the ticket reviewer run (`review.judge`, which
+  records nothing). It returns gate pass/fail, the checks that failed before
+  any repair and after the last, the repair passes used, the verdict, the
+  build, repair and review costs and the turns. It never moves an existing
   branch, never touches the ticket or its budget, and removes its worktree and
-  branch afterwards, also when the build raises.
+  branch afterwards, also when the build or a repair raises.
+  `eng-crew calibrate replay --pair <model>:<effort>` (repeatable, `calibrate.compare`)
+  replays the whole golden set for each pair, prints each ticket's checks
+  before and after repair, and one table with the pairs side by side: gate
+  pass rate, approvals, total cost and cost per passing ticket. A replay that
+  raises is reported against its ticket and the rest still run; a bad pair or
+  golden set is a readable error and a non-zero exit.
 - The **Console** (`eng_crew/console.py`, `dashboard/routers/console.py`) is a
   live Claude Code session the user drives from the dashboard, in a registered
   project. It is off unless `ENG_CREW_CONSOLE_ENABLED=true`; while off, its page

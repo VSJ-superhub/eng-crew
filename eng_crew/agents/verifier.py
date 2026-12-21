@@ -26,6 +26,27 @@ CONTINUATION_TESTS_EVENT = "verify_continuation_tests"
 TEST_LOCK_EVENT = "verify_test_lock"
 
 
+def repair_prompt(task: str, result: verify_mod.VerificationResult, *,
+                  resumed: bool = False) -> str:
+    """The prompt a repair pass is handed: the failure report, and the task.
+
+    Shared with calibration replays (eng_crew/calibrate.py), so a replay's
+    repair is asked exactly what a real build's repair is asked.
+    """
+    if resumed:
+        # Resuming: the agent still has the change it just made in context,
+        # so restating the task would only add noise.
+        return prompts.render(
+            "repair-verification-failure-resumed",
+            failures=result.failure_report(),
+        )
+    return prompts.render(
+        "repair-verification-failure",
+        task=task,
+        failures=result.failure_report(),
+    )
+
+
 class VerifierAgent(BaseAgent):
     agent_type = "verifier"
 
@@ -320,19 +341,7 @@ class VerifierAgent(BaseAgent):
         # spend. Without it every repair re-charged the build to the ticket.
         spent_before = float(state.get("cli_session_cost_usd") or 0.0) if session_id else 0.0
 
-        if session_id:
-            # Resuming: the agent still has the change it just made in context,
-            # so restating the task would only add noise.
-            prompt = prompts.render(
-                "repair-verification-failure-resumed",
-                failures=result.failure_report(),
-            )
-        else:
-            prompt = prompts.render(
-                "repair-verification-failure",
-                task=task,
-                failures=result.failure_report(),
-            )
+        prompt = repair_prompt(task, result, resumed=bool(session_id))
 
         cfg = self.settings.get_agent_config("single_agent")
         if session_id:
