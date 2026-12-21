@@ -121,6 +121,9 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_BUDGET_USD` | `5.00` | Max spend per run in USD (0 = unlimited) |
 | `ENG_CREW_DASHBOARD_PORT` | `9000` | Dashboard port |
 | `ENG_CREW_MCP_TOKEN` | — (empty: `/mcp` refuses all) | Bearer token for the dashboard's `/mcp` endpoint |
+| `ENG_CREW_CF_ACCESS_TEAM_DOMAIN` | — (empty: Access sign-in off) | Cloudflare Access team domain (`<team>.cloudflareaccess.com`) whose keys sign the `/mcp` JWT |
+| `ENG_CREW_CF_ACCESS_AUD` | — (empty: Access sign-in off) | Audience (AUD) tag of the Access application in front of `/mcp` |
+| `ENG_CREW_CF_ACCESS_ALLOWED_EMAILS` | — (empty: admits nobody) | Comma-separated emails an Access JWT may carry to use `/mcp` |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
@@ -434,6 +437,22 @@ over streamable HTTP at `/mcp`, for a remote Claude connector.
 `/mcp` checks the token itself, so it stays closed if a proxy or Cloudflare
 Access in front of it is misconfigured. With no token set, it answers 401 to
 every request. The dashboard pages and `/api` routes do not use the token.
+
+**Sign in through Cloudflare Access instead.** A connector that signs in with
+Cloudflare Access OAuth does not send the token. To admit it, set all three of
+these in `.env` and restart the dashboard:
+
+1. `ENG_CREW_CF_ACCESS_TEAM_DOMAIN` — your team domain, for example `myteam.cloudflareaccess.com`.
+2. `ENG_CREW_CF_ACCESS_AUD` — the Access application's Application Audience (AUD) tag.
+3. `ENG_CREW_CF_ACCESS_ALLOWED_EMAILS` — a comma-separated list of the emails that may use `/mcp`.
+
+`/mcp` then also admits a request whose `Cf-Access-Jwt-Assertion` header is an
+RS256 JWT signed by a key from `https://<team domain>/cdn-cgi/access/certs`,
+issued by that team domain, for that audience, not expired, with an `email` in
+the list (case-insensitive). A valid token or a valid Access JWT admits the
+request; a wrong token does not cancel a valid JWT. With any of the three
+empty, `/mcp` ignores the header and fetches no keys. The keys are cached for
+10 minutes and fetched again at most once a minute.
 
 ---
 
