@@ -120,6 +120,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_REVIEWER_MODEL` | `claude-sonnet-5-5` | Model for reviewer agent |
 | `ENG_CREW_BUDGET_USD` | `5.00` | Max spend per run in USD (0 = unlimited) |
 | `ENG_CREW_DASHBOARD_PORT` | `9000` | Dashboard port |
+| `ENG_CREW_MCP_TOKEN` | — (empty: `/mcp` refuses all) | Bearer token for the dashboard's `/mcp` endpoint |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
@@ -417,6 +418,24 @@ Visit http://localhost:9000, find the pending run, and click Approve — or reru
 eng-crew resume <run-id>
 ```
 Run IDs are shown in the dashboard and in terminal output.
+
+## eng-crew's own MCP server: stdio and HTTP
+
+Claude Code launches eng-crew's tools (`run_task`, `list_projects`,
+`resume_run`, `start_services`, `services_status`, `stop_services`) over stdio
+with `python -m eng_crew.mcp_server`. The dashboard also serves the same tools
+over streamable HTTP at `/mcp`, for a remote Claude connector.
+
+1. Make a token: `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+2. Put it in `.env` as `ENG_CREW_MCP_TOKEN=<token>`. Do not commit it.
+3. Restart the dashboard.
+4. Point the connector at `https://<your-host>/mcp` with the header `Authorization: Bearer <token>`.
+
+`/mcp` checks the token itself, so it stays closed if a proxy or Cloudflare
+Access in front of it is misconfigured. With no token set, it answers 401 to
+every request. The dashboard pages and `/api` routes do not use the token.
+
+---
 
 ## Optional MCP integrations
 

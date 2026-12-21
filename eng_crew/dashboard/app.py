@@ -6,11 +6,13 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 
 # Mark this process as the dashboard so runs launched here use dashboard HITL
 # (in-process events).
 os.environ["_DASHBOARD_PROCESS"] = "1"
 
+from . import mcp_http
 from .routers import console, intake, manager, projects, runs, system
 
 # ── Autopilot's periodic check ────────────────────────────────────────────────
@@ -29,7 +31,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         print(f"[dashboard] autopilot poller not started: {exc}",
               file=sys.stderr)
     try:
-        yield
+        # /mcp's session manager lives as long as the app does.
+        async with mcp_http.endpoint.lifespan():
+            yield
     finally:
         try:
             from .. import autopilot
@@ -63,6 +67,10 @@ app.include_router(manager.router)
 app.include_router(projects.router)
 app.include_router(runs.router)
 app.include_router(console.router)
+
+# eng-crew's MCP tools over streamable HTTP, for a remote Claude connector.
+# Bearer-token only (ENG_CREW_MCP_TOKEN); nothing else here is behind it.
+app.router.routes.append(Route(mcp_http.PATH, endpoint=mcp_http.endpoint))
 
 # ── Pages (SPA catch-all) ─────────────────────────────────────────────────────
 
