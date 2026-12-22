@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from typing import Any, Optional, List, Dict
+from typing import Any, Optional, List
 import os
 import sys
 import threading
@@ -196,7 +196,7 @@ async def api_ticket_technical(ticket_id: int) -> JSONResponse:
     if not ticket:
         return JSONResponse({"error": "not found"}, status_code=404)
 
-    def run_fields(run: Dict[str, Any]) -> Dict[str, Any]:
+    def run_fields(run: dict[str, Any]) -> dict[str, Any]:
         calls = get_run_events(run["id"])
         return {
             "id": run["id"],
