@@ -141,6 +141,13 @@ def _by_a_person(event: dict[str, Any] | None) -> bool:
     return not _RUN_NOTE.search(event.get("note") or "")
 
 
+def rejected_by_person(ticket_id: int) -> bool:
+    """True when this ticket's last rejection was a person turning it down."""
+    from . import tickets
+
+    return _by_a_person(_rejection(tickets.events(ticket_id)))
+
+
 def check(ticket_id: int, settings: Any = None) -> Check:
     """Read whether a rejected ticket may go back to ``ready``, and why not."""
     from . import budget as budget_mod

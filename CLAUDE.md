@@ -52,6 +52,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   `GET /api/tickets/<id>/technical`). The section is closed unless
   `tickets.details_open`: the last build failed, or its review asked for
   changes.
+- The dashboard's first page shows project status (`eng_crew/overview.py`, one
+  `GET /api/overview`, read again every 5 seconds). "Waiting on you" comes
+  first: failed builds, reviews that need a person, budget stops, merge
+  conflicts and runs that wait for an answer, in all projects. Then one card for
+  each project; a project with no build and no activity for 7 days is in the
+  closed "Quiet projects" list. The page decides nothing itself: it reads
+  `triage.failure_kind`, `review.waiting_on_person`, `tickets.queue`, `budget`
+  and `autopilot.state`. Add a new reason at its source, not in the page. The
+  runs table, the cost by model and the Entroly card are on the Activity page.
 - There are no sprints. Tickets form one continuous queue ordered by priority,
   bounded by a WIP limit (`ENG_CREW_WIP_LIMIT`, default 3) on how many are in
   flight (in_progress/in_review/in_qa) per project.

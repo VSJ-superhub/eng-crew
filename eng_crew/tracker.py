@@ -1940,6 +1940,29 @@ def list_project_tickets(project_path: str, status: str | None = None) -> list[d
     return [dict(r) for r in con.execute(query, params).fetchall()]
 
 
+def get_project_last_activity(project_path: str) -> datetime | None:
+    """When something last happened in a project: a ticket filed or changed, or
+    a run started or finished. None for a project with no history."""
+    con = _connect()
+    clause, params = _project_clause(con, project_path)
+    mine = f"SELECT id FROM backlog_items WHERE {clause}"
+    rows = con.execute(
+        f"""SELECT MAX(created_at) FROM backlog_items WHERE {clause}
+            UNION ALL
+            SELECT MAX(created_at) FROM ticket_events WHERE ticket_id IN ({mine})
+            UNION ALL
+            SELECT MAX(COALESCE(finished_at, started_at)) FROM runs
+             WHERE {_PATH_KEY_SQL} = ? OR ticket_id IN ({mine})""",
+        (*params, *params, project_path_key(project_path), *params),
+    ).fetchall()
+    stamps = []
+    for row in rows:
+        stamp = _parse_ts(row[0])
+        if stamp is not None:
+            stamps.append(stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC))
+    return max(stamps, default=None)
+
+
 def list_backlog_items(status: str = None, project_path: str = None,
                        type: str = None) -> list:
     with _lock:

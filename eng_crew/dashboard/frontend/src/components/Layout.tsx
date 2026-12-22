@@ -6,6 +6,7 @@ import { getStacks, getAwaitingApproval, getAwaitingSubtaskReview, getBacklog } 
 
 const NAV = [
   { to: '/', label: 'Dashboard', exact: true },
+  { to: '/activity', label: 'Activity', exact: false },
   { to: '/ideate', label: 'Ideate', exact: false },
   { to: '/console', label: 'Console', exact: false },
   { to: '/backlog', label: 'Tickets', exact: false },
@@ -117,7 +118,8 @@ export default function Layout() {
         </main>
 
         {/* Bottom nav — mobile only */}
-        <nav className="sm:hidden fixed bottom-0 left-0 right-0 bg-[#161927] border-t border-[#2d3748] flex z-50">
+        {/* The strip scrolls sideways: the pages do not all fit on a phone. */}
+        <nav className="sm:hidden fixed bottom-0 left-0 right-0 bg-[#161927] border-t border-[#2d3748] flex overflow-x-auto z-50">
           {NAV.filter(item => item.mobile !== false).map(({ to, label, exact }) => (
             <NavLink
               key={to}
@@ -125,13 +127,13 @@ export default function Layout() {
               end={exact}
               className={({ isActive }) =>
                 [
-                  'flex-1 flex flex-col items-center py-3 text-[11px] font-medium transition-colors relative',
+                  'flex-1 shrink-0 px-2.5 flex flex-col items-center py-3 text-[11px] font-medium transition-colors relative',
                   isActive ? 'text-[#a78bfa]' : 'text-[#94a3b8]',
                 ].join(' ')
               }
             >
               {badgeFor(label) > 0 && (
-                <span className="absolute top-1.5 right-1/4 bg-amber-500 text-black text-[9px] font-bold w-4 h-4 flex items-center justify-center rounded-full leading-none">
+                <span className="absolute top-0.5 right-0.5 bg-amber-500 text-black text-[9px] font-bold w-4 h-4 flex items-center justify-center rounded-full leading-none">
                   {badgeFor(label)}
                 </span>
               )}

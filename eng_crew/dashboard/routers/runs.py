@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, BackgroundTasks, HTTPException, Body
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from typing import Optional, List, Dict
+from typing import Any, Optional, List, Dict
 import asyncio
 import json
 import os
@@ -380,13 +380,24 @@ async def api_run_cancel(run_id: int):
 
 # ── SSE ───────────────────────────────────────────────────────────────────────
 
+def _status_payload() -> dict[str, Any]:
+    """The runs and their cost, as the Activity page reads them."""
+    return {"active_runs": get_active_runs(), "recent_runs": get_recent_runs(limit=15),
+            "cost_by_model": get_cost_by_model()}
+
+
+@router.get("/status")
+def api_status() -> JSONResponse:
+    """One read of the stream below: the first load, and the fallback poll."""
+    return JSONResponse(_status_payload())
+
+
 @router.get("/status/stream")
 async def api_status_stream():
     async def _gen():
         while True:
             try:
-                payload = {"active_runs": get_active_runs(), "recent_runs": get_recent_runs(limit=15), "cost_by_model": get_cost_by_model()}
-                yield f"data: {json.dumps(payload)}\n\n"
+                yield f"data: {json.dumps(_status_payload())}\n\n"
             except Exception as e: yield f"data: {json.dumps({'error': str(e)})}\n\n"
             await asyncio.sleep(2)
     return StreamingResponse(_gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

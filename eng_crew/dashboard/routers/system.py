@@ -30,6 +30,14 @@ async def api_claude_usage():
     })
 
 
+@router.get("/overview")
+def api_overview() -> JSONResponse:
+    """The first page in one request: what waits on a person, and a status card
+    for every project. A plain function, so its reads run off the event loop."""
+    from ... import overview
+    return JSONResponse(overview.overview())
+
+
 @router.get("/health/metrics")
 async def api_health_metrics():
     """How eng-crew itself is doing: run success, review approval, builds per

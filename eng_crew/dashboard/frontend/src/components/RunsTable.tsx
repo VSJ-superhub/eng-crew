@@ -38,7 +38,7 @@ function fmtCost(cost?: number): string {
 
 function projectName(path?: string): string {
   if (!path) return 'n/a'
-  const segs = path.split('/')
+  const segs = path.split(/[\\/]/)
   return segs.filter(Boolean).pop() ?? path
 }
 
@@ -55,8 +55,8 @@ export default function RunsTable({ active, recent }: Props) {
   return (
     <div className='space-y-6'>
       <div className='flex items-center gap-3'>
-        <input type='text' placeholder='Search...' value={search} onChange={e => setSearch(e.target.value)} className='flex-1 bg-[#161927] border border-[#2d3748] rounded px-3 py-1.5 text-sm text-[#e2e8f0] focus:outline-none focus:border-[#a78bfa]' />
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className='bg-[#161927] border border-[#2d3748] rounded px-3 py-1.5 text-sm text-[#e2e8f0] focus:outline-none'>
+        <input type='text' placeholder='Search...' aria-label='Search runs' value={search} onChange={e => setSearch(e.target.value)} className='min-w-0 flex-1 bg-[#161927] border border-[#2d3748] rounded px-3 py-1.5 text-sm text-[#e2e8f0] focus:outline-none focus:border-[#a78bfa]' />
+        <select aria-label='Filter runs by status' value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className='bg-[#161927] border border-[#2d3748] rounded px-3 py-1.5 text-sm text-[#e2e8f0] focus:outline-none'>
           <option value='all'>All</option>
           <option value='running'>Running</option>
           <option value='completed'>Completed</option>
@@ -110,6 +110,7 @@ export default function RunsTable({ active, recent }: Props) {
         {filteredRecent.length === 0 ? (
           <div className='text-[#94a3b8] text-sm py-8 text-center'>No runs found.</div>
         ) : (
+          <div className='overflow-x-auto'>
           <table className='w-full text-sm'>
             <thead>
               <tr className='text-[#94a3b8] text-left border-b border-[#2d3748]'>
@@ -138,6 +139,7 @@ export default function RunsTable({ active, recent }: Props) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
     </div>

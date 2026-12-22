@@ -2,6 +2,7 @@ import React from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
+import Activity from './pages/Activity'
 import RunDetail from './pages/RunDetail'
 import Backlog from './pages/Backlog'
 import Projects from './pages/Projects'
@@ -61,6 +62,7 @@ export default function App() {
         <Routes>
           <Route path='/' element={<Layout />}>
             <Route index element={<Dashboard />} />
+            <Route path='activity' element={<Activity />} />
             <Route path='run/:id' element={<RunDetail />} />
             <Route path='backlog' element={<Backlog />} />
             <Route path='projects' element={<Projects />} />

@@ -99,6 +99,32 @@ function put<T>(p: string, b: unknown): Promise<T> { return api<T>(p, { method: 
 function del<T>(p: string): Promise<T> { return api<T>(p, { method: 'DELETE' }) }
 export function getTicketTechnical(id: number): Promise<TicketTechnical> { return api('/api/tickets/' + id + '/technical') }
 export function getStatus(): Promise<{ active_runs: Run[]; recent_runs: Run[]; cost_by_model: Record<string, number> }> { return api('/api/status') }
+/** A ticket named on the first page: its plain name, never the task text. */
+export interface OverviewTicket { ticket_id: number; name: string }
+/** Something that needs a person. A run that waits for an answer carries
+ *  `run_id`; everything else is a ticket. */
+export interface WaitingItem {
+  kind: 'approval' | 'clarification' | 'failed' | 'review' | 'budget' | 'conflict'
+  ticket_id: number | null
+  run_id: number | null
+  name: string
+  project_id: number | null
+  project_name: string
+  reason: string
+}
+export interface ProjectOverview {
+  id: number
+  name: string
+  building: OverviewTicket[]
+  counts: { ready: number; in_progress: number; done: number }
+  next: OverviewTicket | null
+  autopilot: { enabled: boolean; paused_until_text: string }
+  last_activity: string | null
+  quiet: boolean
+}
+export interface Overview { waiting: WaitingItem[]; projects: ProjectOverview[] }
+/** Every project's status in one request (eng_crew/overview.py). */
+export function getOverview(): Promise<Overview> { return api('/api/overview') }
 export function getEntrolyStatus(): Promise<{ enabled: boolean; available: boolean; quality: string; token_budget: number }> { return api('/api/entroly/status') }
 export interface StackDetail { description: string; agents: Record<string, { provider: string; model: string }> }
 export interface StacksResponse {
