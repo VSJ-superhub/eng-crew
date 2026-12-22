@@ -1867,6 +1867,16 @@ def get_ticket_runs(ticket_id: int) -> list[dict]:
         return []
 
 
+def get_running_ticket_run(ticket_id: int) -> dict[str, Any] | None:
+    """The run of this ticket still in status ``running``, newest first, if any."""
+    con = _connect()
+    row = con.execute(
+        "SELECT * FROM runs WHERE ticket_id=? AND status='running' ORDER BY id DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def get_ticket_run(ticket_id: int) -> dict | None:
     """The most recent run that attempted this ticket."""
     con = _connect()
@@ -2635,7 +2645,7 @@ def add_partial_memory(
         print(f"[tracker] add_partial_memory error: {e}", file=sys.stderr)
 
 
-def get_partial_memories(run_id: int) -> list[dict]:
+def get_partial_memories(run_id: int) -> list[dict[str, Any]]:
     """Return all incremental subtask records for a given run."""
     try:
         with _connect() as con:

@@ -197,6 +197,11 @@ def _claim_and_launch(
     from . import tickets
 
     cfg = settings
+    # Before the claim: a ticket a run is still building stays where it is.
+    run = tickets.running_run(ticket_id)
+    if run:
+        return Dispatch(True, str(tickets.AlreadyBuilding(ticket_id, run)),
+                        ticket_id=ticket_id, wip=tickets.wip(project_path, cfg))
     try:
         tickets.move(ticket_id, tickets.IN_PROGRESS, actor, "build requested", settings=cfg)
     except tickets.TransitionRefused as exc:
@@ -274,6 +279,13 @@ def build_ticket(
 
     path = ticket.get("project_path") or ""
     status = ticket.get("status") or tickets.BACKLOG
+    # A run of this ticket is still going: refused naming it, before anything
+    # moves. Not a failure (ok stays True), so autopilot does not switch off —
+    # the ticket is being built, once.
+    running = tickets.running_run(ticket_id)
+    if running:
+        return Dispatch(True, str(tickets.AlreadyBuilding(ticket_id, running)),
+                        ticket_id=ticket_id, wip=tickets.wip(path, cfg))
     if status in tickets.IN_FLIGHT or status in (tickets.DONE, tickets.SHIPPED):
         return Dispatch(
             False, f"ticket {ticket_id} is {status} — it is not waiting to be built",

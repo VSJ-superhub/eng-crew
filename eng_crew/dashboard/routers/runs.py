@@ -222,6 +222,10 @@ def launch_ticket_run(ticket_id: int, *, actor: str = "user",
     ticket = get_backlog_item(ticket_id)
     if not ticket:
         return False, "not found"
+    try:
+        tickets.refuse_second_build(ticket_id)
+    except tickets.AlreadyBuilding as exc:
+        return False, str(exc)
     if get_active_runs_for_project(ticket["project_path"]):
         return False, "Already running for this project"
 
@@ -270,6 +274,11 @@ def _launch_response(ticket_id: int, *, require_approval: bool = False):
     ticket = get_backlog_item(ticket_id)
     if not ticket:
         return JSONResponse({"error": "not found"}, status_code=404)
+    # A run of this ticket is still going: say which one, and start nothing.
+    try:
+        tickets.refuse_second_build(ticket_id)
+    except tickets.AlreadyBuilding as exc:
+        return JSONResponse({"error": str(exc), "run_id": exc.run["id"]}, status_code=409)
     if ticket["status"] == tickets.IN_PROGRESS:
         return JSONResponse({"error": "already running"}, status_code=400)
 
@@ -293,7 +302,8 @@ def _launch_response(ticket_id: int, *, require_approval: bool = False):
         if basing.REFUSED in detail:
             # The card offers to resolve it, so it has to know that is what this was.
             return JSONResponse({"error": detail, "conflict": True}, status_code=409)
-        code = 409 if ("Already running" in detail or "WIP limit" in detail) else 400
+        code = 409 if ("Already running" in detail or "WIP limit" in detail
+                       or "already being built" in detail) else 400
         return JSONResponse({"error": detail}, status_code=code)
     return JSONResponse({"ok": True, "log_path": outcome["detail"]})
 

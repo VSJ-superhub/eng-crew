@@ -34,6 +34,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   one naming what is unfinished and leaves the ticket where it was. A
   dependency that would close a cycle is refused rather than stored. A ticket
   with no dependencies behaves exactly as it always did.
+- A ticket is built once at a time: starting a build of a ticket that already
+  has a run in status `running` is refused, naming that run, and starts no run
+  or worktree (`tickets.refuse_second_build`, `tickets.AlreadyBuilding`). The
+  check sits in `run.run_ticket` — what `eng-crew ticket <id>` runs, so every
+  surface's launched build hits it — and before the claim in
+  `dispatch.build_ticket` / `_claim_and_launch` (Discord `/build`, MCP
+  `run_task`, autopilot pulls) and the dashboard launch, which answers 409. It
+  is not a failure, so autopilot stays on. A run that finished — completed,
+  failed or paused — does not count, and the ticket builds as before.
 - A dependent ticket's run starts from its prerequisites' work
   (`eng_crew/basing.py`). A prerequisite counts as met when it is `done`, but
   its work sits on its run's branch until somebody merges it — so when a

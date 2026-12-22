@@ -134,6 +134,42 @@ class Blocked(TransitionRefused):
         )
 
 
+class AlreadyBuilding(TransitionRefused):
+    """A build refused because a run of the same ticket is still ``running``.
+
+    Two builds of one ticket race in their own worktrees and both charge its
+    budget (tickets #100794: runs 100349 and 100350). A subclass of
+    :class:`TransitionRefused`, so every surface reports it like any refused move.
+    """
+
+    def __init__(self, ticket_id: int, run: dict[str, Any]):
+        self.ticket_id = ticket_id
+        self.run = run
+        super().__init__(
+            f"ticket {ticket_id} is already being built by run {run['id']} — "
+            f"wait for that run to finish, or cancel it on the dashboard if it "
+            f"is stuck; nothing was started"
+        )
+
+
+def running_run(ticket_id: int) -> dict[str, Any] | None:
+    """The ticket's run that is still ``running``, or None."""
+    from . import tracker
+
+    return tracker.get_running_ticket_run(ticket_id)
+
+
+def refuse_second_build(ticket_id: int) -> None:
+    """Raise :class:`AlreadyBuilding` when a run of this ticket is still running.
+
+    Every way into a build calls this before it claims, launches or creates a
+    run. A run that finished — completed, failed, paused — does not count.
+    """
+    run = running_run(ticket_id)
+    if run:
+        raise AlreadyBuilding(ticket_id, run)
+
+
 class DependencyRefused(TransitionRefused):
     """A dependency that cannot be stored: unknown, self-referential, a cycle."""
 
@@ -800,7 +836,7 @@ def _in_build_order(rows: list[dict]) -> list[dict]:
     ))
 
 
-def sort_areas(rows: Iterable[dict]) -> list[str]:
+def sort_areas(rows: Iterable[dict[str, Any]]) -> list[str]:
     """The areas these tickets fall in, in the order every surface shows them.
 
     Build order, not alphabetical: an area sits where its earliest ticket would
@@ -816,7 +852,7 @@ def sort_areas(rows: Iterable[dict]) -> list[str]:
     return sorted(order, key=lambda a: (a == UNASSIGNED, order.index(a)))
 
 
-def roadmap(project_path: str, limit: int | None = None) -> dict:
+def roadmap(project_path: str, limit: int | None = None) -> dict[str, Any]:
     """A project's tickets grouped by area, in dependency order.
 
     ``limit`` bounds the total number of cards for a surface that has to fit in
