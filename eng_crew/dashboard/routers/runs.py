@@ -138,6 +138,7 @@ async def api_run_detail(run_id: int):
 
     return JSONResponse({
         "run": run, 
+        **_run_heading(run),
         "events": events, 
         "plan": plan, 
         "cost_by_agent": cost_by_agent, 
@@ -150,6 +151,21 @@ async def api_run_detail(run_id: int):
         "narration": get_run_narration(run_id),
         "stage_events": _stage_events(run),
     })
+
+
+def _run_heading(run: dict[str, Any]) -> dict[str, str]:
+    """What the run page calls a run: its ticket's plain name and summary.
+
+    A run with no ticket is named from its task, which the page shows in full
+    only when it is opened.
+    """
+    from ...overview import plain_name
+
+    ticket = get_backlog_item(run["ticket_id"]) if run.get("ticket_id") else None
+    if ticket:
+        return {"name": plain_name(ticket),
+                "summary": str(ticket.get("summary") or "").strip()}
+    return {"name": tickets.fallback_name(run.get("task_text")), "summary": ""}
 
 
 def _stage_events(run: dict) -> list[dict]:

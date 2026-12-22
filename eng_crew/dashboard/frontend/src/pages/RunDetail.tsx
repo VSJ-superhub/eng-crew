@@ -549,7 +549,7 @@ export default function RunDetail() {
   if (loading) return <div className='flex items-center justify-center h-64 text-gray-400'>Loading...</div>
   if (!detail) return <div className='flex items-center justify-center h-64 text-gray-400'>Run not found.</div>
 
-  const { run, events = [], plan = [], cost_by_agent = {}, tool_calls = [], narration = [], stage_events = [] } = detail
+  const { run, name, summary, events = [], plan = [], cost_by_agent = {}, tool_calls = [], narration = [], stage_events = [] } = detail
   const seconds = runSeconds(run)
   const isTerminal = TERMINAL_STATUSES.includes(run.status)
 
@@ -628,11 +628,14 @@ export default function RunDetail() {
       </div>
 
       <div className='bg-[#161927] rounded-xl p-6 border border-white/5'>
-        <div className='flex justify-between items-start mb-4'>
-          <h1 className='text-2xl font-bold text-white'>{run.task_text}</h1>
+        <div className='flex justify-between items-start gap-4 mb-4'>
+          <div className='min-w-0'>
+            <h1 className='text-2xl font-bold text-white break-words'>{name}</h1>
+            {summary && <p className='mt-1 text-sm text-gray-400 break-words'>{summary}</p>}
+          </div>
           <StatusBadge status={run.status} />
         </div>
-        
+
         <div className='grid grid-cols-2 md:grid-cols-4 gap-6 py-4 border-t border-white/5'>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Started</p>
@@ -662,6 +665,13 @@ export default function RunDetail() {
             <p className='text-[11px] text-gray-500 mt-0.5'>{run.base_reason}</p>
           )}
         </div>
+
+        <details className='pt-4'>
+          <summary className='w-fit cursor-pointer select-none rounded px-1 text-sm font-medium text-gray-400 transition-colors hover:text-white active:text-violet-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+            Full task text
+          </summary>
+          <p className='mt-3 max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-[#0f1117] p-4 text-sm text-gray-300'>{run.task_text}</p>
+        </details>
 
         {run.status === 'running' && currentAgent && (
           <div className='mt-4 p-3 bg-blue-500/5 border border-blue-500/20 rounded-lg flex items-center gap-3'>

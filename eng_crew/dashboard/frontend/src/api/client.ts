@@ -34,6 +34,9 @@ export interface StageEvent { id: number; from_status: string; to_status: string
 
 export interface RunDetailResponse {
   run: RunDetail
+  /** The ticket's plain name and summary; a run with no ticket is named from its task. */
+  name: string
+  summary: string
   events: RunEvent[]
   plan: SubtaskPlan[]
   cost_by_agent: Record<string, CostByAgentEntry>

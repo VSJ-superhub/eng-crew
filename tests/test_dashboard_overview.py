@@ -351,6 +351,27 @@ def test_the_run_pages_read_the_duration_and_cost_the_server_sends(
         assert "duration_secs" not in source
 
 
+def test_the_run_page_is_headed_by_the_plain_name(
+    client: TestClient, db: Path,
+) -> None:
+    _, path = _project(db, "Alpha")
+    ticket_id = _ticket(path, "Short name")
+    task = "Rewrite the whole importer so that every row is checked\n\n- a detail"
+    built = tracker.create_run(task, path, ticket_id=ticket_id)
+    loose = tracker.create_run(task, path)
+
+    page = client.get(f"/api/run/{built}").json()
+    assert (page["name"], page["summary"]) == ("Short name", "Short name.")
+    assert page["run"]["task_text"] == task
+    page = client.get(f"/api/run/{loose}").json()
+    assert (page["name"], page["summary"]) == (tickets.fallback_name(task), "")
+
+    source = _source("pages/RunDetail.tsx")
+    assert ">{name}</h1>" in source
+    assert source.index("<details className='pt-4'>") < source.index("{run.task_text}")
+    assert "<details open" not in source
+
+
 # ── Live, and finished ───────────────────────────────────────────────────────
 
 def test_one_request_serves_all_projects_and_the_page_keeps_reading_it(
