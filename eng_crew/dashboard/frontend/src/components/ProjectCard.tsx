@@ -1,6 +1,9 @@
 import { Link } from 'react-router-dom'
 import type { ProjectOverview } from '../api/client'
 
+/** How many tickets that need approval a card names. */
+const SHOWN = 3
+
 /** "3 hours ago", with the full date on hover. */
 function since(iso: string): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
@@ -24,7 +27,8 @@ function Count({ label, value }: { label: string; value: number }) {
   )
 }
 
-/** One project's status. The whole card opens the project. */
+/** One project's status. The card opens the project; a ticket that needs
+ *  approval opens that ticket. */
 export default function ProjectCard({ project }: { project: ProjectOverview }) {
   const { counts, autopilot, last_activity } = project
   const current = project.building[0]
@@ -32,10 +36,16 @@ export default function ProjectCard({ project }: { project: ProjectOverview }) {
   const paused = autopilot.enabled && autopilot.paused_until_text
 
   return (
-    <Link to={`/projects/${project.id}/tasks`}
-      className='flex min-w-0 flex-col gap-4 rounded-xl border border-white/5 bg-[#161927] p-4 shadow-md shadow-black/20 transition hover:-translate-y-0.5 hover:border-violet-400/40 hover:shadow-lg hover:shadow-black/30 active:translate-y-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+    <div
+      className='relative flex min-w-0 flex-col gap-4 rounded-xl border border-white/5 bg-[#161927] p-4 shadow-md shadow-black/20 transition hover:-translate-y-0.5 hover:border-violet-400/40 hover:shadow-lg hover:shadow-black/30 active:translate-y-0 focus-within:border-violet-400/40'>
       <div className='flex items-start justify-between gap-3'>
-        <h3 className='min-w-0 break-words text-base font-semibold text-white'>{project.name}</h3>
+        <h3 className='min-w-0 break-words text-base font-semibold text-white'>
+          {/* Stretched over the card, so the whole of it is one target. */}
+          <Link to={`/projects/${project.id}/tasks`}
+            className='rounded after:absolute after:inset-0 after:rounded-xl focus:outline-none focus-visible:after:ring-2 focus-visible:after:ring-violet-300'>
+            {project.name}
+          </Link>
+        </h3>
         <span className={'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ' + (
           paused ? 'bg-amber-500/15 text-amber-300'
           : autopilot.enabled ? 'bg-violet-500/20 text-violet-200'
@@ -75,17 +85,32 @@ export default function ProjectCard({ project }: { project: ProjectOverview }) {
               {project.next.name}
             </p>
           : <p className='mt-0.5 text-sm text-[#94a3b8]'>No ticket is ready.</p>}
-        {project.to_approve > 0 && (
-          <p className='mt-1 text-xs font-medium text-amber-300'>
-            {project.to_approve === 1 ? '1 ticket needs' : `${project.to_approve} tickets need`} your approval
-          </p>
-        )}
       </div>
+
+      {project.to_approve.length > 0 && (
+        <div>
+          <p className='text-[11px] font-semibold uppercase tracking-wider text-amber-300'>Needs your approval</p>
+          <ul className='mt-0.5 space-y-0.5'>
+            {project.to_approve.slice(0, SHOWN).map(t => (
+              <li key={t.ticket_id} className='relative z-10'>
+                <Link to={`/projects/${project.id}/tasks?ticket=${t.ticket_id}`}
+                  className='block truncate rounded py-0.5 text-sm text-[#e2e8f0] underline decoration-white/20 underline-offset-2 transition-colors hover:text-amber-200 hover:decoration-amber-300 active:text-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+                  <span className='font-mono text-xs font-normal text-[#94a3b8]'>#{t.ticket_id}</span>{' '}
+                  {t.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {project.to_approve.length > SHOWN && (
+            <p className='mt-0.5 text-xs text-[#94a3b8]'>+{project.to_approve.length - SHOWN} more</p>
+          )}
+        </div>
+      )}
 
       <p className='mt-auto text-xs text-[#94a3b8]'
         title={last_activity ? new Date(last_activity).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : undefined}>
         {last_activity ? `Last activity ${since(last_activity)}` : 'No activity yet'}
       </p>
-    </Link>
+    </div>
   )
 }

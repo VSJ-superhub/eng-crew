@@ -449,6 +449,8 @@ async def api_project_queue(project_id: int):
             # A failed build or requested changes: the card starts with its
             # technical details open.
             "details_open": tickets.details_open(t),
+            # In the backlog with nothing in the way but a person's approval.
+            "needs_approval": not tickets.approval_skip(t),
             # In review with no verdict yet, so the card can offer to run it.
             "awaiting_review": t["status"] == tickets.IN_REVIEW
             and review.awaiting_review(t["id"]) is not None,

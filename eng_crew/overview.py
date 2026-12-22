@@ -170,7 +170,7 @@ def _card(project: dict[str, Any], rows: list[dict[str, Any]],
             "done": sum(counts[s] for s in tickets.MET),
         },
         # Backlog tickets a person could approve now, by /ready's own checks.
-        "to_approve": sum(not tickets.approval_skip(t) for t in rows),
+        "to_approve": [_ref(t) for t in rows if not tickets.approval_skip(t)],
         "next": _ref(upcoming) if upcoming else None,
         "autopilot": {
             "enabled": switch["enabled"],

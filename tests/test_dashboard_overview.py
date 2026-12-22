@@ -237,10 +237,17 @@ def test_each_project_card_shows_the_project_status(
 
     # "Unfinished one" is the only backlog ticket; one with no criteria, or
     # replaced by another, is not one a person can approve.
-    assert card["to_approve"] == 1
+    assert card["to_approve"] == [{"ticket_id": unfinished, "name": "Unfinished one"}]
     tracker.add_backlog_item("Vague.", "Vague.", path, "", name="Vague", summary="Vague.")
     tickets.mark_replaced(_ticket(path, "Doubled"), next_up, "alex", duplicate=True)
-    assert _card(client, project_id)["to_approve"] == 1
+    assert _card(client, project_id)["to_approve"] == card["to_approve"]
+    assert "/tasks?ticket=${t.ticket_id}" in _source("components/ProjectCard.tsx")
+
+    # The page it opens says which ticket needs approval, and offers it.
+    queue = client.get(f"/api/projects/{project_id}/queue").json()["tickets"]
+    assert [t["id"] for t in queue if t["needs_approval"]] == [unfinished]
+    page = _source("pages/ProjectTasks.tsx")
+    assert "ticket.needs_approval && (" in page and "label='Approve'" in page
 
     source = _source("components/ProjectCard.tsx")
     for wanted in ("to={`/projects/${project.id}/tasks`}", "project.building",

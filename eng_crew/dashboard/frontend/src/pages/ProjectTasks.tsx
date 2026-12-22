@@ -204,7 +204,8 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   const checks = criteria.split('\n')
     .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/^\[[ xX]?\]\s*/, '').trim())
     .filter(Boolean)
-  const nexts = NEXT[ticket.status] ?? []
+  // The notice below carries the approval, so it is not offered twice.
+  const nexts = (NEXT[ticket.status] ?? []).filter(n => !(ticket.needs_approval && n === 'ready'))
   const limit = ticket.budget_usd
   const overBudget = ticket.budget_exhausted === true
   // Every refusal for prerequisite conflicts says this (eng_crew.basing.REFUSED).
@@ -333,6 +334,13 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             </button>
           )}
         </div>
+      )}
+
+      {ticket.needs_approval && (
+        <WaitingOnYou className='mt-2' busy={busy} label='Approve'
+          reason='Read the summary and the checks. Approve the ticket if it is ready to build.'
+          hint='Move this ticket to Ready, credited to you. Autopilot builds it if it is on; else start the build yourself.'
+          onApprove={() => onMove(ticket.id, 'ready')} />
       )}
 
       {open && (
