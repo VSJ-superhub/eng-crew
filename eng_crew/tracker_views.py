@@ -1,5 +1,8 @@
 """Read-only text views of the tracker: a project's backlog, one ticket, the roadmap.
 
+These are for people, so they show a ticket's name, summary and checks. The
+agent prompt is shown only when somebody asks for it.
+
 Discord's `/backlog`, `/ticket` and `/roadmap` and the MCP server's
 `list_tickets`, `show_ticket` and `show_roadmap` all render through these, so
 the two surfaces say the same thing about the same tickets. This module needs
@@ -18,6 +21,38 @@ STATUS_ICONS = {
 
 def _status_icon(status: str) -> str:
     return STATUS_ICONS.get(status or "", "•")
+
+
+#: A list shows one line of summary for each ticket, not the whole of a long one.
+SUMMARY_MAX_CHARS = 120
+
+
+def summary_line(ticket: dict[str, Any], indent: str = "   ",
+                 limit: int = SUMMARY_MAX_CHARS) -> str:
+    """The ticket's summary on a line of its own under its name, or ""."""
+    from . import tickets as tickets_mod
+
+    text = tickets_mod.display_summary(ticket)
+    if not text:
+        return ""
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip() + "…"
+    return f"\n{indent}{text}"
+
+
+def run_line(run: dict[str, Any]) -> str:
+    """What a run is for: its ticket's name and summary, else its task's first line.
+
+    A ticket run's task carries the agent prompt, so it is never shown for one.
+    """
+    from . import tickets as tickets_mod
+    from . import tracker
+
+    ticket = tracker.get_backlog_item(run["ticket_id"]) if run.get("ticket_id") else None
+    if ticket:
+        return (tickets_mod.display_name(ticket)[:60]
+                + summary_line(ticket, "      ", 100))
+    return str(run.get("task_text") or "").strip().partition("\n")[0][:60]
 
 
 def _money(ticket: dict[str, Any]) -> str:
@@ -76,7 +111,8 @@ def render_backlog(cfg: dict[str, Any], status: str | None = None,
             if ticket["budget_exhausted"]:
                 money += " ⛔"
             body.append(
-                f"`#{ticket['id']}` {str(ticket.get('title') or '')[:70]}"
+                f"`#{ticket['id']}` {tickets_mod.display_name(ticket)[:70]}"
+                f"{summary_line(ticket)}"
                 f"\n   p{ticket.get('priority', '?')} · {money}{flag}"
                 f"{_depends(ticket)}"
             )
@@ -137,28 +173,39 @@ def render_roadmap(cfg: dict[str, Any], limit: int = 30) -> tuple[str, str]:
             header + ["\n*No tickets yet — `/ideate` to write one.*"]
         )
 
-    body = list(header)
-    for area, cards in board["groups"]:
-        body.append(f"\n**📁 {area}**")
-        for card in cards:
+    def _text(summaries: bool) -> str:
+        body = list(header)
+        for area, cards in board["groups"]:
+            body.append(f"\n**📁 {area}**")
+            for card in cards:
+                body.append(
+                    f"`#{card['id']}` {card['display_name'][:60]}"
+                    + (summary_line(card) if summaries else "")
+                    + f"\n   {card['status']} · {_roadmap_state(card)}"
+                )
+        if board["overflow"]:
             body.append(
-                f"`#{card['id']}` {card['title'][:60]}"
-                f"\n   {card['status']} · {_roadmap_state(card)}"
+                f"\n*+{board['overflow']} more ticket(s) — the dashboard's Roadmap "
+                f"tab has the rest.*"
             )
-    if board["overflow"]:
-        body.append(
-            f"\n*+{board['overflow']} more ticket(s) — the dashboard's Roadmap "
-            f"tab has the rest.*"
-        )
-    text = "\n".join(body)
+        return "\n".join(body)
+
+    text = _text(summaries=True)
+    # A summary must not push a ticket off the roadmap: names alone go first.
+    if len(text) > ROADMAP_MAX_CHARS:
+        text = _text(summaries=False)
     if len(text) > ROADMAP_MAX_CHARS:
         text = (text[:ROADMAP_MAX_CHARS].rsplit("\n", 1)[0]
                 + "\n*… truncated — more on the dashboard.*")
     return title, text
 
 
-def render_ticket(ticket_id: int) -> tuple[str, str] | None:
-    """(title, body) for one ticket, or None if there is no such ticket."""
+def render_ticket(ticket_id: int,
+                  agent_prompt: bool = False) -> tuple[str, str] | None:
+    """(title, body) for one ticket, or None if there is no such ticket.
+
+    ``agent_prompt`` adds the prompt the builder is given, whole and last.
+    """
     from . import review as review_mod
     from . import tickets as tickets_mod
     from . import tracker
@@ -173,6 +220,10 @@ def render_ticket(ticket_id: int) -> tuple[str, str] | None:
         f"{_money(ticket)} · 📁 {tickets_mod.area_of(ticket)}"
     ]
 
+    summary = tickets_mod.display_summary(ticket)
+    if summary:
+        body.append(f"\n{summary}")
+
     prereqs = tickets_mod.prerequisites(ticket)
     if prereqs:
         unmet = tickets_mod.unmet_prerequisites(ticket)
@@ -182,13 +233,9 @@ def render_ticket(ticket_id: int) -> tuple[str, str] | None:
         for prereq in prereqs:
             icon = "⛔" if prereq.get("status") not in tickets_mod.MET else "✅"
             body.append(
-                f"  • {icon} `#{prereq['id']}` {str(prereq.get('title') or '')[:60]}"
+                f"  • {icon} `#{prereq['id']}` {tickets_mod.display_name(prereq)[:60]}"
                 f" · {prereq.get('status') or ''}"
             )
-
-    description = str(ticket.get("description") or "").strip()
-    if description and description != str(ticket.get("title") or "").strip():
-        body.append(f"\n{description[:900]}")
 
     criteria = str(ticket.get("acceptance_criteria") or "").strip()
     body.append(
@@ -233,4 +280,8 @@ def render_ticket(ticket_id: int) -> tuple[str, str] | None:
                 + (f" — {note[:120]}" if note else "")
             )
 
-    return f"🎫 #{ticket_id} {str(ticket.get('title') or '')[:200]}", "\n".join(body)
+    if agent_prompt:
+        prompt = str(ticket.get("description") or "").strip()
+        body.append(f"\n**Agent prompt**\n{prompt or '(none)'}")
+
+    return f"🎫 #{ticket_id} {tickets_mod.display_name(ticket)[:200]}", "\n".join(body)

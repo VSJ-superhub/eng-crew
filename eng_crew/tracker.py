@@ -1099,7 +1099,7 @@ def get_active_runs() -> list[dict]:
         with _connect() as conn:
             rows = conn.execute("""
                 SELECT r.id, r.task_text, r.project_path, r.started_at,
-                       r.status,
+                       r.status, r.ticket_id,
                        r.total_subtasks,
                        r.current_subtask_idx,
                        r.current_subtask_desc,
@@ -1175,7 +1175,7 @@ def get_recent_runs(limit: int = 10) -> list[dict]:
         with _connect() as conn:
             rows = conn.execute("""
                 SELECT id, task_text, project_path, started_at, finished_at,
-                       status, total_subtasks, total_cost_usd
+                       status, total_subtasks, total_cost_usd, ticket_id
                 FROM runs WHERE status != 'running'
                 ORDER BY id DESC LIMIT ?
             """, (limit,)).fetchall()
@@ -1758,17 +1758,19 @@ def get_ticket_dependency_map(ticket_ids: Iterable[int] | None = None) -> dict:
 
 
 def get_ticket_summaries(ticket_ids: Iterable[int]) -> dict:
-    """{ticket id: {id, title, status}} for the ids that exist."""
+    """{ticket id: {id, title, name, status}} for the ids that exist."""
     ids = [int(i) for i in ticket_ids]
     if not ids:
         return {}
     con = _connect()
     rows = con.execute(
-        f"SELECT id, title, status FROM backlog_items WHERE id IN ({','.join('?' * len(ids))})",
+        "SELECT id, title, status, name FROM backlog_items "
+        f"WHERE id IN ({','.join('?' * len(ids))})",
         ids,
     ).fetchall()
     return {
-        int(r[0]): {"id": int(r[0]), "title": r[1] or "", "status": r[2] or ""}
+        int(r[0]): {"id": int(r[0]), "title": r[1] or "", "status": r[2] or "",
+                    "name": r[3] or ""}
         for r in rows
     }
 

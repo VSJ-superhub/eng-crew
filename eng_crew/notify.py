@@ -219,6 +219,8 @@ def compose(ticket: dict, kind: str, reason: str = "",
     things that turn "a thing went wrong" into something actionable from a
     phone. Omitted or None, the message is exactly what it was before triage.
     """
+    from . import tickets
+
     cfg = _settings(settings)
     user_id = notify_user_id(cfg)
     spend = _spend_line(ticket, cfg)
@@ -228,8 +230,11 @@ def compose(ticket: dict, kind: str, reason: str = "",
         lines.append(f"<@{user_id}>")
     lines.append(
         f"**#{ticket.get('id')} {HEADLINES.get(kind, kind)}** — "
-        f"{defang(str(ticket.get('title') or 'untitled'))}"
+        f"{defang(tickets.display_name(ticket) or 'untitled')}"
     )
+    summary = tickets.display_summary(ticket)
+    if summary:
+        lines.append(defang(_one_line(summary)))
     detail = f"`{defang(str(ticket.get('project_path') or '?'))}`"
     if spend:
         detail += f" · {spend}"

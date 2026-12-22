@@ -52,6 +52,16 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   `GET /api/tickets/<id>/technical`). The section is closed unless
   `tickets.details_open`: the last build failed, or its review asked for
   changes.
+- Discord, the MCP replies and the CLI show the same user view: name, summary
+  and checks. The agent prompt is shown only on request: `/ticket <id>
+  prompt:true`, the ticket card's Show agent prompt button (only the asker sees
+  it), `show_ticket(agent_prompt=true)` and `eng-crew show <id> --prompt`.
+  Lists (`/backlog`, `/queue`, `/roadmap`, `/ready`, `eng-crew queue`) and
+  notifications show name and summary (`tracker_views.summary_line`;
+  `tickets.display_summary` is "" when it only repeats the name). A run of a
+  ticket is listed by the ticket, never by its task text, which carries the
+  prompt (`tracker_views.run_line`). A long reply is split, not cut; `/roadmap`
+  drops summaries before it drops a ticket.
 - The dashboard's first page shows project status (`eng_crew/overview.py`, one
   `GET /api/overview`, read again every 5 seconds). "Waiting on you" comes
   first: failed builds, reviews that need a person, budget stops, merge
@@ -232,8 +242,8 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   This is what turned the text above into tickets #100874 and #100876.
 - The tracker is readable from Discord as well as the dashboard: `/backlog
   <project>` renders the WIP count, a tally per status and the tickets grouped
-  in lifecycle order, and `/ticket <id>` renders one ticket in full — criteria,
-  spend, the latest review verdict, its runs and its history. Both are
+  in lifecycle order, and `/ticket <id>` renders one ticket — name, summary,
+  criteria, spend, the latest review verdict, its runs and its history. Both are
   read-only; neither moves a ticket or starts a run.
 - Discord's `/ready` approves `backlog` tickets to `ready` in bulk — by ids
   (`tickets:12,14`), every backlog ticket in one area (`project:<alias>

@@ -332,6 +332,17 @@ def display_name(ticket: dict[str, Any]) -> str:
             or str(ticket.get("title") or "").strip())
 
 
+def display_summary(ticket: dict[str, Any]) -> str:
+    """The summary a person is shown under the name.
+
+    "" when there is none, or when it only repeats the name.
+    """
+    summary = str(ticket.get("summary") or "").strip()
+    if summary.rstrip(".!?").casefold() == display_name(ticket).rstrip(".!?").casefold():
+        return ""
+    return summary
+
+
 def criteria_of(ticket: dict[str, Any]) -> str:
     """The ticket's definition of done, as the builder and reviewer read it."""
     return str(ticket.get("acceptance_criteria") or "").strip()

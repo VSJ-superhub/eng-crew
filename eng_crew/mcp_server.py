@@ -159,6 +159,39 @@ def _popen(args: list[str], cwd: str | None = None, log=None):
     )
 
 
+def _stored_ticket(ticket_id: int | None) -> dict[str, Any]:
+    """The ticket a dispatch filed, or {} when it cannot be read.
+
+    Best-effort: a dispatch that worked must not report a failure over its reply.
+    """
+    try:
+        from eng_crew import tracker
+
+        return (tracker.get_backlog_item(ticket_id) if ticket_id else None) or {}
+    except Exception:
+        return {}
+
+
+def _ticket_lines(ticket_id: int | None) -> list[str]:
+    from eng_crew import tickets
+
+    ticket = _stored_ticket(ticket_id)
+    if not ticket:
+        return []
+    summary = tickets.display_summary(ticket)
+    lines = [f"  Name    : {tickets.display_name(ticket)}"]
+    if summary:
+        lines.append(f"  Summary : {summary}")
+    return lines
+
+
+def _check_lines(ticket_id: int | None) -> list[str]:
+    from eng_crew import tickets
+
+    return [f"    {line}"
+            for line in tickets.criteria_of(_stored_ticket(ticket_id)).splitlines()]
+
+
 # ── Tools ───────────────────────────────────────────────────────────────────────
 @mcp.tool()
 def run_task(project_path: str, task: str, acceptance_criteria: str = "",
@@ -217,8 +250,10 @@ def run_task(project_path: str, task: str, acceptance_criteria: str = "",
         "Task dispatched" if result.started else "Task filed, not started",
         f"  Ticket  : #{result.ticket_id}",
         f"  Project : {Path(project_path).expanduser().resolve()}",
-        f"  Task    : {task}",
+        *_ticket_lines(result.ticket_id),
         f"  Criteria: {criteria_note}",
+        *_check_lines(result.ticket_id),
+        f"  Prompt  : show_ticket({result.ticket_id}, agent_prompt=true)",
     ]
     if base_branch.strip():
         lines.append(f"  Base    : {base_branch.strip()}")
@@ -468,8 +503,8 @@ def list_tickets(project_path: str, status: str = "", limit: int = 20) -> str:
     List a project's tickets, as Discord's /backlog does. Read-only.
 
     Shows the WIP line (in flight / limit / free slots), a tally per status, and
-    the tickets grouped in lifecycle order, each with its id, title, priority,
-    spend against budget, a no-criteria flag and what it is blocked by.
+    the tickets grouped in lifecycle order, each with its id, name, summary,
+    priority, spend against budget, a no-criteria flag and what it is blocked by.
 
     Args:
         project_path: Absolute path to the project root, as for run_task.
@@ -493,21 +528,23 @@ def list_tickets(project_path: str, status: str = "", limit: int = 20) -> str:
 
 
 @mcp.tool()
-def show_ticket(ticket_id: int) -> str:
+def show_ticket(ticket_id: int, agent_prompt: bool = False) -> str:
     """
-    Show one ticket in full, as Discord's /ticket does. Read-only.
+    Show one ticket, as Discord's /ticket does. Read-only.
 
-    Status, priority, spend against budget, area, prerequisites and whether they
-    are met, description, acceptance criteria, the latest review verdict, recent
-    runs with their branch and base branch, and recent history.
+    Name, summary, status, priority, spend against budget, area, prerequisites
+    and whether they are met, acceptance criteria, the latest review verdict,
+    recent runs with their branch and base branch, and recent history.
 
     Args:
-        ticket_id: The ticket id (from list_tickets, run_task or the dashboard).
+        ticket_id:    The ticket id (from list_tickets, run_task or the dashboard).
+        agent_prompt: Also show the agent prompt. Set it only when the user asks
+                      for the prompt.
     """
     from eng_crew import tracker_views
 
     try:
-        view = tracker_views.render_ticket(int(ticket_id))
+        view = tracker_views.render_ticket(int(ticket_id), agent_prompt=agent_prompt)
     except Exception as e:
         return f"Error reading ticket #{ticket_id}: {e}"
     if view is None:

@@ -198,6 +198,7 @@ Planning a project produces tickets — it does not build the goal text:
 ```bash
 # On the dashboard: open a project -> "Plan project"
 eng-crew queue  /path/to/project        # see the queue and the WIP count
+eng-crew show 42                        # name, summary and checks (--prompt adds the agent prompt)
 eng-crew ticket 42                      # build one ticket
 ```
 
@@ -244,9 +245,9 @@ eng-crew discord                        # run it in the foreground
 | Command | What it does |
 |---|---|
 | `/projects` | Project aliases — every project eng-crew has registered, plus any in `bot_config.json` |
-| `/queue <project>` | That project's ticket queue: id, priority, status, title, whether it has acceptance criteria, spend against budget, and WIP in flight — the same data `eng-crew queue` prints |
+| `/queue <project>` | That project's ticket queue: id, priority, status, name, summary, whether it has acceptance criteria, spend against budget, and WIP in flight — the same data `eng-crew queue` prints |
 | `/backlog <project> [status]` | The whole tracker as an embed: WIP, a tally per status, and the tickets grouped in lifecycle order — optionally one status only |
-| `/ticket <id>` | One ticket in full: description, acceptance criteria, spend, the latest review verdict, its runs and its history |
+| `/ticket <id>` | One ticket: name, summary, acceptance criteria, spend, the latest review verdict, its runs and its history. `prompt:true` adds the agent prompt |
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
 | `/retry <ticket_id> [force] [build]` | Put a `rejected` ticket back in `ready`. It first shows the last failure, the spend and the budget, and moves nothing until you press **Retry**. It refuses when the red phase found the new tests pass without the change, when the ticket failed the same way two times in a row, or when a person rejected it; `force:true` overrides that, and the override is recorded on the ticket. It warns when less than 25% of the budget is left. With `build:true` it is built as well, under the WIP limit; without, it waits for `/build` or autopilot. Same check as `eng-crew retry` |
 | `/resume <project>` | Show a Claude usage-limit pause and its reset time. Before the reset it starts nothing; after it, it continues that project's autopilot at once (and switches it on again in your name if the limit switched it off) |
@@ -372,6 +373,7 @@ way — asking for it is asking for it.
 
 ```
 eng-crew run      --project PATH  "task description"   Run a task
+eng-crew show     TICKET_ID [--prompt]                 Show one ticket
 eng-crew ticket   TICKET_ID                            Build one ticket
 eng-crew queue    PATH                                 Show the ticket queue and WIP
 eng-crew plans    PATH                                 Show run plans for a project
