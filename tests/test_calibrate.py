@@ -49,6 +49,9 @@ def cfg(tmp_path: Path) -> Settings:
         data_dir=tmp_path, worktree_dir=str(tmp_path / "worktrees"),
         ticket_reviewer_provider="claude_cli", ticket_reviewer_model=models.HAIKU,
         verification_lint=False,
+        # These tests describe the one-shot replay, which a bound of 0 is; it
+        # also keeps the real repairer (a paid call) out of them.
+        calibration_max_repair_passes=0,
     )
 
 
