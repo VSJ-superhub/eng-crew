@@ -224,6 +224,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
         <button type='button' onClick={() => setOpen(!open)} aria-expanded={open}
           className='flex-1 min-w-0 text-left group rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
           <p className='text-sm font-semibold text-white group-hover:text-violet-300 group-active:text-violet-400 transition-colors line-clamp-2 break-words'>
+            <span className='font-mono text-xs font-normal text-[#94a3b8]'>#{ticket.id}</span>{' '}
             {ticket.display_name || ticket.title}
           </p>
           {ticket.summary ? (

@@ -372,6 +372,18 @@ def test_the_run_page_is_headed_by_the_plain_name(
     assert "<details open" not in source
 
 
+def test_every_place_that_names_a_ticket_shows_its_number() -> None:
+    for relative, numbers in {
+        "pages/ProjectTasks.tsx": ["ticket.id"],
+        "pages/Backlog.tsx": ["item.id"],
+        "pages/Dashboard.tsx": ["item.ticket_id"],
+        "components/ProjectCard.tsx": ["current.ticket_id", "project.next.ticket_id"],
+    }.items():
+        source = _source(relative)
+        for number in numbers:
+            assert f">#{{{number}}}</span>" in source
+
+
 # ── Live, and finished ───────────────────────────────────────────────────────
 
 def test_one_request_serves_all_projects_and_the_page_keeps_reading_it(

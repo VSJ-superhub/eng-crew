@@ -32,7 +32,10 @@ function WaitingItems({ items }: { items: WaitingItem[] }) {
               {KIND[item.kind].label}
             </span>
             <span className='min-w-0 flex-1'>
-              <span className='block truncate text-sm font-medium text-white'>{item.name}</span>
+              <span className='block truncate text-sm font-medium text-white'>
+                {item.ticket_id !== null && <><span className='font-mono text-xs font-normal text-[#94a3b8]'>#{item.ticket_id}</span>{' '}</>}
+                {item.name}
+              </span>
               <span className='block break-words text-xs text-[#94a3b8]'>{item.reason}</span>
             </span>
             <span className='shrink-0 text-xs text-[#94a3b8]'>{item.project_name}</span>

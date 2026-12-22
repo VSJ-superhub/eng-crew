@@ -50,7 +50,10 @@ export default function ProjectCard({ project }: { project: ProjectOverview }) {
         {current ? (
           <p className='mt-0.5 flex items-center gap-2 text-sm text-[#e2e8f0]'>
             <span aria-hidden='true' className='h-2 w-2 shrink-0 animate-pulse rounded-full bg-blue-400' />
-            <span className='min-w-0 truncate'>{current.name}</span>
+            <span className='min-w-0 truncate'>
+              <span className='font-mono text-xs font-normal text-[#94a3b8]'>#{current.ticket_id}</span>{' '}
+              {current.name}
+            </span>
             {more > 0 && <span className='shrink-0 text-xs text-[#94a3b8]'>+{more} more</span>}
           </p>
         ) : (
@@ -67,7 +70,10 @@ export default function ProjectCard({ project }: { project: ProjectOverview }) {
       <div>
         <p className='text-[11px] font-semibold uppercase tracking-wider text-[#94a3b8]'>Next to start</p>
         {project.next
-          ? <p className='mt-0.5 truncate text-sm text-[#e2e8f0]'>{project.next.name}</p>
+          ? <p className='mt-0.5 truncate text-sm text-[#e2e8f0]'>
+              <span className='font-mono text-xs font-normal text-[#94a3b8]'>#{project.next.ticket_id}</span>{' '}
+              {project.next.name}
+            </p>
           : <p className='mt-0.5 text-sm text-[#94a3b8]'>No ticket is ready.</p>}
         {project.to_approve > 0 && (
           <p className='mt-1 text-xs font-medium text-amber-300'>
