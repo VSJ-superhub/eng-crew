@@ -111,6 +111,8 @@ async def api_backlog_list(status: Optional[str] = None, project: Optional[str] 
     return JSONResponse([
         {**tickets.with_dependencies(t),
          "waiting_on": review.waiting_on_person(t["id"])
+         if t.get("status") == tickets.IN_REVIEW else None,
+         "approval_blocked": review.approval_blocked(t["id"])
          if t.get("status") == tickets.IN_REVIEW else None}
         for t in list_backlog_items(status=status, project_path=project)
     ])
@@ -459,6 +461,9 @@ async def api_project_queue(project_id: int):
             if t["status"] == tickets.IN_REVIEW else None,
             # A review answered short of done — the card offers Approve → Done.
             "waiting_on": review.waiting_on_person(t["id"])
+            if t["status"] == tickets.IN_REVIEW else None,
+            # Why that approval would be refused, so it is not offered.
+            "approval_blocked": review.approval_blocked(t["id"])
             if t["status"] == tickets.IN_REVIEW else None,
             # An agent resolving the conflicts that refused its build, and how
             # the last resolution went.

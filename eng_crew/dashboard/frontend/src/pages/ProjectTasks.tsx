@@ -275,6 +275,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
 
       {ticket.status === 'in_review' && ticket.waiting_on && (
         <WaitingOnYou className='mt-2' reason={ticket.waiting_on} busy={busy}
+          blocked={ticket.approval_blocked} onBuild={() => onRun(ticket.id)}
           onApprove={() => onApprove(ticket.id)} />
       )}
 

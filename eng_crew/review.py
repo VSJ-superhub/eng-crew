@@ -78,6 +78,9 @@ UNABLE_TO_JUDGE_TOKEN = "UNABLE_TO_JUDGE"
 LANDED = ("completed", "unverified")
 VERIFIED = "completed"
 
+#: How the note starts when the reviewer approved a run the gate did not pass.
+_APPROVED_UNPROVEN = "approved, but the run finished as "
+
 #: Providers that drive an agentic session with file tools.
 _EDITING_PROVIDERS = frozenset({"claude_cli", "gemini_cli"})
 
@@ -554,8 +557,8 @@ def waiting_on_person(ticket_id: int) -> str | None:
     """Why a ticket in review is waiting on a person, in a few words, or None.
 
     A review gave its answer and that answer stops short of done: an approval
-    that did not see every file ("reviewer saw 10 of 16 files"), a review that
-    could not run, or changes requested. None when the ticket is not in
+    that did not see every file ("reviewer saw 10 of 16 files"), one for a run
+    the gate did not pass, a review that could not run, or changes requested. None when the ticket is not in
     review, or the review it waits on is still to come.
     """
     from . import tickets
@@ -567,6 +570,8 @@ def waiting_on_person(ticket_id: int) -> str | None:
         if event.get("actor") != REVIEWER_ACTOR:
             continue
         note = event.get("note") or ""
+        if note.startswith(_APPROVED_UNPROVEN):
+            return "reviewer approved the code, but its build did not pass the checks"
         if note.startswith(PARTIAL_PREFIX):
             counts = _PARTIAL_COUNTS.search(note)
             if counts:
@@ -580,6 +585,19 @@ def waiting_on_person(ticket_id: int) -> str | None:
                 return _short("changes requested — " + reasons)
             return None
     return None
+
+
+def approval_blocked(ticket_id: int) -> str | None:
+    """Why :func:`approve_to_done` would refuse this ticket's run, in plain
+    words, or None when a person may approve it."""
+    status = (tracker.get_ticket_run(ticket_id) or {}).get("status")
+    if status == VERIFIED:
+        return None
+    if status == "unverified":
+        return ("You cannot approve this build, because no tests ran for it. "
+                "Build it again to run them.")
+    return ("You cannot approve this build, because it did not pass its checks. "
+            "Build it again.")
 
 
 def approve_to_done(ticket_id: int, actor: str, note: str = "") -> dict[str, Any]:
@@ -811,7 +829,7 @@ def _review_ticket(
     elif verdict == APPROVE:
         tickets.note(
             ticket_id, REVIEWER_ACTOR,
-            f"approved, but the run finished as {run_status} — it did not pass the "
+            f"{_APPROVED_UNPROVEN}{run_status} — it did not pass the "
             f"verification gate, so the ticket stays in review",
         )
 

@@ -247,6 +247,7 @@ export default function Backlog() {
 
               {item.status === 'in_review' && item.waiting_on && (
                 <WaitingOnYou className='mt-3' reason={item.waiting_on} busy={busy === item.id}
+                  blocked={item.approval_blocked} onBuild={() => act(item.id, () => runTicket(item.id))}
                   onApprove={() => act(item.id, () => approveTicket(item.id, 'approved from the Backlog page'))} />
               )}
               {errorItem === item.id && error && (

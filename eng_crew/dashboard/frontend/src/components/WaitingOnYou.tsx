@@ -1,14 +1,16 @@
-/** A ticket that a person must approve. By default that is a ticket in review that the reviewer could not carry to done — it saw part
- *  of the diff, could not run, or asked for changes. Says why in a few words
- *  and offers the one action that moves it on: Approve → Done, which the
- *  server refuses (with its reason) when the run missed the verification gate. */
+/** A ticket that waits on a person: why, and the one action that moves it on.
+ *  By default that is Approve → Done, for a ticket in review that the reviewer
+ *  could not carry to done. When the server would refuse that approval,
+ *  `blocked` says why and the action is to build the ticket again. */
 export default function WaitingOnYou({
-  reason, busy, onApprove, className = '', label = 'Approve → Done',
-  hint = 'Move this ticket through QA to done, credited to you. Refused if the run did not pass the verification gate.',
+  reason, busy, onApprove, blocked, onBuild, className = '', label = 'Approve → Done',
+  hint = 'Move this ticket through QA to done, credited to you.',
 }: {
   reason: string
   busy: boolean
   onApprove: () => void
+  blocked?: string | null
+  onBuild?: () => void
   className?: string
   label?: string
   hint?: string
@@ -21,11 +23,12 @@ export default function WaitingOnYou({
           Waiting on you
         </p>
         <p className='text-xs text-amber-100/90 break-words'>{reason}</p>
+        {blocked && <p className='mt-1 text-xs text-[#94a3b8] break-words'>{blocked}</p>}
       </div>
-      <button type='button' disabled={busy} onClick={onApprove}
-        title={hint}
+      <button type='button' disabled={busy} onClick={blocked ? onBuild : onApprove}
+        title={blocked ? 'Start a new build of this ticket. It spends from the ticket’s budget.' : hint}
         className='shrink-0 text-[11px] font-medium px-2.5 py-1 rounded bg-violet-600 text-white transition-colors hover:bg-violet-500 active:bg-violet-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 focus-visible:ring-offset-1 focus-visible:ring-offset-[#161927] disabled:opacity-40 disabled:cursor-not-allowed'>
-        {busy ? 'Approving…' : label}
+        {busy ? 'Please wait…' : blocked ? 'Build again' : label}
       </button>
     </div>
   )

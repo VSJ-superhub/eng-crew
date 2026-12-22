@@ -1171,6 +1171,28 @@ def test_approve_to_done_moves_the_ticket_in_one_action_credited_to_the_user(
     assert review.waiting_on_person(ticket_id) is None
 
 
+def test_an_approval_the_gate_would_refuse_is_not_offered(
+    db: Path, reviewer: dict[str, Any], client: Any
+) -> None:
+    project_id = tracker.add_project("proj", "/proj", "")
+    good, files = partially_approved_ticket()
+    review.review_ticket(good, diff=truncated_diff(files), files=files,
+                         settings=Settings())
+    unproven = in_review_ticket()
+    tracker.finish_run(int(ticket_run(unproven)["id"]), status="unverified")
+    reviewer["box"]["text"] = "APPROVE\nfine"
+    review.review_ticket(unproven, diff=DIFF, files=["app.py"], settings=Settings())
+    assert status_of(unproven) == tickets.IN_REVIEW
+
+    # Approved, and still stuck: it has to say so rather than sit there.
+    assert waiting_reason(unproven).startswith("reviewer approved the code")
+    queue = client.get(f"/api/projects/{project_id}/queue").json()["tickets"]
+    for rows in (queue, client.get("/api/backlog").json()):
+        blocked = {t["id"]: t["approval_blocked"] for t in rows}
+        assert blocked[good] is None
+        assert "no tests ran" in blocked[unproven]
+
+
 def test_approve_to_done_is_refused_when_the_run_missed_the_gate(
     db: Path, reviewer: dict[str, Any], client: Any
 ) -> None:
