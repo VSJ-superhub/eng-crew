@@ -39,6 +39,13 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   store never saves an empty one (`tickets.fallback_name`, `fallback_summary`):
   a model's empty or over-long name falls back to the first-line title, cut to
   6 words. `tickets.task_text` gives the builder the whole title for a cut name.
+- The dashboard's ticket card is plain: name, status and summary always, the
+  "Done when" checks when it is opened, and the agent prompt, original request,
+  runs, models, cost and history under "Technical details"
+  (`components/TechnicalDetails.tsx`, read on demand from
+  `GET /api/tickets/<id>/technical`). The section is closed unless
+  `tickets.details_open`: the last build failed, or its review asked for
+  changes.
 - There are no sprints. Tickets form one continuous queue ordered by priority,
   bounded by a WIP limit (`ENG_CREW_WIP_LIMIT`, default 3) on how many are in
   flight (in_progress/in_review/in_qa) per project.

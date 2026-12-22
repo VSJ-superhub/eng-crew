@@ -6,6 +6,7 @@ import {
   setTicketBudget,
   ROADMAP_STATES,
 } from '../api/client';
+import TechnicalDetails from '../components/TechnicalDetails';
 import WaitingOnYou from '../components/WaitingOnYou';
 import type {
   Project, Roadmap, RoadmapCard, RoadmapState, Ticket, TicketEvent, TicketStatus, Wip,
@@ -89,12 +90,12 @@ function WipBar({ wip }: { wip: Wip }) {
   )
 }
 
-function TicketHistory({ ticketId }: { ticketId: number }) {
+function TicketHistory({ ticketId, status }: { ticketId: number; status: string }) {
   const [events, setEvents] = useState<TicketEvent[] | null>(null)
 
   useEffect(() => {
     getTicketEvents(ticketId).then(d => setEvents(d.events)).catch(() => setEvents([]))
-  }, [ticketId])
+  }, [ticketId, status])
 
   if (events === null) return <p className='text-[11px] text-gray-600'>Loading history…</p>
   if (events.length === 0) return <p className='text-[11px] text-gray-700 italic'>No history.</p>
@@ -102,13 +103,17 @@ function TicketHistory({ ticketId }: { ticketId: number }) {
   return (
     <ol className='space-y-1'>
       {events.map(e => (
-        <li key={e.id} className='text-[11px] text-gray-500 flex gap-2'>
-          <span className='font-mono text-gray-600 shrink-0'>{e.created_at}</span>
+        <li key={e.id} className='text-[11px] text-gray-500 flex flex-wrap gap-x-2'>
+          <span className='font-mono text-gray-600'>
+            {new Date(e.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+          </span>
           <span className='text-gray-300'>
-            {e.from_status ? `${e.from_status} → ${e.to_status}` : `created (${e.to_status})`}
+            {e.from_status
+              ? `${LANE_LABEL[e.from_status] ?? e.from_status} → ${LANE_LABEL[e.to_status] ?? e.to_status}`
+              : `Created (${LANE_LABEL[e.to_status] ?? e.to_status})`}
           </span>
           <span className='text-violet-400'>{e.actor}</span>
-          {e.note && <span className='text-gray-600 truncate'>— {e.note}</span>}
+          {e.note && <span className='text-gray-600 min-w-0 break-words'>— {e.note}</span>}
         </li>
       ))}
     </ol>
@@ -175,11 +180,6 @@ function budgetProblem(value: string): string {
   return ''
 }
 
-/** `$1.23 of $15.00` — what a ticket has spent against what it may spend. */
-function money(n: number): string {
-  return '$' + n.toFixed(2)
-}
-
 function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove }: {
   ticket: Ticket
   busy: boolean
@@ -200,9 +200,12 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
     if (focus) cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [focus])
   const criteria = (ticket.acceptance_criteria ?? '').trim()
+  // One check per line, without the list marker it was written with.
+  const checks = criteria.split('\n')
+    .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/^\[[ xX]?\]\s*/, '').trim())
+    .filter(Boolean)
   const nexts = NEXT[ticket.status] ?? []
   const limit = ticket.budget_usd
-  const spent = ticket.spent_usd ?? 0
   const overBudget = ticket.budget_exhausted === true
   // Every refusal for prerequisite conflicts says this (eng_crew.basing.REFUSED).
   const conflicted = error.includes('cannot be built on its prerequisites')
@@ -218,11 +221,17 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
     <div ref={cardRef}
       className={'bg-[#161927] rounded-lg border p-3 ' + (focus ? 'border-violet-500/40' : 'border-white/5')}>
       <div className='flex items-start gap-2'>
-        <button onClick={() => setOpen(!open)} className='flex-1 min-w-0 text-left group'>
-          <p className='text-sm text-white group-hover:text-violet-300 transition-colors truncate'>
-            {ticket.title}
+        <button type='button' onClick={() => setOpen(!open)} aria-expanded={open}
+          className='flex-1 min-w-0 text-left group rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+          <p className='text-sm font-semibold text-white group-hover:text-violet-300 group-active:text-violet-400 transition-colors line-clamp-2 break-words'>
+            {ticket.display_name || ticket.title}
           </p>
-          <div className='flex items-center gap-2 mt-1'>
+          {ticket.summary ? (
+            <p className='mt-0.5 text-xs text-gray-400 break-words'>{ticket.summary}</p>
+          ) : (
+            <p className='mt-0.5 text-xs text-gray-600 italic'>No summary yet.</p>
+          )}
+          <div className='flex flex-wrap items-center gap-2 mt-1.5'>
             <span className={'text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ' + (STATUS_BADGE[ticket.status] ?? '')}>
               {LANE_LABEL[ticket.status] ?? ticket.status}
             </span>
@@ -243,12 +252,10 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
                   : 'after ' + prereqs.map(p => '#' + p.id).join(', ')}
               </span>
             )}
-            {limit !== undefined && (
-              <span className={'text-[10px] font-mono ' + (overBudget ? 'text-red-400' : 'text-gray-600')}
-                title={overBudget
-                  ? 'This ticket has spent its budget. No further build, repair or review starts until someone raises it.'
-                  : 'Spent so far, against this ticket’s budget.'}>
-                {money(spent)}/{money(limit)}
+            {overBudget && (
+              <span className='text-[10px] text-red-400'
+                title='This ticket has spent its budget. No further build, repair or review starts until someone raises it under Technical details.'>
+                over budget
               </span>
             )}
           </div>
@@ -329,14 +336,20 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
 
       {open && (
         <div className='mt-3 pt-3 border-t border-white/5 space-y-3'>
-          {ticket.description && (
-            <p className='text-xs text-gray-400 whitespace-pre-wrap'>{ticket.description}</p>
-          )}
           <div>
-            <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>Acceptance criteria</p>
-            {criteria
-              ? <p className='text-xs text-gray-400 whitespace-pre-wrap'>{criteria}</p>
-              : <p className='text-xs text-amber-500'>None yet — add some on the Backlog page before this can be made ready.</p>}
+            <p className='text-[10px] uppercase tracking-wider text-gray-500 font-bold mb-1'>Done when</p>
+            {checks.length > 0 ? (
+              <ul className='space-y-1'>
+                {checks.map((check, i) => (
+                  <li key={i} className='flex gap-2 text-xs text-gray-300'>
+                    <span aria-hidden='true' className='mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-violet-400/70' />
+                    <span className='min-w-0 break-words'>{check}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className='text-xs text-amber-500'>No checks yet — add some on the Tickets page before this can be made ready.</p>
+            )}
           </div>
 
           {prereqs.length > 0 && (
@@ -345,7 +358,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
               {prereqs.map(p => (
                 <p key={p.id} className={'text-xs ' +
                   (unmet.some(u => u.id === p.id) ? 'text-amber-400' : 'text-gray-400')}>
-                  #{p.id} {p.title} — {p.status}
+                  #{p.id} {p.title} — {LANE_LABEL[p.status] ?? p.status}
                 </p>
               ))}
             </div>
@@ -358,19 +371,6 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
               placeholder='empty to clear'
               onSave={area => onArea(ticket.id, area)} />
           </div>
-
-          {limit !== undefined && (
-            <div>
-              <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>Budget</p>
-              <p className={'text-xs ' + (overBudget ? 'text-red-400' : 'text-gray-400')}>
-                {money(spent)} spent of {money(limit)}
-                {overBudget && ' — work is stopped until someone raises it'}
-              </p>
-              <InlineEdit label='Change budget' initial={limit.toFixed(2)} busy={busy}
-                validate={budgetProblem}
-                onSave={amount => onBudget(ticket.id, Number(amount))} />
-            </div>
-          )}
 
           {ticket.awaiting_review && (
             <div>
@@ -407,20 +407,19 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             </div>
           )}
 
-          {ticket.run_id && (
-            <p className='text-[11px]'>
-              <Link to={`/run/${ticket.run_id}`} className='text-gray-500 hover:text-gray-300 underline'>
-                View run #{ticket.run_id} →
-              </Link>
-            </p>
-          )}
-
-          <div>
-            <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>History</p>
-            <TicketHistory ticketId={ticket.id} />
-          </div>
         </div>
       )}
+
+      <TechnicalDetails ticketId={ticket.id}
+        defaultOpen={ticket.details_open === true}
+        version={`${ticket.status}:${ticket.run_id}:${ticket.spent_usd}`}
+        budgetUsd={limit}
+        budgetControl={limit !== undefined && (
+          <InlineEdit label='Change budget' initial={limit.toFixed(2)} busy={busy}
+            validate={budgetProblem}
+            onSave={amount => onBudget(ticket.id, Number(amount))} />
+        )}
+        history={<TicketHistory ticketId={ticket.id} status={ticket.status} />} />
     </div>
   )
 }

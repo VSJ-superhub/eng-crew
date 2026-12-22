@@ -337,6 +337,31 @@ def criteria_of(ticket: dict[str, Any]) -> str:
     return str(ticket.get("acceptance_criteria") or "").strip()
 
 
+def details_open(ticket: dict[str, Any]) -> bool:
+    """Whether a ticket's technical details start open.
+
+    True when its last build failed, or the review of its last build asked for
+    changes. Not once it is finished, and not while a new build is under way.
+    """
+    from . import review
+
+    if ticket.get("status") in (IN_PROGRESS, DONE, SHIPPED):
+        return False
+    run = _tracker().get_ticket_run(ticket["id"]) or {}
+    if run.get("status") == "failed":
+        return True
+    for event in reversed(events(ticket["id"])):
+        # A later claim means a newer build, which has its own review.
+        if (event.get("to_status") == IN_PROGRESS
+                and event.get("from_status") != IN_PROGRESS):
+            break
+        note_text = str(event.get("note") or "")
+        if (event.get("actor") == review.REVIEWER_ACTOR
+                and note_text.startswith(review.NOTE_PREFIX)):
+            return review.CHANGES_REQUESTED in note_text.split("—", 1)[0]
+    return False
+
+
 def normalize_area(raw: Any) -> str:
     """How an area label is stored: whitespace collapsed, bounded, "" for none.
 

@@ -63,8 +63,11 @@ export const TICKET_STATUSES: TicketStatus[] = ['backlog', 'ready', 'in_progress
 /** The triage model's reading of why a ticket failed (eng_crew/triage.py). */
 export type DiagnosisCategory = 'real_bug' | 'flaky_test' | 'environment' | 'unclear_criteria' | 'budget_exhausted' | 'merge_conflict' | 'unknown'
 export interface Diagnosis { category: DiagnosisCategory | string; summary: string; next_step: string; at?: string }
-export interface BacklogItem { id: number; title: string; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
+export interface BacklogItem { id: number; title: string; name?: string; summary?: string; display_name?: string; details_open?: boolean; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
 
+/** One build of a ticket, as its "Technical details" section lists it. */
+export interface TicketRun { id: number; status: string; started_at: string | null; finished_at: string | null; cost_usd: number; models: string[] }
+export interface TicketTechnical { original_request: string; agent_prompt: string; runs: TicketRun[]; spent_usd: number }
 /** A ticket this one waits on, as the tracker reports it. */
 export interface TicketRef { id: number; title: string; status: string }
 
@@ -94,6 +97,7 @@ async function api<T>(path: string, opts?: RequestInit): Promise<T> {
 function post<T>(p: string, b: unknown): Promise<T> { return api<T>(p, { method: 'POST', body: JSON.stringify(b) }) }
 function put<T>(p: string, b: unknown): Promise<T> { return api<T>(p, { method: 'PUT', body: JSON.stringify(b) }) }
 function del<T>(p: string): Promise<T> { return api<T>(p, { method: 'DELETE' }) }
+export function getTicketTechnical(id: number): Promise<TicketTechnical> { return api('/api/tickets/' + id + '/technical') }
 export function getStatus(): Promise<{ active_runs: Run[]; recent_runs: Run[]; cost_by_model: Record<string, number> }> { return api('/api/status') }
 export function getEntrolyStatus(): Promise<{ enabled: boolean; available: boolean; quality: string; token_budget: number }> { return api('/api/entroly/status') }
 export interface StackDetail { description: string; agents: Record<string, { provider: string; model: string }> }
