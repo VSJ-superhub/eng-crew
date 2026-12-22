@@ -451,7 +451,7 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   module reads it from there — the stacks, the manager, the discussion agent,
   the review sandbox, the dashboard intake, the vision distiller. A grep of
   `eng_crew/` for a Claude id finds only that file. The stacks route to the
-  current generation (`claude-opus-5-5`, `claude-sonnet-5-5`,
+  current generation (`claude-opus-5-6`, `claude-sonnet-5-6`,
   `claude-haiku-5-5`); a previous generation stays selectable and stays priced,
   because somebody pinned it on purpose.
 - That module is also the one price table. `providers/base.py` (`COST_RATES`)

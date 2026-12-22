@@ -29,14 +29,16 @@ log = logging.getLogger(__name__)
 
 # --- Model ids --------------------------------------------------------------
 #: The current generation. These are what the stacks route to.
-OPUS = "claude-opus-5-5"
-SONNET = "claude-sonnet-5-5"
+OPUS = "claude-opus-5-6"
+SONNET = "claude-sonnet-5-6"
 HAIKU = "claude-haiku-5-5"
 
 #: Previous generations. Not defaults any more, but still selectable and still
 #: priced — a pinned model must not be silently repriced or quietly dropped.
+OPUS_5_5 = "claude-opus-5-5"
 OPUS_5 = "claude-opus-5"
 OPUS_4_7 = "claude-opus-4-7"
+SONNET_5_5 = "claude-sonnet-5-5"
 SONNET_5 = "claude-sonnet-5"
 SONNET_4_6 = "claude-sonnet-4-6"
 HAIKU_4_5 = "claude-haiku-4-5"
@@ -46,7 +48,8 @@ HAIKU_4_5_DATED = "claude-haiku-4-5-20251001"
 #: Every Claude model eng-crew can route to, newest tier first.
 CLAUDE_MODELS: tuple[str, ...] = (
     OPUS, SONNET, HAIKU,
-    OPUS_5, OPUS_4_7, SONNET_5, SONNET_4_6, HAIKU_4_5, HAIKU_4_5_DATED,
+    OPUS_5_5, OPUS_5, OPUS_4_7, SONNET_5_5, SONNET_5, SONNET_4_6,
+    HAIKU_4_5, HAIKU_4_5_DATED,
 )
 
 #: The shape of a current Claude model id: ``claude-<family>-<major>[-<minor>]``
@@ -84,8 +87,10 @@ PRICES: dict[str, dict[str, float]] = {
     OPUS:            {"input": 4.00,  "output": 20.00, "cache_read": 0.20,  "cache_write": 5.00},
     SONNET:          {"input": 2.00,  "output": 10.00, "cache_read": 0.10,  "cache_write": 2.50},
     HAIKU:           {"input": 0.10,  "output": 0.50,  "cache_read": 0.01,  "cache_write": 0.125},
+    OPUS_5_5:        {"input": 4.00,  "output": 20.00, "cache_read": 0.20,  "cache_write": 5.00},
     OPUS_5:          {"input": 5.00,  "output": 25.00, "cache_read": 0.50,  "cache_write": 6.25},
     OPUS_4_7:        {"input": 5.00,  "output": 25.00, "cache_read": 0.50,  "cache_write": 6.25},
+    SONNET_5_5:      {"input": 2.00,  "output": 10.00, "cache_read": 0.10,  "cache_write": 2.50},
     # Was recorded at $3/$15 — that is Sonnet 4.6's rate, not this model's.
     SONNET_5:        {"input": 2.00,  "output": 10.00, "cache_read": 0.20,  "cache_write": 2.50},
     SONNET_4_6:      {"input": 3.00,  "output": 15.00, "cache_read": 0.30,  "cache_write": 3.75},

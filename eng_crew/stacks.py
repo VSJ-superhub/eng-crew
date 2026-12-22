@@ -80,6 +80,7 @@ _MEDIUM_DOWNGRADE: dict[tuple[str, str], str] = {
     ("deepseek",   "deepseek-reasoner"):   "deepseek-chat",
     ("gemini",     "gemini-2.5-pro"):      "gemini-2.0-flash",
     ("anthropic",  models.SONNET):         models.HAIKU,
+    ("anthropic",  models.SONNET_5_5):     models.HAIKU,
     ("anthropic",  models.SONNET_4_6):     models.HAIKU_4_5_DATED,
     ("anthropic",  models.SONNET_5):       models.HAIKU_4_5_DATED,
 }
@@ -94,15 +95,16 @@ def downgrade_for_tier(provider: str, model: str, tier: str) -> str:
 
 AVAILABLE_MODELS: dict[str, list[str]] = {
     "anthropic":   [models.OPUS, models.SONNET, models.HAIKU,
-                    models.OPUS_5, models.OPUS_4_7, models.SONNET_5,
-                    models.SONNET_4_6, models.HAIKU_4_5_DATED],
+                    models.OPUS_5_5, models.OPUS_5, models.OPUS_4_7,
+                    models.SONNET_5_5, models.SONNET_5, models.SONNET_4_6,
+                    models.HAIKU_4_5_DATED],
     "gemini":      ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"],
     "openrouter":  ["openai/gpt-4o", "anthropic/claude-3.5-sonnet", "qwen/qwen3-coder:free"],
     "deepseek":    ["deepseek-chat", "deepseek-reasoner"],
     "ollama":      ["qwen2.5-coder:32b", "qwen2.5-coder:7b", "llama3.2"],
     "claude_cli":  [models.OPUS, models.SONNET, models.HAIKU,
-                    models.OPUS_5, models.SONNET_5, models.SONNET_4_6,
-                    models.HAIKU_4_5_DATED],
+                    models.OPUS_5_5, models.OPUS_5, models.SONNET_5_5,
+                    models.SONNET_5, models.SONNET_4_6, models.HAIKU_4_5_DATED],
     "gemini_cli":  ["gemini-2.5-flash", "gemini-2.0-flash"],
 }
 

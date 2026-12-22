@@ -148,7 +148,7 @@ def test_stack_models_come_from_the_model_source(env_file: Path) -> None:
     assert in_use[models.OPUS] == ["single_agent"]
     # Versions are read by the model module, not by a second parser or list.
     assert vars(calibrate)["models"] is models
-    assert models.version_of(models.OPUS) == ("opus", (5, 5))
+    assert models.version_of(models.OPUS) == ("opus", (5, 6))
     assert models.version_of(models.HAIKU_4_5_DATED) == ("haiku", (4, 5))
     assert models.version_of("gemini-2.0-flash") is None
 

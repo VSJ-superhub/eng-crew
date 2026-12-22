@@ -67,8 +67,8 @@ def test_claude_model_ids_live_only_in_the_model_module() -> None:
 
 def test_the_model_module_names_every_claude_model_eng_crew_uses() -> None:
     """The module is the source, not a shortcut — it holds the real ids."""
-    assert models.OPUS == "claude-opus-5-5"
-    assert models.SONNET == "claude-sonnet-5-5"
+    assert models.OPUS == "claude-opus-5-6"
+    assert models.SONNET == "claude-sonnet-5-6"
     assert models.HAIKU == "claude-haiku-5-5"
     assert set(models.CLAUDE_MODELS) >= {models.OPUS, models.SONNET, models.HAIKU}
 
@@ -86,7 +86,7 @@ def _claude_models_in_stacks() -> set[str]:
 
 #: The current generation, written out rather than read from the module under
 #: test — otherwise the assertion holds however stale the module's ids are.
-CURRENT = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+CURRENT = {"claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"}
 
 
 def test_stacks_use_the_current_claude_models() -> None:
@@ -97,17 +97,19 @@ def test_stacks_use_the_current_claude_models() -> None:
         f"stacks still pin superseded Claude ids: {sorted(used - CURRENT)}"
     )
     # The agentic builder is the strongest model in the family.
-    assert stacks.STACKS["quality"]["single_agent"]["model"] == "claude-opus-5-5"
+    assert stacks.STACKS["quality"]["single_agent"]["model"] == "claude-opus-5-6"
 
 
 def test_older_claude_ids_stay_selectable() -> None:
     """Moving the defaults must not take the old models away."""
     for provider in ("anthropic", "claude_cli"):
         available = stacks.AVAILABLE_MODELS[provider]
-        assert "claude-sonnet-5-5" in available, f"{provider} has no current Sonnet"
+        assert "claude-sonnet-5-6" in available, f"{provider} has no current Sonnet"
+        assert "claude-opus-5-5" in available, f"{provider} lost claude-opus-5-5"
+        assert "claude-sonnet-5-5" in available, f"{provider} lost claude-sonnet-5-5"
         assert "claude-sonnet-5" in available, f"{provider} lost claude-sonnet-5"
     anthropic_models = stacks.AVAILABLE_MODELS["anthropic"]
-    assert "claude-opus-5-5" in anthropic_models
+    assert "claude-opus-5-6" in anthropic_models
     assert "claude-opus-5" in anthropic_models
     assert "claude-haiku-5-5" in anthropic_models
     assert "claude-haiku-4-5-20251001" in anthropic_models
@@ -126,6 +128,8 @@ def test_price_tables_cover_every_claude_model_in_the_stacks() -> None:
 @pytest.mark.parametrize(
     "model, want_input, want_output, want_cache_read",
     [
+        ("claude-opus-5-6", 4.00, 20.00, 0.20),
+        ("claude-sonnet-5-6", 2.00, 10.00, 0.10),
         ("claude-opus-5-5", 4.00, 20.00, 0.20),
         ("claude-sonnet-5-5", 2.00, 10.00, 0.10),
         ("claude-haiku-5-5", 0.10, 0.50, 0.01),
