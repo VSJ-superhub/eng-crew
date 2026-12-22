@@ -51,9 +51,13 @@ class BacklogItemIn(BaseModel):
     # The roadmap column this ticket belongs to. Changing it later goes through
     # PUT /tickets/{id}/area, which records who did it.
     area: str = ""
+    name: str = ""
+    summary: str = ""
 
 class BacklogItemUpdate(BaseModel):
     title: Optional[str] = None
+    name: str | None = None
+    summary: str | None = None
     description: Optional[str] = None
     priority: Optional[int] = None
     acceptance_criteria: Optional[str] = None
@@ -114,16 +118,22 @@ async def api_backlog_create(item: BacklogItemIn):
     if project_id is None and item.project_path:
         p = get_project_by_path(item.project_path)
         if p: project_id = p["id"]
-    item_id = add_backlog_item(item.title, desc, item.project_path, item.claude_md_path,
-                               item.priority, project_id, item_type=item.item_type,
-                               acceptance_criteria=item.acceptance_criteria,
-                               area=item.area)
+    try:
+        item_id = add_backlog_item(item.title, desc, item.project_path, item.claude_md_path,
+                                   item.priority, project_id, item_type=item.item_type,
+                                   acceptance_criteria=item.acceptance_criteria,
+                                   area=item.area, name=item.name, summary=item.summary)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"id": item_id})
 
 @router.put("/backlog/{item_id}")
 async def api_backlog_update(item_id: int, item: BacklogItemUpdate):
     fields = {k: v for k, v in item.model_dump().items() if v is not None}
-    update_backlog_item(item_id, **fields)
+    try:
+        update_backlog_item(item_id, **fields)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True})
 
 @router.delete("/backlog/{item_id}")

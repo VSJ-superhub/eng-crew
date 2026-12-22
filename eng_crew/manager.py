@@ -482,7 +482,11 @@ def assess(task: str, project_path: str = ".", project_context: str = "") -> Man
         effort=MANAGER_EFFORT,
         cwd=project_path,
     )
-    return _decide(result.text or "")
+    reply = _decide(result.text or "")
+    if reply.proposal:
+        # The model's description is a rewrite. The ticket keeps the request.
+        reply.proposal["request"] = str(task)
+    return reply
 
 
 def draft_ticket(task: str, project_path: str = ".", project_context: str = "") -> dict[str, Any]:
@@ -504,7 +508,7 @@ def draft_ticket(task: str, project_path: str = ".", project_context: str = "") 
     if not text:
         raise DraftFailed("there is no task to draft a ticket from")
 
-    decided = assess(text, project_path, project_context)
+    decided = assess(str(task), project_path, project_context)
     if decided.decision in NO_CODE_DECISIONS:
         raise NoCodeChange(decided)
     proposal = decided.proposal
@@ -539,14 +543,21 @@ def accept(proposal: dict, project_path: str, *, actor: str = "manager",
         raise ValueError("a proposal needs a title before it can become a ticket")
 
     criteria = criteria_text((proposal or {}).get("acceptance_criteria"))
-    description = str((proposal or {}).get("description") or "").strip() or title
-    rationale = str((proposal or {}).get("rationale") or "").strip()
-    if rationale:
-        description = f"{description}\n\nWhy: {rationale}"
+    # A proposal drafted from one request carries it, and it is the agent prompt
+    # exactly as it was made. A conversation has no single request, so there the
+    # manager's description is.
+    description = str((proposal or {}).get("request") or "")
+    if not description.strip():
+        description = str((proposal or {}).get("description") or "").strip() or title
+        rationale = str((proposal or {}).get("rationale") or "").strip()
+        if rationale:
+            description = f"{description}\n\nWhy: {rationale}"
 
     ticket_id = tracker.add_backlog_item(
         title=title[:200],
         description=description,
+        name=(proposal or {}).get("name") or "",
+        summary=(proposal or {}).get("summary") or "",
         project_path=project_path,
         claude_md_path=claude_md_path,
         priority=priority,

@@ -839,6 +839,7 @@ def judge(ticket: dict[str, Any], diff: str, *, verification: str, files: list[s
     replaying a shipped ticket (eng_crew/calibrate.py) — can ask it too.
     Raises :class:`ReviewUnavailable` when no verdict came back.
     """
+    from . import tickets
     from .agents.base import BaseAgent
 
     if reviewer is None:
@@ -846,9 +847,9 @@ def judge(ticket: dict[str, Any], diff: str, *, verification: str, files: list[s
     diff, generated = strip_generated(diff)
     prompt = prompts.render(
         "review-ticket",
-        title=str(ticket.get("title") or "").strip(),
+        title=tickets.display_name(ticket),
         description=str(ticket.get("description") or "").strip(),
-        criteria=str(ticket.get("acceptance_criteria") or "").strip()
+        criteria=tickets.criteria_of(ticket)
         or "(none recorded — say so and request changes)",
         verification=verification,
         diff=(diff or "").strip() or "(the diff could not be read)",

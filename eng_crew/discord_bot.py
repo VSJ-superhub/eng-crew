@@ -702,7 +702,8 @@ async def _post_manager_reply(send: Any, cfg: dict[str, Any], reply: Any) -> Non
         await send(embed=_proposal_embed(prop), view=IdeateBuildView(cfg, prop))
 
 
-async def _handle_directive(message: Any, cfg: dict[str, Any], task: str) -> None:
+async def _handle_directive(message: Any, cfg: dict[str, Any], task: str,
+                            request: str = "") -> None:
     """A directive goes to the Manager first. Read-only: it can only show a card."""
     from . import dispatch as _orient
     from . import manager
@@ -718,6 +719,9 @@ async def _handle_directive(message: Any, cfg: dict[str, Any], task: str) -> Non
         except Exception as e:
             await message.reply(f"❌ Manager error: {e}")
             return
+    if request and reply.proposal:
+        # ``task`` lost the project alias and the line breaks on the way here.
+        reply.proposal["request"] = request
     await _post_manager_reply(message.channel.send, cfg, reply)
 
 
@@ -1135,7 +1139,7 @@ class EngCrewBot(discord.Client):
             return
         # The Manager decides what the directive needs. It can show a ticket
         # card; nothing on this path can start a build.
-        await _handle_directive(message, projects[matched], task)
+        await _handle_directive(message, projects[matched], task, request=content)
 
 
 bot = EngCrewBot()

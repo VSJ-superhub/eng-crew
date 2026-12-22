@@ -132,12 +132,11 @@ def dispatch_task(
     else:
         proposal = {
             "title": _title_of(task),
-            "description": str(task).strip(),
             "acceptance_criteria": criteria,
         }
 
     filed = manager.accept(
-        proposal,
+        {**proposal, "request": str(task)},
         path,
         actor="manager" if source == "manager" else actor,
         claude_md_path=str(proj / "CLAUDE.md"),

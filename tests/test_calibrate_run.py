@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -239,6 +240,23 @@ def test_reports_are_saved_and_listed_newest_first(cfg: Settings) -> None:
     assert [r["id"] for r in saved] == [second.id, first.id]
     assert saved[0]["candidates"][0]["model"] == models.OPUS
     assert (Path(cfg.data_dir) / "calibration").is_dir()
+
+
+def test_two_reports_in_one_clock_tick_are_both_kept(
+    cfg: Settings, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StoppedClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> StoppedClock:
+            return cls(2026, 1, 1, 12, 0, 0)
+
+    monkeypatch.setattr(calibrate, "datetime", StoppedClock)
+    first = calibrate.run_calibration(GOLDEN[:1], [sonnet_med()], approve=lambda e: True,
+                                      settings=cfg, replay_fn=FakeReplay())
+    second = calibrate.run_calibration(GOLDEN[:1], [opus_high()], approve=lambda e: True,
+                                       settings=cfg, replay_fn=FakeReplay())
+    assert first is not None and second is not None
+    assert [r["id"] for r in calibrate.list_reports(cfg)] == [second.id, first.id]
 
 
 def test_an_unreadable_report_file_is_skipped(cfg: Settings) -> None:
