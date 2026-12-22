@@ -38,6 +38,15 @@ async def api_health_metrics():
     return JSONResponse(get_health_metrics())
 
 
+@router.get("/calibration/reports")
+async def api_calibration_reports() -> JSONResponse:
+    """Saved calibration reports (`eng-crew calibrate run`), newest first, one
+    row per candidate setup. Read-only: nothing here starts a replay or
+    changes the stack — calibration is run, and the stack picked, by a person."""
+    from ... import calibrate
+    return JSONResponse({"reports": calibrate.list_reports()})
+
+
 @router.get("/entroly/status")
 async def api_entroly_status():
     """The real state of the optional Entroly context optimizer: whether it is

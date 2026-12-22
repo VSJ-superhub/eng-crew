@@ -496,6 +496,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   pass rate, approvals, total cost and cost per passing ticket. A replay that
   raises is reported against its ticket and the rest still run; a bad pair or
   golden set is a readable error and a non-zero exit.
+  `eng-crew calibrate` (alone, or `calibrate models`) lists the models the
+  provider offers and flags any newer than the active stack's.
+  `eng-crew calibrate run` (`calibrate.run_calibration`) replays every golden
+  ticket with each candidate `--candidate <model>@<effort>` (default: the
+  stack's builder at medium and high). It first shows an estimated cost
+  (`ENG_CREW_CALIBRATION_REPLAY_ESTIMATE_USD`, scaled by the model's price and
+  the effort) and replays nothing without explicit approval (`--yes`, or the
+  prompt); a spend cap (`ENG_CREW_CALIBRATION_SPEND_CAP_USD`, `--cap`, always
+  positive) stops it before the next replay that would pass the cap, and the
+  report says so. The report — one row per candidate: gate pass rate, reviewer
+  verdicts, total cost, mean turns — is printed as a table and saved under
+  `<data dir>/calibration`, where the dashboard's read-only Calibration page
+  (`GET /api/calibration/reports`, newest first) shows it. Calibration never
+  changes the stack, its overrides or a .env: a person picks the setup.
 - The **Console** (`eng_crew/console.py`, `dashboard/routers/console.py`) is a
   live Claude Code session the user drives from the dashboard, in a registered
   project. It is off unless `ENG_CREW_CONSOLE_ENABLED=true`; while off, its page

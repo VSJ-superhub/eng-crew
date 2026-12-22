@@ -1,6 +1,6 @@
 """Calibrate the model stack: what the provider offers, and what it is worth.
 
-Two parts, in this order.
+Three parts, in this order.
 
 **New models.** ``eng-crew calibrate models`` lists the models Anthropic's Models API offers,
 marks the ones the active stack routes to, and reports any that is newer than
@@ -41,6 +41,14 @@ A replay is a measurement, not a build of the ticket:
 - Past retros are not carried into the prompt — the ticket's own retro would
   hand the builder the answer it is being measured on.
 
+**Runs.** :func:`run_calibration` replays the whole golden set with each candidate
+``(model, effort)``. It shows the caller an estimate first and runs only when
+the caller approves it; a spend cap stops it before the next replay that would
+pass the cap; and its report — one row per candidate: gate pass rate, reviewer
+verdicts, cost and mean turns — is saved under ``<data dir>/calibration`` for
+``eng-crew calibrate run`` to print and the dashboard to show. It changes no
+stack, override or .env: the person picks the setup from the report.
+
 The builder and the repairer are parameters, so a test can stand them in and
 nothing here makes a paid call it did not ask for. The defaults are
 :func:`claude_builder`, the single-agent builder's prompt, and
@@ -49,6 +57,7 @@ effort.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -74,6 +83,9 @@ __all__ = [
     "BuildOutcome", "ReplayResult", "golden_set", "replay", "claude_builder",
     "RepairRequest", "claude_repairer", "repair_bound", "parse_pair",
     "TicketOutcome", "PairSummary", "compare",
+    "Candidate", "Estimate", "EstimateRow", "CandidateSummary", "CalibrationReport",
+    "parse_candidate", "default_candidates", "estimate", "per_replay_estimate",
+    "run_calibration", "reports_dir", "save_report", "list_reports", "format_table",
 ]
 
 #: The provider whose model list is read, and the stack providers that run its
@@ -759,3 +771,319 @@ def compare(pairs: Sequence[tuple[str, str]], golden: Sequence[GoldenTicket], *,
                 on_outcome(summary, outcome)
         summaries.append(summary)
     return summaries
+
+
+# ── Calibration runs ────────────────────────────────────────────────────────────
+#
+# A run replays every golden ticket with every candidate setup. It is paid
+# work, so it is gated twice: the caller sees an estimate and must approve it
+# before the first replay, and a spend cap stops it before the next replay
+# that would pass the cap. What it found is saved as a report — one row per
+# candidate — under <data dir>/calibration, which the dashboard reads. Nothing
+# here changes the stack, its overrides or a .env: the person picks the setup.
+
+#: How much more (or less) a replay costs at each effort than at medium. A
+#: rough guide for the estimate, not a price: what was really spent is what the
+#: cap counts.
+EFFORT_COST_FACTOR: dict[str, float] = {
+    "low": 0.6, "medium": 1.0, "high": 1.6, "xhigh": 2.2, "max": 3.0,
+}
+
+#: The model whose price ``calibration_replay_estimate_usd`` is quoted at.
+REFERENCE_MODEL = models.SONNET
+
+#: Verdict buckets a report counts. ``none`` is a replay with no verdict: the
+#: gate failed, the build changed nothing, the reviewer could not judge, or the
+#: replay could not run.
+VERDICTS = ("approve", "changes_requested", "none")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One setup a calibration measures: a model at an effort."""
+    model: str
+    effort: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.model}@{self.effort}"
+
+
+def parse_candidate(text: str) -> Candidate:
+    """``<model>@<effort>`` as a :class:`Candidate`. Raises ValueError."""
+    model, _, effort = str(text or "").strip().rpartition("@")
+    model, effort = model.strip(), effort.strip().lower()
+    if not model:
+        raise ValueError(f"candidate {text!r} has no model — write it as <model>@<effort>")
+    if effort not in models.EFFORTS:
+        raise ValueError(
+            f"candidate {text!r}: unknown effort {effort!r}; use one of "
+            f"{', '.join(models.EFFORTS)}")
+    return Candidate(model=model, effort=effort)
+
+
+def default_candidates(settings: Any = None) -> list[Candidate]:
+    """The active stack's builder at the default effort and at a careful one."""
+    model = str(_settings(settings).get_agent_config("single_agent").get("model") or models.SONNET)
+    return [Candidate(model, models.DEFAULT_EFFORT), Candidate(model, models.CAREFUL_EFFORT)]
+
+
+@dataclass
+class EstimateRow:
+    candidate: Candidate
+    replays: int
+    per_replay_usd: float
+
+    @property
+    def total_usd(self) -> float:
+        return self.replays * self.per_replay_usd
+
+
+@dataclass
+class Estimate:
+    """What a calibration run is expected to cost, before it runs."""
+    rows: list[EstimateRow]
+    golden: list[GoldenTicket]
+    cap_usd: float
+
+    @property
+    def replays(self) -> int:
+        return sum(r.replays for r in self.rows)
+
+    @property
+    def total_usd(self) -> float:
+        return sum(r.total_usd for r in self.rows)
+
+
+def per_replay_estimate(candidate: Candidate, settings: Any = None) -> float:
+    """The estimated cost of one replay with ``candidate``, in USD."""
+    cfg = _settings(settings)
+    base = float(getattr(cfg, "calibration_replay_estimate_usd", 2.0) or 0.0)
+    reference = models.price_for(REFERENCE_MODEL)["output"] or 1.0
+    ratio = models.price_for(candidate.model)["output"] / reference
+    return base * ratio * EFFORT_COST_FACTOR.get(candidate.effort, 1.0)
+
+
+def _cap(cap_usd: float | None, cfg: Any) -> float:
+    cap = float(cap_usd if cap_usd is not None
+                else getattr(cfg, "calibration_spend_cap_usd", 0.0) or 0.0)
+    if cap <= 0:
+        raise ValueError(f"a calibration needs a positive spend cap, not ${cap:.2f}")
+    return cap
+
+
+def estimate(golden: list[GoldenTicket], candidates: list[Candidate], *,
+             settings: Any = None, cap_usd: float | None = None) -> Estimate:
+    """The estimated cost of replaying ``golden`` with every candidate."""
+    cfg = _settings(settings)
+    return Estimate(
+        rows=[EstimateRow(c, len(golden), per_replay_estimate(c, cfg)) for c in candidates],
+        golden=list(golden),
+        cap_usd=_cap(cap_usd, cfg),
+    )
+
+
+@dataclass
+class CandidateSummary:
+    """One row of a report: how one candidate did across the golden set."""
+    model: str
+    effort: str
+    replays: int = 0
+    gate_passed: int = 0
+    total_cost_usd: float = 0.0
+    total_turns: int = 0
+    errors: int = 0
+    verdicts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(VERDICTS, 0))
+
+    @property
+    def pass_rate(self) -> float:
+        return self.gate_passed / self.replays if self.replays else 0.0
+
+    @property
+    def mean_turns(self) -> float:
+        return self.total_turns / self.replays if self.replays else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model, "effort": self.effort, "replays": self.replays,
+            "gate_passed": self.gate_passed, "pass_rate": self.pass_rate,
+            "verdicts": dict(self.verdicts), "total_cost_usd": self.total_cost_usd,
+            "mean_turns": self.mean_turns, "errors": self.errors,
+        }
+
+
+@dataclass
+class CalibrationReport:
+    id: str
+    created_at: str
+    stack: str
+    cap_usd: float
+    estimate_usd: float
+    spent_usd: float
+    candidates: list[CandidateSummary]
+    golden: list[GoldenTicket]
+    #: One dict per replay that ran, in order.
+    replays: list[dict[str, Any]] = field(default_factory=list)
+    #: Replays the cap stopped before they started.
+    skipped: int = 0
+    #: Why the run stopped early; empty when every replay ran.
+    stopped: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "created_at": self.created_at, "stack": self.stack,
+            "cap_usd": self.cap_usd, "estimate_usd": self.estimate_usd,
+            "spent_usd": self.spent_usd, "skipped": self.skipped, "stopped": self.stopped,
+            "golden": [{"ticket_id": g.ticket_id, "base_commit": g.base_commit}
+                       for g in self.golden],
+            "candidates": [c.as_dict() for c in self.candidates],
+            "replays": list(self.replays),
+        }
+
+
+def run_calibration(
+    golden: list[GoldenTicket],
+    candidates: list[Candidate],
+    *,
+    approve: Callable[[Estimate], bool],
+    settings: Any = None,
+    cap_usd: float | None = None,
+    builder: Builder | None = None,
+    replay_fn: Callable[..., ReplayResult] | None = None,
+    save: bool = True,
+) -> CalibrationReport | None:
+    """Replay every golden ticket with every candidate, after approval.
+
+    ``approve`` is shown the :class:`Estimate` before anything runs; unless it
+    returns True nothing is replayed, nothing is saved and None is returned.
+    The run stops before the next replay whose estimate would take the spend
+    past the cap (``cap_usd``, else ``calibration_spend_cap_usd``), and the
+    report says so. A replay that raises is recorded as an error, with no
+    verdict, and the rest still run. The report is saved unless ``save`` is
+    False. It changes no stack, override or .env.
+    """
+    cfg = _settings(settings)
+    if not golden:
+        raise ValueError("a calibration needs at least one golden ticket")
+    if not candidates:
+        raise ValueError("a calibration needs at least one candidate setup")
+    est = estimate(golden, candidates, settings=cfg, cap_usd=cap_usd)
+    if not approve(est):
+        return None
+
+    do_replay = replay_fn or replay
+    rows = {c: CandidateSummary(c.model, c.effort) for c in candidates}
+    per_replay = {r.candidate: r.per_replay_usd for r in est.rows}
+    plan = [(g, c) for g in golden for c in candidates]
+    spent = 0.0
+    done: list[dict[str, Any]] = []
+    stopped, skipped = "", 0
+
+    for index, (ticket, cand) in enumerate(plan):
+        if spent + per_replay[cand] > est.cap_usd:
+            skipped = len(plan) - index
+            stopped = (
+                f"Stopped at the spend cap of ${est.cap_usd:.2f}: ${spent:.2f} spent, and "
+                f"the next replay (#{ticket.ticket_id} with {cand.label}, est. "
+                f"${per_replay[cand]:.2f}) would pass it. {skipped} replay(s) did not run."
+            )
+            break
+        row = rows[cand]
+        row.replays += 1
+        entry: dict[str, Any] = {"ticket_id": ticket.ticket_id, "model": cand.model,
+                                 "effort": cand.effort}
+        try:
+            result = do_replay(ticket, cand.model, cand.effort, settings=cfg, builder=builder)
+        except Exception as exc:  # noqa: BLE001 — one replay's failure is a data point
+            log.warning("calibration replay of #%s with %s failed: %s",
+                        ticket.ticket_id, cand.label, exc)
+            row.errors += 1
+            row.verdicts["none"] += 1
+            entry.update(gate_passed=False, verdict=None, cost_usd=0.0, turns=0,
+                         error=str(exc) or type(exc).__name__)
+            done.append(entry)
+            continue
+        cost = float(result.cost_usd or 0.0)
+        spent += cost
+        row.total_cost_usd += cost
+        row.total_turns += int(result.turns or 0)
+        row.gate_passed += int(bool(result.gate_passed))
+        row.verdicts[result.verdict if result.verdict in VERDICTS else "none"] += 1
+        entry.update(gate_passed=bool(result.gate_passed), gate_summary=result.gate_summary,
+                     verdict=result.verdict, verdict_reasons=result.verdict_reasons,
+                     cost_usd=cost, turns=int(result.turns or 0))
+        done.append(entry)
+
+    now = datetime.now().astimezone()
+    report = CalibrationReport(
+        id=now.strftime("%Y%m%dT%H%M%S%f"),
+        created_at=now.isoformat(timespec="seconds"),
+        stack=str(getattr(cfg, "stack", "") or ""),
+        cap_usd=est.cap_usd, estimate_usd=est.total_usd, spent_usd=spent,
+        candidates=[rows[c] for c in candidates], golden=list(golden),
+        replays=done, skipped=skipped, stopped=stopped,
+    )
+    if save:
+        save_report(report, cfg)
+    return report
+
+
+# --- saved reports ----------------------------------------------------------
+
+def reports_dir(settings: Any = None) -> Path:
+    """Where reports are kept: ``<data dir>/calibration``."""
+    if settings is not None:
+        return Path(settings.data_dir) / "calibration"
+    from . import config
+
+    return Path(config.DATA_DIR) / "calibration"
+
+
+def save_report(report: CalibrationReport, settings: Any = None) -> Path:
+    folder = reports_dir(settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"calibration-{report.id}.json"
+    path.write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
+    return path
+
+
+def list_reports(settings: Any = None) -> list[dict[str, Any]]:
+    """Every saved report, newest first. An unreadable file is skipped."""
+    folder = reports_dir(settings)
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in folder.glob("calibration-*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            log.warning("skipping unreadable calibration report %s: %s", path, exc)
+            continue
+        if isinstance(data, dict) and isinstance(data.get("candidates"), list):
+            found.append(data)
+    return sorted(found, key=lambda r: str(r.get("id", "")), reverse=True)
+
+
+# --- the table --------------------------------------------------------------
+
+def _verdict_text(verdicts: dict[str, int]) -> str:
+    return (f"{verdicts.get('approve', 0)} approved, "
+            f"{verdicts.get('changes_requested', 0)} changes, "
+            f"{verdicts.get('none', 0)} none")
+
+
+def format_table(report: CalibrationReport) -> str:
+    """The report as a plain-text table, one row per candidate."""
+    head = ("Model", "Effort", "Gate pass", "Verdicts", "Cost", "Mean turns")
+    body = [
+        (c.model, c.effort, f"{c.gate_passed}/{c.replays} ({c.pass_rate:.0%})",
+         _verdict_text(c.verdicts), f"${c.total_cost_usd:.2f}", f"{c.mean_turns:.1f}")
+        for c in report.candidates
+    ]
+    widths = [max(len(row[i]) for row in (head, *body)) for i in range(len(head))]
+
+    def line(cells: tuple[str, ...]) -> str:
+        return "  ".join(cell.ljust(w) for cell, w in zip(cells, widths)).rstrip()
+
+    rule = "  ".join("-" * w for w in widths)
+    return "\n".join([line(head), rule, *(line(r) for r in body)])

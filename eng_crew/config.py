@@ -239,6 +239,14 @@ class Settings(BaseSettings):
     # replay's own model and effort. Unset: the same bound a real build gets
     # (verification_max_fix_attempts). 0: one shot, no repair pass.
     calibration_max_repair_passes: int | None = None
+    # `eng-crew calibrate run` stops before the next replay that would take its
+    # spend past this (overridable with --cap). It must be positive: a
+    # calibration with no cap is not offered.
+    calibration_spend_cap_usd: float = 25.0
+    # What one replay is estimated to cost on Sonnet at medium effort — build
+    # and review together. The estimate shown before approval scales this by
+    # each candidate model's price and effort.
+    calibration_replay_estimate_usd: float = 2.0
 
     # --- Ticket queue ---
     # There are no sprints: tickets form one continuous queue, and this is the
