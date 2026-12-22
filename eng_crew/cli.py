@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -199,6 +200,61 @@ def plans(
     console.print(table)
 
 
+def _say_ticket(ticket_id: int) -> None:
+    """Head a command's output with which ticket it is, in a person's words."""
+    from eng_crew import tracker
+
+    found = tracker.get_backlog_item(ticket_id)
+    if found:
+        console.print(f"ticket {ticket_id}: {_name_and_summary(found)}")
+
+
+def _name_and_summary(ticket: dict[str, Any]) -> str:
+    """A ticket's name, with its summary under it, safe to print as rich markup."""
+    from eng_crew import tickets
+
+    text = escape(tickets.display_name(ticket)[:60])
+    summary = tickets.display_summary(ticket)
+    if summary:
+        text += f"\n[dim]{escape(summary)}[/dim]"
+    return text
+
+
+@app.command()
+def show(
+    ticket_id: int = typer.Argument(..., help="Ticket ID (see `eng-crew queue`)."),
+    prompt: bool = typer.Option(False, "--prompt", help="Also show the agent prompt."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show one ticket: name, summary and checks. Builds nothing."""
+    cfg = load_settings(env_file)
+    from eng_crew import budget as budget_mod
+    from eng_crew import tickets, tracker
+
+    found = tracker.get_backlog_item(ticket_id)
+    if not found:
+        console.print(f"[red]no ticket {ticket_id}[/red]")
+        raise typer.Exit(1)
+
+    def say(text: str, style: str | None = None) -> None:
+        console.print(text, style=style, markup=False, highlight=False, soft_wrap=True)
+
+    spend = budget_mod.annotate(found, cfg)
+    say(f"#{ticket_id} {tickets.display_name(found)}", "bold")
+    say(f"{found.get('status') or tickets.BACKLOG} · {tickets.area_of(found)} · "
+        f"${spend['spent_usd']:.2f}/${spend['budget_usd']:.2f}", "dim")
+    summary = tickets.display_summary(found)
+    if summary:
+        say(summary)
+    say("")
+    criteria = tickets.criteria_of(found)
+    say(f"{tickets.CRITERIA_HEADING}\n{criteria}" if criteria
+        else "No acceptance criteria.")
+    if prompt:
+        say("")
+        say(f"Agent prompt:\n{str(found.get('description') or '').strip() or '(none)'}")
+
+
 @app.command()
 def queue(
     project_path: Path = typer.Argument(
@@ -228,7 +284,7 @@ def queue(
     table.add_column("Pri")
     table.add_column("Status")
     table.add_column("Area")
-    table.add_column("Title")
+    table.add_column("Ticket")
     table.add_column("AC", justify="center")
     table.add_column("Spend")
     table.add_column("Depends on")
@@ -242,7 +298,7 @@ def queue(
             deps = f"[red]blocked by {tickets.describe_prerequisites(unmet)}[/red]"
         table.add_row(
             str(t["id"]), str(t.get("priority", "")), str(t.get("status", "")),
-            tickets.area_of(t), str(t.get("title", ""))[:60],
+            tickets.area_of(t), _name_and_summary(t),
             "yes" if (t.get("acceptance_criteria") or "").strip() else "[red]no[/red]",
             f"[red]{money}[/red]" if spend["budget_exhausted"] else money,
             deps,
@@ -289,10 +345,13 @@ def roadmap(
                     card["unmet_prerequisites"]
                 )
             console.print(
-                f"  #{card['id']} {card['title'][:60]} "
+                f"  #{card['id']} {escape(card['display_name'][:60])} "
                 f"[dim]{card['status']}[/dim] "
                 f"[{colours[card['state']]}]{state}[/]"
             )
+            summary = tickets.display_summary(card)
+            if summary:
+                console.print(f"      [dim]{escape(summary)}[/dim]")
 
 
 @app.command()
@@ -492,6 +551,7 @@ def retry(
     cfg = load_settings(env_file)
     outcome = retry_mod.retry(ticket_id, "cli", force=force, build=build, settings=cfg)
     found = outcome.check
+    _say_ticket(ticket_id)
     if found.cause:
         console.print(f"last failure: {found.cause}")
     if found.budget_usd or found.spent_usd:
@@ -628,6 +688,7 @@ def ticket(
     from eng_crew import tracker as _tracker
     from eng_crew.run import run_ticket
 
+    _say_ticket(ticket_id)
     try:
         run_ticket(
             ticket_id,

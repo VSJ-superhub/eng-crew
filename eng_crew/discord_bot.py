@@ -118,6 +118,8 @@ from .tracker_views import (  # noqa: F401  (re-exported: /backlog, /ticket, /ro
     render_backlog,
     render_roadmap,
     render_ticket,
+    run_line,
+    summary_line,
 )
 
 load_env_into_environ()
@@ -198,6 +200,21 @@ def _unknown_project(key: str, projects: dict) -> str:
 _QUEUE_ROWS = 20
 
 
+def _chunks(text: str, size: int) -> list[str]:
+    """``text`` in parts of ``size`` at most, cut between lines where it can be.
+
+    Discord refuses or cuts a long message, and a reply must not lose its end.
+    """
+    parts: list[str] = []
+    while len(text) > size:
+        cut = text.rfind("\n", 1, size + 1)
+        if cut < 0:
+            cut = size
+        parts.append(text[:cut])
+        text = text[cut:].removeprefix("\n")
+    return [*parts, text]
+
+
 def queue_lines(cfg: dict, settings=None) -> list[str]:
     """A project's queue as Discord lines — the data `eng-crew queue` prints."""
     from . import budget as budget_mod
@@ -222,8 +239,8 @@ def queue_lines(cfg: dict, settings=None) -> list[str]:
         criteria = "AC ✅" if (ticket.get("acceptance_criteria") or "").strip() else "AC ❌"
         lines.append(
             f"`#{ticket['id']}` p{ticket.get('priority', '')} · "
-            f"**{ticket.get('status', '')}** · {str(ticket.get('title', ''))[:60]} · "
-            f"{criteria} · {money}{_depends(ticket)}"
+            f"**{ticket.get('status', '')}** · {tickets.display_name(ticket)[:60]} · "
+            f"{criteria} · {money}{_depends(ticket)}{summary_line(ticket)}"
         )
     if len(rows) > _QUEUE_ROWS:
         lines.append(f"_…and {len(rows) - _QUEUE_ROWS} more — see the dashboard._")
@@ -441,14 +458,17 @@ def retry_preview(ticket_id: int, force: bool = False, build: bool = False,
                   settings: Any = None) -> tuple[bool, str]:
     """(may the button be offered, what to show) for `/retry <ticket_id>`."""
     from . import retry as retry_mod
+    from . import tickets, tracker
     from .notify import defang  # ticket and note text: no @everyone from a card
 
     found = retry_mod.check(ticket_id, settings)
     if found.error:
         return False, f"❌ {found.error}"
 
+    ticket = tracker.get_backlog_item(ticket_id) or {}
     lines = [
-        f"🔁 **Retry #{ticket_id}** — {defang(found.title[:120])}",
+        f"🔁 **Retry #{ticket_id}** — {defang(tickets.display_name(ticket)[:120])}"
+        f"{defang(summary_line(ticket, '', 200))}",
         f"**Last failure:** {defang(found.cause[:600])}",
         f"**Spend:** ${found.spent_usd:.2f} of a ${found.budget_usd:.2f} budget "
         f"(${max(0.0, found.remaining_usd):.2f} left)",
@@ -628,6 +648,13 @@ def accept_proposal(cfg: dict, proposal: dict) -> str:
         f"📋 Filed ticket **#{ticket.get('id', result['ticket_id'])}** in the "
         f"{cfg.get('name') or 'project'} backlog: {tickets_mod.display_name(ticket)}",
     ]
+    summary = tickets_mod.display_summary(ticket)
+    if summary:
+        lines.append(summary)
+    criteria = tickets_mod.criteria_of(ticket)
+    if criteria:
+        # Cut so the line that says what to do next still fits in the message.
+        lines.append(f"**Acceptance criteria**\n{criteria[:1200]}")
     if result["needs_acceptance_criteria"]:
         lines.append(f"⚠️ {result['warning']}")
     else:
@@ -652,7 +679,7 @@ class IdeateBuildView(discord.ui.View):
             message = await loop.run_in_executor(
                 bot.executor, accept_proposal, self._cfg, self._proposal
             )
-            await interaction.edit_original_response(content=message, view=self)
+            await interaction.edit_original_response(content=message[:2000], view=self)
             self.stop()
         except Exception as e:
             try:
@@ -667,11 +694,21 @@ class IdeateBuildView(discord.ui.View):
         await interaction.response.edit_message(content="Keep going — tell me more.", view=self)
         self.stop()
 
+    @discord.ui.button(label="🔍 Show agent prompt", style=discord.ButtonStyle.secondary)
+    async def show_prompt(self, interaction: discord.Interaction[Any],
+                          button: discord.ui.Button[IdeateBuildView]) -> None:
+        """What filing the card would give the builder. Only the asker sees it."""
+        prop = self._proposal
+        prompt = str(prop.get("request") or prop.get("description") or prop.get("title"))
+        first, *rest = _chunks(prompt, 1900)
+        await interaction.response.send_message(first, ephemeral=True)
+        for part in rest:
+            await interaction.followup.send(part, ephemeral=True)
+
 
 def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
-    desc = prop.get("description") or prop["title"]
-    if prop.get("summary"):
-        desc = f"**{prop['summary']}**\n\n{desc}"
+    """The card a person reads: name, summary, checks. Not the agent prompt."""
+    desc = f"**{prop.get('summary') or prop['title']}**"
     criteria = prop.get("acceptance_criteria") or []
     if criteria:
         desc += "\n\n**Acceptance criteria**\n" + "\n".join(f"• {c}" for c in criteria)
@@ -935,6 +972,8 @@ def ready_plan(projects: dict[str, Any], *, tickets: str = "", project: str = ""
 
 def render_ready_plan(plan: ReadyPlan) -> str:
     """The preview a `/ready` shows above its confirm button."""
+    from . import tickets as tickets_mod
+
     if plan.error:
         return plan.error
     lines: list[str] = []
@@ -942,8 +981,8 @@ def render_ready_plan(plan: ReadyPlan) -> str:
         lines.append(f"**{len(plan.approve)} ticket(s) to approve**, in build order:")
         for n, t in enumerate(plan.approve, 1):
             lines.append(
-                f"{n}. `#{t['id']}` {str(t.get('title') or '')[:60]} · "
-                f"${t['budget_usd']:,.2f}"
+                f"{n}. `#{t['id']}` {tickets_mod.display_name(t)[:60]} · "
+                f"${t['budget_usd']:,.2f}{summary_line(t)}"
             )
         lines.append(f"**Total budget: ${plan.total_usd:,.2f}**")
     else:
@@ -951,8 +990,9 @@ def render_ready_plan(plan: ReadyPlan) -> str:
     if plan.skipped:
         lines.append("\n**Skipped**")
         for t, reason in plan.skipped:
-            title = str(t.get("title") or "")[:50]
-            lines.append(f"• `#{t['id']}`{' ' + title if title else ''} — {reason}")
+            name = tickets_mod.display_name(t)[:50]
+            lines.append(f"• `#{t['id']}`{' ' + name if name else ''} — {reason}"
+                         f"{summary_line(t)}")
     for warning in plan.warnings:
         lines.append(f"\n⚠️ {warning}")
     if plan.large:
@@ -1175,6 +1215,15 @@ async def cmd_task(interaction: discord.Interaction, project: str, task: str):
     await _post_manager_reply(interaction.followup.send, cfg, reply)
 
 
+async def _send_view(interaction: discord.Interaction[Any], title: str, body: str) -> None:
+    """Post a view as embeds: the title on the first, the rest of the text after."""
+    for index, part in enumerate(_chunks(body, 4000)):
+        await interaction.followup.send(embed=discord.Embed(
+            title="" if index else title[:256], description=part,
+            color=discord.Color.blurple(),
+        ))
+
+
 @bot.tree.command(name="backlog", description="Show a project's ticket tracker")
 @app_commands.describe(
     project="Project alias (see /projects)",
@@ -1204,9 +1253,7 @@ async def cmd_backlog(interaction: discord.Interaction, project: str, status: st
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
         return
-    await interaction.followup.send(embed=discord.Embed(
-        title=title[:256], description=body[:4000], color=discord.Color.blurple(),
-    ))
+    await _send_view(interaction, title, body)
 
 
 @cmd_backlog.autocomplete("status")
@@ -1219,23 +1266,23 @@ async def _backlog_status_autocomplete(interaction: discord.Interaction, current
     ][:25]
 
 
-@bot.tree.command(name="ticket", description="Show one ticket in full")
-@app_commands.describe(id="Ticket ID (see /backlog)")
-async def cmd_ticket(interaction: discord.Interaction, id: int):
+@bot.tree.command(name="ticket", description="Show one ticket: name, summary and checks")
+@app_commands.describe(id="Ticket ID (see /backlog)",
+                       prompt="Also show the agent prompt")
+async def cmd_ticket(interaction: discord.Interaction, id: int, prompt: bool = False):
     await interaction.response.defer()
     loop = asyncio.get_running_loop()
     try:
-        view = await loop.run_in_executor(bot.executor, render_ticket, id)
+        view = await loop.run_in_executor(bot.executor, render_ticket, id, prompt)
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
         return
     if not view:
         await interaction.followup.send(f"❓ No ticket #{id}.")
         return
-    title, body = view
-    await interaction.followup.send(embed=discord.Embed(
-        title=title[:256], description=body[:4000], color=discord.Color.blurple(),
-    ))
+    await _send_view(interaction, *view)
+
+
 @bot.tree.command(name="roadmap", description="Show a project's roadmap, grouped by area")
 @app_commands.describe(project="Project alias (see /projects)")
 async def cmd_roadmap(interaction: discord.Interaction, project: str):
@@ -1380,12 +1427,16 @@ async def cmd_ready(interaction: discord.Interaction, tickets: str = "",
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
         return
-    body = render_ready_plan(plan)
-    embed = discord.Embed(
-        title=f"📋 {plan.title}"[:256], description=body[:4000],
-        color=discord.Color.orange() if plan.warnings or plan.large
-        else discord.Color.blurple(),
-    )
+    colour = (discord.Color.orange() if plan.warnings or plan.large
+              else discord.Color.blurple())
+    # A long plan takes several embeds; the total and the button go on the last.
+    *earlier, last = _chunks(render_ready_plan(plan), 4000)
+    title = f"📋 {plan.title}"[:256]
+    for part in earlier:
+        await interaction.followup.send(embed=discord.Embed(
+            title=title, description=part, color=colour))
+        title = ""
+    embed = discord.Embed(title=title, description=last, color=colour)
     if plan.error or not plan.approve:
         await interaction.followup.send(embed=embed)
         return
@@ -1416,9 +1467,7 @@ async def cmd_queue(interaction: discord.Interaction, project: str):
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return
-    body = "\n".join(lines)
-    await interaction.followup.send(body[:2000])
-    for chunk in [body[i:i + 1900] for i in range(2000, len(body), 1900)]:
+    for chunk in _chunks("\n".join(lines), 1900):
         await interaction.followup.send(chunk)
 
 
@@ -1638,7 +1687,7 @@ async def cmd_status(interaction: discord.Interaction):
     if active:
         lines.append("**Active:**")
         for r in active:
-            lines.append(f"  🔄 #{r['id']} · {(r.get('task_text') or '')[:60]}")
+            lines.append(f"  🔄 #{r['id']} · {run_line(r)}")
     if recent:
         lines.append("\n**Recent:**")
         for r in recent:
@@ -1646,8 +1695,11 @@ async def cmd_status(interaction: discord.Interaction):
                 "completed": "✅", "unverified": "⚠️", "failed": "❌",
                 "usage_limit": "⏸️",
             }.get(r.get("status"), "•")
-            lines.append(f"  {icon} #{r['id']} · {(r.get('task_text') or '')[:60]}")
-    await interaction.response.send_message("\n".join(lines) or "No runs yet.")
+            lines.append(f"  {icon} #{r['id']} · {run_line(r)}")
+    first, *rest = _chunks("\n".join(lines) or "No runs yet.", 1900)
+    await interaction.response.send_message(first)
+    for chunk in rest:
+        await interaction.followup.send(chunk)
 
 
 @bot.tree.command(name="projects", description="List configured project aliases")

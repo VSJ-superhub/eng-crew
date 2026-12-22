@@ -106,7 +106,8 @@ def _schema(name: str) -> dict[str, Any]:
 def test_the_three_tracker_tools_take_the_arguments_backlog_does() -> None:
     assert set(_schema("list_tickets")["properties"]) == {"project_path", "status", "limit"}
     assert set(_schema("list_tickets").get("required", [])) == {"project_path"}
-    assert set(_schema("show_ticket")["properties"]) == {"ticket_id"}
+    assert set(_schema("show_ticket")["properties"]) == {"ticket_id", "agent_prompt"}
+    assert set(_schema("show_ticket").get("required", [])) == {"ticket_id"}
     assert set(_schema("show_roadmap")["properties"]) >= {"project_path"}
     assert set(_schema("show_roadmap").get("required", [])) == {"project_path"}
 
