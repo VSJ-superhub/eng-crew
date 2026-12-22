@@ -31,6 +31,7 @@ logs/
 
 # Secrets
 .env
+.env.bak*
 .env.local
 *.pem
 *.key
