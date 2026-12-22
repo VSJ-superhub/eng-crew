@@ -175,9 +175,14 @@ def run_task(project_path: str, task: str, acceptance_criteria: str = "",
     Args:
         project_path:        Absolute path to the project root.
         task:                Natural-language description of what to build or fix.
-        acceptance_criteria: Optional; one observable condition per line. Leave it
-                             empty and the Manager drafts criteria from the task
-                             and the real codebase before anything is built.
+                             It is the agent prompt: use normal, exact technical
+                             language. eng-crew writes the ticket's plain name and
+                             summary from it.
+        acceptance_criteria: Optional; one observable condition per line, written
+                             in ASD-STE100 Simplified Technical English. They are
+                             stored as given. Leave it empty and the Manager drafts
+                             criteria from the task and the real codebase before
+                             anything is built.
         base_branch:         Optional branch to base the run's branch on, instead
                              of whatever the project checkout currently has checked
                              out. Pass a previous run's branch to stack work on it.

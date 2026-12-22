@@ -14,6 +14,9 @@ from eng_crew import prompts
 
 # Every skill an agent asks for by name, with the values it passes.
 AGENT_SKILLS = {
+    "plan-tickets": {"project_context": "CTX", "goal": "GOAL", "ticket_writing": "TW"},
+    "ticket-writing": {},
+    "describe-ticket": {"request": "REQ", "ticket_writing": "TW"},
     "architect-decompose": {"project_context": "CTX", "raw_task": "TASK"},
     "review-patch": {"description": "D", "target_files": "F", "patch": "P"},
     "simple-edit": {"task": "T"},

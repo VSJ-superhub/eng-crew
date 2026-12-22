@@ -31,7 +31,11 @@ Rules:
   "Engine", "Website", "Admin", "Infra"). List them in `areas`, and give every
   ticket an `area` from that list, spelled exactly as it appears there. Areas
   are the roadmap's columns: a new name per ticket makes the roadmap useless.
-- Write the description as the instruction the engineer will actually read.
+- Write the description as the instruction the engineer will actually read. It
+  is the agent prompt, so make it self-contained.
+- Give every ticket a `name` and a `summary`, as the ticket text rules say.
+
+{ticket_writing}
 
 Non-functional quality:
 - Write security acceptance criteria on every ticket whose requirement touches
@@ -71,6 +75,8 @@ Respond with ONLY valid JSON in this exact format — no prose, no markdown fenc
   "tickets": [
     {
       "title": "Short imperative summary",
+      "name": "6 words maximum",
+      "summary": "One sentence for a person.",
       "description": "What to build and where, in a couple of sentences.",
       "acceptance_criteria": "- the first checkable statement\n- the second",
       "type": "feature",

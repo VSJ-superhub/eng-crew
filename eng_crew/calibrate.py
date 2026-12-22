@@ -66,7 +66,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1016,7 +1016,7 @@ def run_calibration(
 
     now = datetime.now().astimezone()
     report = CalibrationReport(
-        id=now.strftime("%Y%m%dT%H%M%S%f"),
+        id=now.strftime(_REPORT_ID_FORMAT),
         created_at=now.isoformat(timespec="seconds"),
         stack=str(getattr(cfg, "stack", "") or ""),
         cap_usd=est.cap_usd, estimate_usd=est.total_usd, spent_usd=spent,
@@ -1030,6 +1030,8 @@ def run_calibration(
 
 # --- saved reports ----------------------------------------------------------
 
+_REPORT_ID_FORMAT = "%Y%m%dT%H%M%S%f"
+
 def reports_dir(settings: Any = None) -> Path:
     """Where reports are kept: ``<data dir>/calibration``."""
     if settings is not None:
@@ -1042,9 +1044,18 @@ def reports_dir(settings: Any = None) -> Path:
 def save_report(report: CalibrationReport, settings: Any = None) -> Path:
     folder = reports_dir(settings)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"calibration-{report.id}.json"
-    path.write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
-    return path
+    while True:
+        path = folder / f"calibration-{report.id}.json"
+        try:
+            # "x": never write over a saved report. A coarse clock (Windows)
+            # can give two runs the same timestamp.
+            with path.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(report.as_dict(), indent=2))
+            return path
+        except FileExistsError:
+            # One microsecond on, so the newer report still sorts first.
+            taken = datetime.strptime(report.id, _REPORT_ID_FORMAT)
+            report.id = (taken + timedelta(microseconds=1)).strftime(_REPORT_ID_FORMAT)
 
 
 def list_reports(settings: Any = None) -> list[dict[str, Any]]:

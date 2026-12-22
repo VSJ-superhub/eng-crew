@@ -130,14 +130,19 @@ def dispatch_task(
             )
         source = "manager"
     else:
+        # The caller's criteria stand as given. Only the name and summary are
+        # written here.
+        title = _title_of(task)
+        name, summary = manager.name_and_summary(title, str(task))
         proposal = {
-            "title": _title_of(task),
-            "description": str(task).strip(),
+            "title": title,
+            "name": name,
+            "summary": summary,
             "acceptance_criteria": criteria,
         }
 
     filed = manager.accept(
-        proposal,
+        {**proposal, "request": str(task)},
         path,
         actor="manager" if source == "manager" else actor,
         claude_md_path=str(proj / "CLAUDE.md"),

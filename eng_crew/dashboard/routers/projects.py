@@ -2,6 +2,7 @@ from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from typing import Optional, List, Dict
+import asyncio
 import os
 import sys
 import threading
@@ -51,9 +52,13 @@ class BacklogItemIn(BaseModel):
     # The roadmap column this ticket belongs to. Changing it later goes through
     # PUT /tickets/{id}/area, which records who did it.
     area: str = ""
+    name: str = ""
+    summary: str = ""
 
 class BacklogItemUpdate(BaseModel):
     title: Optional[str] = None
+    name: str | None = None
+    summary: str | None = None
     description: Optional[str] = None
     priority: Optional[int] = None
     acceptance_criteria: Optional[str] = None
@@ -114,16 +119,28 @@ async def api_backlog_create(item: BacklogItemIn):
     if project_id is None and item.project_path:
         p = get_project_by_path(item.project_path)
         if p: project_id = p["id"]
-    item_id = add_backlog_item(item.title, desc, item.project_path, item.claude_md_path,
-                               item.priority, project_id, item_type=item.item_type,
-                               acceptance_criteria=item.acceptance_criteria,
-                               area=item.area)
+    from ...manager import name_and_summary
+
+    # A model call, so keep the event loop free.
+    name, summary = await asyncio.to_thread(
+        name_and_summary, item.title, desc, item.name, item.summary
+    )
+    try:
+        item_id = add_backlog_item(item.title, desc, item.project_path, item.claude_md_path,
+                                   item.priority, project_id, item_type=item.item_type,
+                                   acceptance_criteria=item.acceptance_criteria,
+                                   area=item.area, name=name, summary=summary)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"id": item_id})
 
 @router.put("/backlog/{item_id}")
 async def api_backlog_update(item_id: int, item: BacklogItemUpdate):
     fields = {k: v for k, v in item.model_dump().items() if v is not None}
-    update_backlog_item(item_id, **fields)
+    try:
+        update_backlog_item(item_id, **fields)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"ok": True})
 
 @router.delete("/backlog/{item_id}")

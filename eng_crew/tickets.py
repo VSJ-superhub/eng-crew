@@ -91,6 +91,15 @@ UNASSIGNED = "Unassigned"
 #: How long an area label may be. It is a column heading, not a description.
 AREA_MAX_CHARS = 40
 
+#: A ticket's name is a handle a person can say; its summary, one sentence.
+NAME_MAX_WORDS = 6
+
+# Sentence punctuation with more text after it. A lower-case word after the stop
+# and the usual abbreviations do not start a new sentence.
+_SENTENCE_BREAK = re.compile(
+    r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)[.!?][\"')\]]*\s+(?=[^a-z\s])"
+)
+
 #: What a roadmap card says about a ticket, which is all four things worth
 #: knowing at a glance: it is finished, it can be picked up now, somebody (or
 #: some run) is holding it, or it waits on work that is unfinished.
@@ -225,11 +234,107 @@ def with_dependencies(ticket: dict) -> dict:
     unmet = unmet_prerequisites(ticket)
     return {
         **ticket,
+        "display_name": display_name(ticket),
         "depends_on": dependencies(ticket),
         "prerequisites": prerequisites(ticket),
         "unmet_prerequisites": unmet,
         "blocked": bool(unmet),
     }
+
+
+def normalize_name(raw: Any) -> str:
+    """How a ticket's name is stored: one line, "" for none.
+
+    Refused rather than cut when it is too long: a clipped name says something
+    its author did not.
+    """
+    words = str(raw or "").split()
+    if len(words) > NAME_MAX_WORDS:
+        raise ValueError(
+            f"a ticket name is {NAME_MAX_WORDS} words at most, not {len(words)}"
+        )
+    return " ".join(words)
+
+
+def normalize_summary(raw: Any) -> str:
+    """How a ticket's summary is stored: one sentence on one line, "" for none."""
+    text = " ".join(str(raw or "").split())
+    if _SENTENCE_BREAK.search(text):
+        raise ValueError("a ticket summary is one sentence")
+    return text
+
+
+#: A cut name does not end on one of these.
+_DANGLING = frozenset({
+    "a", "an", "the", "to", "of", "and", "or", "in", "on", "for", "with", "when",
+    "at", "by", "from", "that",
+})
+
+UNTITLED = "Untitled ticket"
+
+
+def _first_line(*texts: Any) -> str:
+    """The first line with words in it, from the first text that has one."""
+    for text in texts:
+        for line in str(text or "").splitlines():
+            words = " ".join(line.split()).lstrip("#*>- ")
+            if words:
+                return words
+    return ""
+
+
+def fallback_name(title: Any, description: Any = "") -> str:
+    """A name for a ticket nobody named: the first-line title, cut to size.
+
+    Never empty, so a ticket is never saved without a name.
+    """
+    words = _first_line(title, description).split()
+    if len(words) > NAME_MAX_WORDS:
+        words = words[:NAME_MAX_WORDS]
+        while len(words) > 1 and words[-1].lower().strip(",;:") in _DANGLING:
+            words.pop()
+    return " ".join(words).rstrip(",;:—- ") or UNTITLED
+
+
+def fallback_summary(title: Any, description: Any = "") -> str:
+    """A summary for a ticket nobody summarised: the title's first sentence."""
+    line = _first_line(title, description)
+    stop = _SENTENCE_BREAK.search(line)
+    if stop:
+        line = line[:stop.start()] + stop.group().rstrip()
+    return line or UNTITLED
+
+
+def model_name(raw: Any, title: Any, description: Any = "") -> str:
+    """The name a model wrote, or the fallback when it is empty or too long.
+
+    A person's over-long name is refused. A model's must not lose the ticket.
+    """
+    try:
+        name = normalize_name(raw)
+    except ValueError:
+        name = ""
+    return name or fallback_name(title, description)
+
+
+def model_summary(raw: Any, title: Any, description: Any = "") -> str:
+    """The summary a model wrote, or the fallback when it is not one sentence."""
+    try:
+        summary = normalize_summary(raw)
+    except ValueError:
+        summary = ""
+    return summary or fallback_summary(title, description)
+
+
+def display_name(ticket: dict[str, Any]) -> str:
+    """What a person is shown: the name, else the first-line title."""
+    return (str(ticket.get("name") or "").strip()
+            or str(ticket.get("title") or "").strip())
+
+
+def criteria_of(ticket: dict[str, Any]) -> str:
+    """The ticket's definition of done, as the builder and reviewer read it."""
+    return str(ticket.get("acceptance_criteria") or "").strip()
 
 
 def normalize_area(raw: Any) -> str:
@@ -637,13 +742,20 @@ def task_text(ticket: dict) -> str:
     """The build instruction for a ticket — what a run is actually asked to do.
 
     This is what replaced "Execute sprint N": the agent gets the ticket's own
-    title, description, and acceptance criteria, so it can tell when it is done.
+    name (or first-line title), summary, agent prompt (``description``) and
+    acceptance criteria, so it can tell when it is done.
     """
-    parts = [str(ticket.get("title") or "").strip()]
-    description = str(ticket.get("description") or "").strip()
-    if description and description != parts[0]:
-        parts.append(description)
-    criteria = str(ticket.get("acceptance_criteria") or "").strip()
+    heading = display_name(ticket)
+    title = str(ticket.get("title") or "").strip()
+    # A name cut from the title must not cost the builder the words left off.
+    if title and heading == fallback_name(title):
+        heading = title
+    parts = [heading]
+    for field in ("summary", "description"):
+        text = str(ticket.get(field) or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    criteria = criteria_of(ticket)
     if criteria:
         parts.append(f"{CRITERIA_HEADING}\n" + criteria)
     return "\n\n".join(p for p in parts if p)
@@ -781,6 +893,9 @@ def roadmap_card(ticket: dict) -> dict:
     return {
         "id": ticket.get("id"),
         "title": str(ticket.get("title") or ""),
+        "name": str(ticket.get("name") or ""),
+        "summary": str(ticket.get("summary") or ""),
+        "display_name": display_name(ticket),
         "status": ticket.get("status") or BACKLOG,
         "priority": ticket.get("priority"),
         "area": area_of(ticket),

@@ -288,6 +288,11 @@ def _init_db() -> None:
             CREATE TABLE IF NOT EXISTS backlog_items (
                 id                  INTEGER PRIMARY KEY AUTOINCREMENT,
                 title               TEXT NOT NULL,
+                -- What a person reads: a name of a few words and a one-sentence
+                -- summary. '' means none, and the title is shown instead.
+                name                TEXT DEFAULT '',
+                summary             TEXT DEFAULT '',
+                -- The agent prompt: the request as it was made.
                 description         TEXT NOT NULL,
                 project_path        TEXT NOT NULL,
                 claude_md_path      TEXT NOT NULL,
@@ -514,6 +519,11 @@ def _init_db() -> None:
             # existing ticket, which the roadmap reads as "Unassigned".
             if "area" not in bl_cols:
                 _alter(_mig, "ALTER TABLE backlog_items ADD COLUMN area TEXT DEFAULT ''")
+            # The user-facing name and summary. Empty for every existing ticket,
+            # which shows its title and builds as it did before.
+            for column in ("name", "summary"):
+                if column not in bl_cols:
+                    _alter(_mig, f"ALTER TABLE backlog_items ADD COLUMN {column} TEXT DEFAULT ''")
             # The branch a run produced. The retro reads a shipped ticket's
             # history back and wants to know which files its runs touched;
             # without the branch there is nothing to diff against.
@@ -1592,7 +1602,8 @@ def add_backlog_item(title: str, description: str, project_path: str,
                      project_id: int = None, item_type: str = 'feature',
                      acceptance_criteria: str = "", created_by: str = "user",
                      plan_id: int = None, budget_usd: float | None = None,
-                     depends_on=None, area: str = "") -> int:
+                     depends_on=None, area: str = "",
+                     name: str = "", summary: str = "") -> int:
     """Create a ticket. It starts in `backlog`; use tickets.move to advance it.
 
     ``budget_usd`` overrides the configured default spend authority for this one
@@ -1601,7 +1612,21 @@ def add_backlog_item(title: str, description: str, project_path: str,
     normalised here; :func:`eng_crew.tickets.set_dependencies` is the checked
     way to change them later.
     """
-    from .tickets import BACKLOG, encode_dependencies, normalize_area
+    from .tickets import (
+        BACKLOG,
+        encode_dependencies,
+        fallback_name,
+        fallback_summary,
+        normalize_area,
+        normalize_name,
+        normalize_summary,
+    )
+
+    # Before anything is written: a name or summary over its limit is refused.
+    name, summary = normalize_name(name), normalize_summary(summary)
+    # No ticket is saved without them, whichever path created it.
+    name = name or fallback_name(title, description)
+    summary = summary or fallback_summary(title, description)
 
     with _lock:
         with _connect() as con:
@@ -1613,11 +1638,11 @@ def add_backlog_item(title: str, description: str, project_path: str,
             cur = con.execute(
                 "INSERT INTO backlog_items (title, description, project_path, claude_md_path,"
                 " priority, project_id, type, status, acceptance_criteria, plan_id, budget_usd,"
-                " depends_on, area)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " depends_on, area, name, summary)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (title, description, project_path, claude_md_path, priority, project_id,
                  item_type, BACKLOG, acceptance_criteria, plan_id, budget_usd,
-                 encode_dependencies(depends_on), normalize_area(area)),
+                 encode_dependencies(depends_on), normalize_area(area), name, summary),
             )
             ticket_id = cur.lastrowid
             con.execute(
@@ -1910,8 +1935,34 @@ def list_backlog_items(status: str = None, project_path: str = None,
 def update_backlog_item(item_id: int, **fields: Any) -> None:
     if not fields:
         return
+    from .tickets import (
+        fallback_name,
+        fallback_summary,
+        normalize_name,
+        normalize_summary,
+    )
+
+    for column, normalize in (("name", normalize_name), ("summary", normalize_summary)):
+        if column in fields:
+            fields[column] = normalize(fields[column])
     with _lock:
         with _connect() as con:
+            row = con.execute(
+                "SELECT title, description, name, summary FROM backlog_items WHERE id=?",
+                (item_id,),
+            ).fetchone()
+            if row:
+                title = fields.get("title", row["title"])
+                description = fields.get("description", row["description"])
+                for column, fallback in (("name", fallback_name),
+                                         ("summary", fallback_summary)):
+                    # An emptied field is filled again. One that was taken from
+                    # the old title follows the new one.
+                    emptied = column in fields and not fields[column]
+                    follows = (column not in fields and "title" in fields
+                               and row[column] == fallback(row["title"], row["description"]))
+                    if emptied or follows:
+                        fields[column] = fallback(title, description)
             set_clause = ", ".join(f"{k}=?" for k in fields)
             con.execute(f"UPDATE backlog_items SET {set_clause} WHERE id=?", [*fields.values(), item_id])
 

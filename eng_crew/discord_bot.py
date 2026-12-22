@@ -620,12 +620,13 @@ def accept_proposal(cfg: dict, proposal: dict) -> str:
     ready and a silently un-approvable ticket is how work disappears.
     """
     from . import manager
+    from . import tickets as tickets_mod
 
     result = manager.accept(proposal, cfg["path"])
     ticket = result["ticket"]
     lines = [
         f"📋 Filed ticket **#{ticket.get('id', result['ticket_id'])}** in the "
-        f"{cfg.get('name') or 'project'} backlog: {ticket.get('title', '')}",
+        f"{cfg.get('name') or 'project'} backlog: {tickets_mod.display_name(ticket)}",
     ]
     if result["needs_acceptance_criteria"]:
         lines.append(f"⚠️ {result['warning']}")
@@ -669,6 +670,8 @@ class IdeateBuildView(discord.ui.View):
 
 def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
     desc = prop.get("description") or prop["title"]
+    if prop.get("summary"):
+        desc = f"**{prop['summary']}**\n\n{desc}"
     criteria = prop.get("acceptance_criteria") or []
     if criteria:
         desc += "\n\n**Acceptance criteria**\n" + "\n".join(f"• {c}" for c in criteria)
@@ -679,7 +682,7 @@ def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
     if prop.get("rationale"):
         desc += f"\n\n*{prop['rationale']}*"
     embed = discord.Embed(
-        title=f"📋 Ticket: {prop['title']}"[:256],
+        title=f"📋 Ticket: {prop.get('name') or prop['title']}"[:256],
         description=desc[:4000],
         color=discord.Color.purple(),
     )
@@ -702,7 +705,8 @@ async def _post_manager_reply(send: Any, cfg: dict[str, Any], reply: Any) -> Non
         await send(embed=_proposal_embed(prop), view=IdeateBuildView(cfg, prop))
 
 
-async def _handle_directive(message: Any, cfg: dict[str, Any], task: str) -> None:
+async def _handle_directive(message: Any, cfg: dict[str, Any], task: str,
+                            request: str = "") -> None:
     """A directive goes to the Manager first. Read-only: it can only show a card."""
     from . import dispatch as _orient
     from . import manager
@@ -718,6 +722,9 @@ async def _handle_directive(message: Any, cfg: dict[str, Any], task: str) -> Non
         except Exception as e:
             await message.reply(f"❌ Manager error: {e}")
             return
+    if request and reply.proposal:
+        # ``task`` lost the project alias and the line breaks on the way here.
+        reply.proposal["request"] = request
     await _post_manager_reply(message.channel.send, cfg, reply)
 
 
@@ -1135,7 +1142,7 @@ class EngCrewBot(discord.Client):
             return
         # The Manager decides what the directive needs. It can show a ticket
         # card; nothing on this path can start a build.
-        await _handle_directive(message, projects[matched], task)
+        await _handle_directive(message, projects[matched], task, request=content)
 
 
 bot = EngCrewBot()
