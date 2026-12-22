@@ -21,37 +21,53 @@ function linkFor(item: WaitingItem): string {
   return `/projects/${item.project_id}/tasks?ticket=${item.ticket_id}`
 }
 
+function WaitingItems({ items }: { items: WaitingItem[] }) {
+  return (
+    <ul className='divide-y divide-white/5 overflow-hidden rounded-xl border border-amber-500/20 bg-[#161927] shadow-md shadow-black/20'>
+      {items.map(item => (
+        <li key={`${item.kind}-${item.ticket_id}-${item.run_id}`}>
+          <Link to={linkFor(item)}
+            className='flex flex-col gap-1 px-4 py-3 transition-colors hover:bg-white/5 active:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-300 sm:flex-row sm:items-center sm:gap-4'>
+            <span className={'w-fit shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold sm:w-28 sm:text-center ' + KIND[item.kind].tone}>
+              {KIND[item.kind].label}
+            </span>
+            <span className='min-w-0 flex-1'>
+              <span className='block truncate text-sm font-medium text-white'>{item.name}</span>
+              <span className='block break-words text-xs text-[#94a3b8]'>{item.reason}</span>
+            </span>
+            <span className='shrink-0 text-xs text-[#94a3b8]'>{item.project_name}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function WaitingList({ waiting }: { waiting: WaitingItem[] }) {
+  const recent = waiting.filter(i => !i.older)
+  const older = waiting.filter(i => i.older)
   return (
     <section aria-labelledby='waiting-heading' className='space-y-3'>
       <h2 id='waiting-heading' className='flex items-center gap-2 text-lg font-semibold text-white'>
         Waiting on you
-        {waiting.length > 0 && (
+        {recent.length > 0 && (
           <span className='rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-black tabular-nums'>
-            {waiting.length}
+            {recent.length}
           </span>
         )}
       </h2>
-      {waiting.length === 0 ? (
-        <p className='text-sm text-[#94a3b8]'>Nothing is waiting on you.</p>
+      {recent.length === 0 ? (
+        <p className='text-sm text-[#94a3b8]'>{older.length === 0 ? 'Nothing is waiting on you.' : 'Nothing new is waiting on you.'}</p>
       ) : (
-        <ul className='divide-y divide-white/5 overflow-hidden rounded-xl border border-amber-500/20 bg-[#161927] shadow-md shadow-black/20'>
-          {waiting.map(item => (
-            <li key={`${item.kind}-${item.ticket_id}-${item.run_id}`}>
-              <Link to={linkFor(item)}
-                className='flex flex-col gap-1 px-4 py-3 transition-colors hover:bg-white/5 active:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-300 sm:flex-row sm:items-center sm:gap-4'>
-                <span className={'w-fit shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold sm:w-28 sm:text-center ' + KIND[item.kind].tone}>
-                  {KIND[item.kind].label}
-                </span>
-                <span className='min-w-0 flex-1'>
-                  <span className='block truncate text-sm font-medium text-white'>{item.name}</span>
-                  <span className='block break-words text-xs text-[#94a3b8]'>{item.reason}</span>
-                </span>
-                <span className='shrink-0 text-xs text-[#94a3b8]'>{item.project_name}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <WaitingItems items={recent} />
+      )}
+      {older.length > 0 && (
+        <details>
+          <summary className='w-fit cursor-pointer select-none rounded px-1 text-sm font-medium text-[#94a3b8] transition-colors hover:text-white active:text-violet-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+            Older than 7 days ({older.length})
+          </summary>
+          <div className='mt-3'><WaitingItems items={older} /></div>
+        </details>
       )}
     </section>
   )

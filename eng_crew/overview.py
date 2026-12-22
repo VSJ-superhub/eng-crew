@@ -9,6 +9,7 @@ Discord or the CLI.
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,6 +17,20 @@ from . import autopilot, budget, resolve, retry, review, tickets, tracker, triag
 
 #: A project with nothing building and no activity for this long is "quiet".
 QUIET_AFTER = timedelta(days=7)
+
+#: A ticket that has waited longer than this goes to the closed "Older" list, so
+#: what is new is not lost among builds that failed months ago.
+OLDER_AFTER = timedelta(days=7)
+
+#: What each of the verification gate's checks looks for, in plain words.
+_CHECKS = {
+    "pytest": "tests", "npm test": "tests", "cargo test": "tests", "go test": "tests",
+    "ruff": "lint check", "eslint": "lint check", "npm run lint": "lint check",
+    "cargo clippy": "lint check",
+    "mypy": "type check", "tsc": "type check", "npm run typecheck": "type check",
+    "npm run build": "project build",
+}
+_GATE_CHECKS = re.compile(r"\[VERIFICATION FAILED\] FAILED \((?P<names>[^)]*)\)")
 
 #: Run statuses that hold a run until a person answers, and what to say.
 _RUN_WAITS = {
@@ -33,6 +48,35 @@ def plain_name(ticket: dict[str, Any]) -> str:
 def _short(text: str, limit: int = 160) -> str:
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+
+
+def plain_failure(line: str) -> str:
+    """A failed build's recorded line, in words for the person who must act.
+
+    A line with no plain form is shown as it was recorded.
+    """
+    line = " ".join(str(line or "").split())
+    if "[TEST LOCK]" in line:
+        return "The repair changed tests that it must not change."
+    if "[UNTESTED]" in line:
+        return "The build added no tests for its checks."
+    if "[RED]" in line:
+        return "The new tests pass without the change, so they prove nothing."
+    if re.search(r"\bhit your .*limit", line, re.IGNORECASE):
+        return "The build stopped at the Claude usage limit."
+    found = _GATE_CHECKS.search(line)
+    if found:
+        names = [n.strip() for n in re.split(r"[;,]", found["names"]) if n.strip()]
+        cut = "truncated output" in names
+        failed = list(dict.fromkeys(
+            _CHECKS.get(n, n) for n in names if n != "truncated output"))
+        if failed:
+            listed = " and ".join(filter(None, [", ".join(failed[:-1]), failed[-1]]))
+            text = f"The {listed} failed."
+            return text + " The agent also stopped before it finished." if cut else text
+    if "truncated before completion" in line:
+        return "The agent stopped before it finished."
+    return line
 
 
 def _review_reason(ticket_id: int) -> str:
@@ -59,7 +103,8 @@ def waiting_reason(ticket: dict[str, Any]) -> tuple[str, str] | None:
         return None
     if tickets.replaced_by(ticket_id) or resolve.resolving(ticket_id):
         return None
-    if status == tickets.REJECTED and retry.rejected_by_person(ticket_id):
+    if status == tickets.REJECTED and (
+            retry.rejected_by_person(ticket_id) or retry.closed_by_person(ticket_id)):
         return None
 
     failure = triage.failure_kind(ticket_id)
@@ -78,8 +123,17 @@ def waiting_reason(ticket: dict[str, Any]) -> tuple[str, str] | None:
     if failure == "run_failed" and status not in (tickets.BACKLOG, tickets.READY):
         run = tracker.get_ticket_run(ticket_id)
         if run:
-            return "failed", _short("build failed — " + retry.failure_of(run))
+            return "failed", _short(plain_failure(retry.failure_of(run)))
     return None
+
+
+def _waiting_since(ticket: dict[str, Any]) -> datetime | None:
+    """When something last happened to a ticket."""
+    events = tickets.events(int(ticket["id"]))
+    stamps = [e.get("created_at") for e in events] or [ticket.get("created_at")]
+    parsed = [tracker._parse_ts(s) for s in stamps]
+    return max((p if p.tzinfo else p.replace(tzinfo=UTC) for p in parsed if p),
+               default=None)
 
 
 def next_startable(project_path: str) -> dict[str, Any] | None:
@@ -115,6 +169,8 @@ def _card(project: dict[str, Any], rows: list[dict[str, Any]],
             "in_progress": counts[tickets.IN_PROGRESS],
             "done": sum(counts[s] for s in tickets.MET),
         },
+        # Backlog tickets a person could approve now, by /ready's own checks.
+        "to_approve": sum(not tickets.approval_skip(t) for t in rows),
         "next": _ref(upcoming) if upcoming else None,
         "autopilot": {
             "enabled": switch["enabled"],
@@ -141,6 +197,7 @@ def _waiting_runs(by_path: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 "project_id": project.get("id"),
                 "project_name": project.get("name") or "",
                 "reason": reason,
+                "older": False,     # it holds a live run, whatever its age
             })
     return items
 
@@ -148,13 +205,12 @@ def _waiting_runs(by_path: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def overview(now: datetime | None = None) -> dict[str, Any]:
     """What waits on a person, and a status card for every project.
 
-    Projects with the most recent activity come first.
+    What waits is newest first, and projects with the most recent activity.
     """
     now = now or datetime.now(UTC)
     projects = tracker.list_projects(active_only=False)
     by_path = {tracker.project_path_key(p["project_path"]): p for p in projects}
-    # A plan or a question holds a live run, so it goes first.
-    waiting = _waiting_runs(by_path)
+    dated: list[tuple[datetime, dict[str, Any]]] = []
     seen: set[int] = set()
     cards = []
     for project in projects:
@@ -165,7 +221,8 @@ def overview(now: datetime | None = None) -> dict[str, Any]:
             seen.add(ticket["id"])
             needs = waiting_reason(ticket)
             if needs:
-                waiting.append({
+                since = _waiting_since(ticket) or datetime.min.replace(tzinfo=UTC)
+                dated.append((since, {
                     "kind": needs[0],
                     "ticket_id": ticket["id"],
                     "run_id": None,
@@ -173,8 +230,12 @@ def overview(now: datetime | None = None) -> dict[str, Any]:
                     "project_id": project["id"],
                     "project_name": project.get("name") or "",
                     "reason": needs[1],
-                })
+                    "older": now - since > OLDER_AFTER,
+                }))
         cards.append(_card(project, rows, now))
+    dated.sort(key=lambda pair: pair[0], reverse=True)
+    # A plan or a question holds a live run, so it goes first.
+    waiting = _waiting_runs(by_path) + [item for _, item in dated]
     cards.sort(key=lambda c: c["name"].lower())
     cards.sort(key=lambda c: c["last_activity"] or "", reverse=True)
     return {"waiting": waiting, "projects": cards}

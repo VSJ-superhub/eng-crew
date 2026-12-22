@@ -148,6 +148,24 @@ def rejected_by_person(ticket_id: int) -> bool:
     return _by_a_person(_rejection(tickets.events(ticket_id)))
 
 
+def closed_by_person(ticket_id: int) -> bool:
+    """True when a person closed a rejected ticket with a "Closed…" note.
+
+    A failed run leaves its ticket in ``rejected``, and there is no status for
+    "and nobody is going to retry it", so the note is what says so.
+    """
+    from . import tickets
+
+    for event in reversed(tickets.events(ticket_id)):
+        if event.get("from_status") != event.get("to_status"):
+            return False        # moved since any earlier note
+        actor = (event.get("actor") or "system").strip().lower()
+        if (actor not in tickets.ROBOTS
+                and (event.get("note") or "").lstrip().lower().startswith("closed")):
+            return True
+    return False
+
+
 def check(ticket_id: int, settings: Any = None) -> Check:
     """Read whether a rejected ticket may go back to ``ready``, and why not."""
     from . import budget as budget_mod

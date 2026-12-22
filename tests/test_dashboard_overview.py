@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from eng_crew import autopilot, basing, budget, tickets, tracker
+from eng_crew import autopilot, basing, budget, overview, tickets, tracker
 from eng_crew.providers.base import LLMResult
 
 FRONTEND = Path(__file__).resolve().parents[1] / "eng_crew/dashboard/frontend/src"
@@ -152,8 +152,62 @@ def test_the_list_says_so_when_nothing_is_waiting(
 
     assert _overview(client)["waiting"] == []
     page = _source("pages/Dashboard.tsx")
-    assert "waiting.length === 0" in page
+    assert "recent.length === 0" in page
     assert "Nothing is waiting on you." in page
+
+
+def test_an_old_ticket_goes_to_the_closed_older_list_newest_first(
+    client: TestClient, db: Path,
+) -> None:
+    _, path = _project(db, "Alpha")
+    old = _failed(path, "Failed long ago")
+    _backdate(old, "2020-01-01T00:00:00Z")
+    new = _failed(path, "Failed today")
+
+    assert [(i["ticket_id"], i["older"]) for i in _overview(client)["waiting"]] == [
+        (new, False), (old, True)]
+    page = _source("pages/Dashboard.tsx")
+    assert "Older than 7 days ({older.length})" in page
+    assert "Nothing new is waiting on you." in page
+
+
+def test_a_ticket_a_person_closed_does_not_wait(client: TestClient, db: Path) -> None:
+    _, path = _project(db, "Alpha")
+    closed = _failed(path, "Closed one")
+    tickets.note(closed, "alex", "Closed: no code change needed.")
+    robot = _failed(path, "Robot note")
+    tickets.note(robot, "autopilot", "closed the queue")
+    again = _failed(path, "Failed again")
+    tickets.note(again, "alex", "Closed: not now")
+    tickets.move(again, tickets.READY, "alex")
+    tickets.move(again, tickets.IN_PROGRESS, "alex")
+    run_id = tracker.create_run("task", path, ticket_id=again)
+    tracker.finish_run(run_id, status="failed", final_summary="it broke")
+    tickets.move(again, tickets.REJECTED, "alex", f"run {run_id} finished as failed")
+
+    assert {i["ticket_id"] for i in _overview(client)["waiting"]} == {robot, again}
+
+
+@pytest.mark.parametrize(("line", "plain"), [
+    ("[VERIFICATION FAILED] FAILED (ruff)", "The lint check failed."),
+    ("[VERIFICATION FAILED] FAILED (truncated output; pytest, mypy, ruff)",
+     "The tests, type check and lint check failed. "
+     "The agent also stopped before it finished."),
+    ("[VERIFICATION FAILED] FAILED (some tool)", "The some tool failed."),
+    ("[VERIFICATION FAILED] FAILED — agent output was truncated before completion",
+     "The agent stopped before it finished."),
+    ("[RED] FAILED (red phase) — new tests pass without the change",
+     "The new tests pass without the change, so they prove nothing."),
+    ("[UNTESTED] FAILED (untested) — the run added no tests",
+     "The build added no tests for its checks."),
+    ("[TEST LOCK] FAILED (test lock) — test files rewritten during repair: a.py",
+     "The repair changed tests that it must not change."),
+    ("You've hit your 5-hour limit · resets 6pm (America/Chicago)",
+     "The build stopped at the Claude usage limit."),
+    ("Something else broke", "Something else broke"),
+])
+def test_a_failure_is_said_in_plain_words(line: str, plain: str) -> None:
+    assert overview.plain_failure(line) == plain
 
 
 # ── Project cards ────────────────────────────────────────────────────────────
@@ -181,10 +235,17 @@ def test_each_project_card_shows_the_project_status(
     autopilot.set_enabled(path, True, "alex")
     assert _card(client, project_id)["autopilot"]["enabled"] is True
 
+    # "Unfinished one" is the only backlog ticket; one with no criteria, or
+    # replaced by another, is not one a person can approve.
+    assert card["to_approve"] == 1
+    tracker.add_backlog_item("Vague.", "Vague.", path, "", name="Vague", summary="Vague.")
+    tickets.mark_replaced(_ticket(path, "Doubled"), next_up, "alex", duplicate=True)
+    assert _card(client, project_id)["to_approve"] == 1
+
     source = _source("components/ProjectCard.tsx")
     for wanted in ("to={`/projects/${project.id}/tasks`}", "project.building",
                    "counts.ready", "counts.in_progress", "counts.done",
-                   "project.next", "autopilot.enabled", "last_activity"):
+                   "project.next", "project.to_approve", "autopilot.enabled", "last_activity"):
         assert wanted in source
 
 

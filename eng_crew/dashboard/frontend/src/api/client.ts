@@ -111,12 +111,16 @@ export interface WaitingItem {
   project_id: number | null
   project_name: string
   reason: string
+  /** Waiting for more than 7 days. */
+  older: boolean
 }
 export interface ProjectOverview {
   id: number
   name: string
   building: OverviewTicket[]
   counts: { ready: number; in_progress: number; done: number }
+  /** Backlog tickets that a person can approve now. */
+  to_approve: number
   next: OverviewTicket | null
   autopilot: { enabled: boolean; paused_until_text: string }
   last_activity: string | null

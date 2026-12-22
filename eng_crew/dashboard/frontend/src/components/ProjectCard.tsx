@@ -68,7 +68,12 @@ export default function ProjectCard({ project }: { project: ProjectOverview }) {
         <p className='text-[11px] font-semibold uppercase tracking-wider text-[#94a3b8]'>Next to start</p>
         {project.next
           ? <p className='mt-0.5 truncate text-sm text-[#e2e8f0]'>{project.next.name}</p>
-          : <p className='mt-0.5 text-sm text-[#94a3b8]'>No ticket can start.</p>}
+          : <p className='mt-0.5 text-sm text-[#94a3b8]'>No ticket is ready.</p>}
+        {project.to_approve > 0 && (
+          <p className='mt-1 text-xs font-medium text-amber-300'>
+            {project.to_approve === 1 ? '1 ticket needs' : `${project.to_approve} tickets need`} your approval
+          </p>
+        )}
       </div>
 
       <p className='mt-auto text-xs text-[#94a3b8]'
