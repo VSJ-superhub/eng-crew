@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Run } from '../api/client'
+import { Run, runSeconds } from '../api/client'
 
 interface Props { active: Run[]; recent: Run[] }
 
@@ -25,13 +25,13 @@ function statusBadge(status: string) {
   return <span className={'px-2 py-0.5 rounded text-xs font-medium ' + cls}>{label}</span>
 }
 
-function fmtDuration(secs?: number): string {
+export function fmtDuration(secs?: number): string {
   if (!secs) return 'n/a'
-  if (secs < 60) return Math.round(secs) + 's'
-  return Math.floor(secs / 60) + 'm ' + Math.round(secs % 60) + 's'
+  const whole = Math.round(secs)
+  return whole < 60 ? whole + 's' : Math.floor(whole / 60) + 'm ' + (whole % 60) + 's'
 }
 
-function fmtCost(cost?: number): string {
+function fmtCost(cost?: number | null): string {
   if (cost == null || cost === 0) return 'n/a'
   return '$' + Number(cost).toFixed(4)
 }
@@ -84,7 +84,7 @@ export default function RunsTable({ active, recent }: Props) {
                     </div>
                     <div className='text-right shrink-0 space-y-1'>
                       {statusBadge(r.status)}
-                      <div className='text-xs text-[#94a3b8]'>{fmtCost(r.running_cost ?? r.cost_usd)}</div>
+                      <div className='text-xs text-[#94a3b8]'>{fmtCost(r.running_cost ?? r.total_cost_usd)}</div>
                     </div>
                   </div>
                   <div className='mt-3 flex items-center gap-3'>
@@ -133,8 +133,8 @@ export default function RunsTable({ active, recent }: Props) {
                     </Link>
                   </td>
                   <td className='py-2.5 pr-3 text-[#94a3b8] text-xs'>{projectName(r.project_path)}</td>
-                  <td className='py-2.5 pr-3 text-right text-[#94a3b8] text-xs'>{fmtDuration(r.duration_secs)}</td>
-                  <td className='py-2.5 text-right text-[#94a3b8] text-xs'>{fmtCost(r.cost_usd)}</td>
+                  <td className='py-2.5 pr-3 text-right text-[#94a3b8] text-xs'>{fmtDuration(runSeconds(r))}</td>
+                  <td className='py-2.5 text-right text-[#94a3b8] text-xs'>{fmtCost(r.total_cost_usd)}</td>
                 </tr>
               ))}
             </tbody>

@@ -9,11 +9,11 @@ export class ApiError extends Error {
   }
 }
 
-export interface Run { id: number; task_text: string; status: string; started_at: string; ended_at?: string; duration_secs?: number; subtask_count?: number; cost_usd?: number; project_path?: string; git_branch?: string; total_subtasks?: number; done_subtasks?: number; current_agent?: string; current_subtask_idx?: number; current_subtask_desc?: string; running_cost?: number }
+export interface Run { id: number; task_text: string; status: string; started_at: string; finished_at?: string | null; subtask_count?: number; total_cost_usd?: number | null; project_path?: string; git_branch?: string; total_subtasks?: number; done_subtasks?: number; current_agent?: string; current_subtask_idx?: number; current_subtask_desc?: string; running_cost?: number }
 export interface RunEvent { id: number; event_type: string; agent: string; message: string; created_at: string; cost_usd?: number; tokens_used?: number; model?: string; preprocessor_details?: Record<string, unknown> }
 export interface CostByAgentEntry { cost_usd: number; input_tokens: number; output_tokens: number; efficiency: number | string }
 export interface SubtaskPlan { id: string; description: string; agent_type: string; target_files: string[]; status?: string; review_passed?: boolean; diff?: string }
-export interface RunDetail { id: number; task_text: string; status: string; started_at: string; ended_at?: string; duration_secs?: number; cost_usd?: number; project_path?: string; git_branch?: string; base_branch?: string; base_reason?: string; final_summary?: string }
+export interface RunDetail { id: number; task_text: string; status: string; started_at: string; finished_at?: string | null; total_cost_usd?: number | null; project_path?: string; git_branch?: string; base_branch?: string; base_reason?: string; final_summary?: string }
 
 export interface Clarification {
   subtask_id: string
@@ -88,6 +88,13 @@ export interface Project { id: number; name: string; project_path: string; claud
 export interface FsEntry { name: string; path: string }
 export interface FsBrowseResult { current: string; parent?: string; dirs: FsEntry[]; files?: (FsEntry & { steering: boolean })[] }
 export interface ProjectScanResult { name: string; tech_stack: string[]; claude_md_path: string; has_claude_md: boolean; test_command: string; is_git_repo: boolean; default_branch: string }
+
+/** How long a finished run took, in seconds. */
+export function runSeconds(run: { started_at: string; finished_at?: string | null }): number | undefined {
+  if (!run.finished_at) return undefined
+  const secs = (Date.parse(run.finished_at) - Date.parse(run.started_at)) / 1000
+  return secs >= 0 ? secs : undefined
+}
 
 async function api<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json', ...opts?.headers }, ...opts })

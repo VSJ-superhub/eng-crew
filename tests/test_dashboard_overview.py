@@ -331,6 +331,26 @@ def test_activity_has_the_runs_and_approval_stays_on_the_first_page(
     assert "to: '/activity'" in _source("components/Layout.tsx")
 
 
+def test_the_run_pages_read_the_duration_and_cost_the_server_sends(
+    client: TestClient, db: Path,
+) -> None:
+    _, path = _project(db, "Alpha")
+    run_id = tracker.create_run("a task", path)
+    tracker.finish_run(run_id, status="completed")
+
+    [listed] = client.get("/api/status").json()["recent_runs"]
+    shown = client.get(f"/api/run/{run_id}").json()["run"]
+    for run in (listed, shown):
+        assert run["finished_at"]
+        assert {"started_at", "total_cost_usd"} <= set(run)
+        assert not {"duration_secs", "cost_usd"} & set(run)
+
+    for relative in ("components/RunsTable.tsx", "pages/RunDetail.tsx"):
+        source = _source(relative)
+        assert "runSeconds(" in source and ".total_cost_usd" in source
+        assert "duration_secs" not in source
+
+
 # ── Live, and finished ───────────────────────────────────────────────────────
 
 def test_one_request_serves_all_projects_and_the_page_keeps_reading_it(

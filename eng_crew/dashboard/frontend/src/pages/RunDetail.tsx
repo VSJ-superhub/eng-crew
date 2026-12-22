@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { getRunDetail, retrySubtask, retryRun, cancelRun, pauseRun, resumeRun, respondClarification } from '../api/client'
+import { getRunDetail, runSeconds, retrySubtask, retryRun, cancelRun, pauseRun, resumeRun, respondClarification } from '../api/client'
 import type { RunDetail, RunEvent, SubtaskPlan, CostByAgentEntry, RunDetailResponse, ToolCallEvent, NarrationEvent, StageEvent } from '../api/client'
 import OutputViewer from '../components/OutputViewer'
+import { fmtDuration } from '../components/RunsTable'
 
 // A run is over when it reaches one of these. "unverified" belongs here or the
 // page keeps an SSE stream open against a run that will never emit again. So
@@ -549,7 +550,7 @@ export default function RunDetail() {
   if (!detail) return <div className='flex items-center justify-center h-64 text-gray-400'>Run not found.</div>
 
   const { run, events = [], plan = [], cost_by_agent = {}, tool_calls = [], narration = [], stage_events = [] } = detail
-  const durationSec = run.duration_secs ? Math.round(run.duration_secs) : null
+  const seconds = runSeconds(run)
   const isTerminal = TERMINAL_STATUSES.includes(run.status)
 
   const currentAgent = events.length > 0 ? events[events.length - 1].agent : null;
@@ -639,11 +640,11 @@ export default function RunDetail() {
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Duration</p>
-            <p className='text-sm text-gray-300'>{durationSec ? `${durationSec}s` : '—'}</p>
+            <p className='text-sm text-gray-300'>{seconds ? fmtDuration(seconds) : '—'}</p>
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Cost</p>
-            <p className='text-sm text-violet-400 font-mono'>${Number(run.cost_usd || 0).toFixed(4)}</p>
+            <p className='text-sm text-violet-400 font-mono'>${Number(run.total_cost_usd || 0).toFixed(4)}</p>
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Branch</p>
