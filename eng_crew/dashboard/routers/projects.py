@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from typing import Optional, List, Dict
+from typing import Any, Optional, List, Dict
 import os
 import sys
 import threading
@@ -33,6 +33,9 @@ from ...tracker import (
     create_project_plan,
     get_active_plan,
     get_active_runs_for_project,
+    get_run_events,
+    get_ticket_runs,
+    ticket_spend,
 )
 
 router = APIRouter(prefix="/api", tags=["projects"])
@@ -158,7 +161,8 @@ async def api_ticket_get(ticket_id: int):
     # What this ticket waits on, and whether any of it is still unfinished: a
     # blocked ticket cannot be built, so the page has to say so rather than
     # offering a button that will be refused.
-    annotated = tickets.with_dependencies(ticket)
+    annotated = {**tickets.with_dependencies(ticket),
+                 "details_open": tickets.details_open(ticket)}
     return JSONResponse({
         "ticket": annotated,
         "blocked": annotated["blocked"],
@@ -179,6 +183,41 @@ async def api_ticket_get(ticket_id: int):
         "waiting_on": review.waiting_on_person(ticket_id),
         "allowed_transitions": sorted(tickets.allowed_transitions(ticket["status"])),
     })
+
+@router.get("/tickets/{ticket_id}/technical")
+async def api_ticket_technical(ticket_id: int) -> JSONResponse:
+    """What the card's "Technical details" section shows: the request as it was
+    made, the prompt a build is handed, and each run with its models and cost.
+
+    Read only when the section is opened, so the queue does not carry every
+    ticket's prompt and run history on each poll.
+    """
+    ticket = get_backlog_item(ticket_id)
+    if not ticket:
+        return JSONResponse({"error": "not found"}, status_code=404)
+
+    def run_fields(run: Dict[str, Any]) -> Dict[str, Any]:
+        calls = get_run_events(run["id"])
+        return {
+            "id": run["id"],
+            "status": run.get("status") or "",
+            "started_at": run.get("started_at"),
+            "finished_at": run.get("finished_at"),
+            # Whichever is larger, as the ticket's spend is counted: a review is
+            # charged after the run's total was written.
+            "cost_usd": max(float(run.get("total_cost_usd") or 0.0),
+                            sum(float(c.get("cost_usd") or 0.0) for c in calls)),
+            "models": list(dict.fromkeys(c["model"] for c in calls if c.get("model"))),
+        }
+
+    return JSONResponse({
+        "original_request": ticket.get("description") or "",
+        "agent_prompt": tickets.task_text(ticket),
+        # Newest first: the last build is the one being asked about.
+        "runs": [run_fields(r) for r in reversed(get_ticket_runs(ticket_id))],
+        "spent_usd": ticket_spend(ticket_id),
+    })
+
 
 @router.get("/tickets/{ticket_id}/events")
 async def api_ticket_events(ticket_id: int):
@@ -400,6 +439,9 @@ async def api_project_queue(project_id: int):
     all_tickets = [
         {
             **tickets.with_dependencies(budget.annotate(t)),
+            # A failed build or requested changes: the card starts with its
+            # technical details open.
+            "details_open": tickets.details_open(t),
             # In review with no verdict yet, so the card can offer to run it.
             "awaiting_review": t["status"] == tickets.IN_REVIEW
             and review.awaiting_review(t["id"]) is not None,

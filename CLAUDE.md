@@ -30,6 +30,13 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   first-line title (`tickets.display_name`). The builder's task is the name (or
   title), summary, agent prompt and criteria (`tickets.task_text`). The builder
   and the reviewer read the same criteria (`tickets.criteria_of`).
+- The dashboard's ticket card is plain: name, status and summary always, the
+  "Done when" checks when it is opened, and the agent prompt, original request,
+  runs, models, cost and history under "Technical details"
+  (`components/TechnicalDetails.tsx`, read on demand from
+  `GET /api/tickets/<id>/technical`). The section is closed unless
+  `tickets.details_open`: the last build failed, or its review asked for
+  changes.
 - There are no sprints. Tickets form one continuous queue ordered by priority,
   bounded by a WIP limit (`ENG_CREW_WIP_LIMIT`, default 3) on how many are in
   flight (in_progress/in_review/in_qa) per project.

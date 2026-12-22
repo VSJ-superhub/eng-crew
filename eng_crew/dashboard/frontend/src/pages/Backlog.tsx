@@ -189,7 +189,7 @@ export default function Backlog() {
                     <span className={'px-1.5 py-0.5 rounded text-[10px] font-medium ' + typeMeta.cls}>
                       {typeMeta.label}
                     </span>
-                    <p className='text-sm text-white font-medium'>{item.title}</p>
+                    <p className='text-sm text-white font-medium'>{item.display_name || item.title}</p>
                     {(item.depends_on?.length ?? 0) > 0 && (
                       <span className={'px-1.5 py-0.5 rounded text-[10px] font-medium ' +
                         (item.blocked ? 'bg-amber-500/20 text-amber-300' : 'bg-white/5 text-gray-400')}>
@@ -199,6 +199,7 @@ export default function Backlog() {
                       </span>
                     )}
                   </div>
+                  {item.summary && <p className='text-xs text-gray-400 mt-0.5 break-words'>{item.summary}</p>}
                   <p className='text-xs text-gray-500 mt-0.5'>
                     {projectName(item)
                       ? <span className='text-violet-400'>{projectName(item)}</span>
