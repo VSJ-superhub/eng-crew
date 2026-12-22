@@ -144,6 +144,8 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CONSOLE_EFFORT` | `medium` | The `--effort` level of a Console session |
 | `ENG_CREW_CONSOLE_ENG_CREW_MCP` | `false` | Give the Console (and no other agent) eng-crew's own MCP server: file and build tickets and manage services from the chat. A call that starts, stops or spends always asks, and the Console may not stop the dashboard |
 | `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
+| `ENG_CREW_CALIBRATION_SPEND_CAP_USD` | `25.00` | `eng-crew calibrate run` stops before the next replay that would pass this (`--cap` overrides) |
+| `ENG_CREW_CALIBRATION_REPLAY_ESTIMATE_USD` | `2.00` | Estimated cost of one replay on Sonnet at medium effort; the pre-approval estimate scales it per model and effort |
 
 ## Tickets
 

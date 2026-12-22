@@ -14,6 +14,9 @@ const NAV = [
   { to: '/health', label: 'Health', exact: false },
   { to: '/intake', label: 'Intake', exact: false },
   { to: '/stacks', label: 'Stack', exact: false },
+  // Desktop sidebar only: the phone's bottom bar is already full. On a phone
+  // the page is reached from the Stack page's link.
+  { to: '/calibration', label: 'Calibration', exact: false, mobile: false },
 ]
 
 const STACK_COLORS: Record<string, string> = {
@@ -115,7 +118,7 @@ export default function Layout() {
 
         {/* Bottom nav — mobile only */}
         <nav className="sm:hidden fixed bottom-0 left-0 right-0 bg-[#161927] border-t border-[#2d3748] flex z-50">
-          {NAV.map(({ to, label, exact }) => (
+          {NAV.filter(item => item.mobile !== false).map(({ to, label, exact }) => (
             <NavLink
               key={to}
               to={to}

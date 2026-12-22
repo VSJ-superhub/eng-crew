@@ -403,3 +403,36 @@ def test_an_unquoted_numeric_sha_in_a_file_is_a_clear_error(tmp_path: Path) -> N
     path.write_text("- ticket_id: 7\n  base_commit: 0123456\n", encoding="utf-8")
     with pytest.raises(calibrate.GoldenSetError, match="quoted string"):
         calibrate.golden_set(Settings(calibration_golden_set=str(path)))
+
+
+# --- a whole calibration run, against the real repository -------------------
+
+def test_a_calibration_run_replays_each_candidate_and_leaves_the_project_alone(
+        golden: calibrate.GoldenTicket,
+        repo: tuple[Path, str],
+        cfg: Settings,
+        reviewer: dict[str, Any],
+) -> None:
+    """Every candidate replays the golden ticket at its base commit; main never
+    moves, and no worktree or branch is left once the run is over."""
+    root, base = repo
+    before = snapshot(root)
+    seen: list[dict[str, Any]] = []
+
+    report = calibrate.run_calibration(
+        [golden],
+        [calibrate.Candidate(models.HAIKU, "low"), calibrate.Candidate(models.SONNET, "high")],
+        approve=lambda est: True, settings=cfg, cap_usd=50.0,
+        builder=fake_builder(GOOD, seen=seen),
+    )
+
+    assert report is not None
+    assert [(s["request"].model, s["request"].effort) for s in seen] == [
+        (models.HAIKU, "low"), (models.SONNET, "high")]
+    assert all(s["head"] == base for s in seen)
+    assert all(row.gate_passed == 1 and row.verdicts["approve"] == 1
+               for row in report.candidates)
+    assert snapshot(root) == before
+    assert not any(Path(s["request"].worktree).exists() for s in seen)
+    assert not [b for b in branches(root) if b.startswith(calibrate.BRANCH_PREFIX)]
+    assert status_of(golden.ticket_id) == "backlog"

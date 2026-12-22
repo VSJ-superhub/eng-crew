@@ -12,6 +12,7 @@ import Stacks from './pages/Stacks'
 import Review from './pages/Review'
 import Health from './pages/Health'
 import Console from './pages/Console'
+import Calibration from './pages/Calibration'
 
 interface ErrorBoundaryState {
   hasError: boolean
@@ -70,6 +71,7 @@ export default function App() {
             <Route path='review' element={<Review />} />
             <Route path='health' element={<Health />} />
             <Route path='console' element={<Console />} />
+            <Route path='calibration' element={<Calibration />} />
           </Route>
         </Routes>
       </BrowserRouter>

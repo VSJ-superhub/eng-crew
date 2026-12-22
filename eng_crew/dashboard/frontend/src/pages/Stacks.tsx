@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getStacks, setStack, setAgentOverrides } from '../api/client';
 import type { StacksResponse } from '../api/client';
 
@@ -104,7 +105,13 @@ export default function Stacks() {
 
   return (
     <div className='max-w-2xl mx-auto space-y-6'>
-      <h1 className='text-lg font-semibold text-white'>LLM Stack</h1>
+      <div className='flex flex-wrap items-baseline justify-between gap-2'>
+        <h1 className='text-lg font-semibold text-white'>LLM Stack</h1>
+        <Link to='/calibration'
+          className='text-xs font-medium text-[#a78bfa] hover:text-violet-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 rounded'>
+          Compare setups in Calibration →
+        </Link>
+      </div>
 
       {/* Preset cards */}
       <div className='grid grid-cols-2 sm:grid-cols-3 gap-3'>

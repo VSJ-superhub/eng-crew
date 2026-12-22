@@ -757,10 +757,22 @@ def prune_worktrees(
 
 
 calibrate_app = typer.Typer(
-    help="Check the model stack against what the provider offers. Read-only.",
-    no_args_is_help=True,
+    help=("Check the model stack against what the provider offers, and compare "
+          "candidate (model, effort) setups on shipped tickets. Never changes the "
+          "stack or .env."),
+    invoke_without_command=True,
 )
 app.add_typer(calibrate_app, name="calibrate")
+
+
+@calibrate_app.callback()
+def calibrate_main(
+    ctx: typer.Context,
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """With no subcommand: the same report as `eng-crew calibrate models`."""
+    if ctx.invoked_subcommand is None:
+        _print_model_report(env_file)
 
 
 @calibrate_app.command("models")
@@ -771,6 +783,10 @@ def calibrate_models(
 
     Read-only: it never changes the stack, its overrides or a .env.
     """
+    _print_model_report(env_file)
+
+
+def _print_model_report(env_file: Path | None) -> None:
     from eng_crew import calibrate
 
     settings = calibrate.load_settings(env_file)
@@ -812,6 +828,77 @@ def calibrate_models(
         )
     else:
         console.print("[green]No model is newer than the active stack's models.[/green]")
+
+
+@calibrate_app.command("run")
+def calibrate_run(
+    candidate: list[str] = typer.Option(
+        None, "--candidate", "-c",
+        help="A setup to measure, as <model>@<effort>. Repeat for more. "
+             "Default: the stack's builder at medium and high effort."),
+    cap: float | None = typer.Option(
+        None, "--cap", help="Spend cap in USD (default: ENG_CREW_CALIBRATION_SPEND_CAP_USD)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Approve the estimate without asking."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Replay the golden set with each candidate setup and report how each did.
+
+    Shows the estimated cost first and replays only after you approve it. A
+    spend cap stops the run before the next replay that would pass it. The
+    report is saved for the dashboard. It never changes the stack or .env.
+    """
+    from eng_crew import calibrate
+
+    settings = calibrate.load_settings(env_file)
+    try:
+        golden = calibrate.golden_set(settings)
+        candidates = ([calibrate.parse_candidate(c) for c in candidate] if candidate
+                      else calibrate.default_candidates(settings))
+        calibrate.estimate(golden, candidates, settings=settings, cap_usd=cap)
+    except (calibrate.GoldenSetError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]", soft_wrap=True, highlight=False)
+        raise typer.Exit(1)
+
+    def approve(est: calibrate.Estimate) -> bool:
+        console.print(
+            f"[bold]Calibration plan[/bold]: {len(est.golden)} golden ticket(s) × "
+            f"{len(est.rows)} candidate(s) = {est.replays} replay(s)",
+            soft_wrap=True, highlight=False)
+        width = max(len(r.candidate.label) for r in est.rows)
+        for r in est.rows:
+            console.print(
+                f"  {r.candidate.label:<{width}}  {r.replays} × ${r.per_replay_usd:.2f}"
+                f" = ${r.total_usd:.2f}", soft_wrap=True, highlight=False)
+        console.print(
+            f"[bold]Estimated cost: ${est.total_usd:.2f}[/bold] "
+            f"(spend cap ${est.cap_usd:.2f})", soft_wrap=True, highlight=False)
+        if est.total_usd > est.cap_usd:
+            console.print("[yellow]The estimate is above the cap: the cap will stop "
+                          "the run before every replay is done.[/yellow]", soft_wrap=True)
+        if yes:
+            return True
+        return typer.confirm("Run these replays?", default=False)
+
+    report = calibrate.run_calibration(golden, candidates, approve=approve,
+                                       settings=settings, cap_usd=cap)
+    if report is None:
+        console.print("Nothing was replayed and nothing was spent.")
+        return
+
+    console.print()
+    console.print(calibrate.format_table(report), soft_wrap=True, highlight=False,
+                  markup=False)
+    console.print(f"Spent ${report.spent_usd:.2f} of the ${report.cap_usd:.2f} cap.",
+                  highlight=False)
+    if report.stopped:
+        console.print(f"[yellow]{report.stopped}[/yellow]", soft_wrap=True, highlight=False)
+    errors = [r for r in report.replays if r.get("error")]
+    for r in errors:
+        console.print(f"[red]#{r['ticket_id']} with {r['model']}@{r['effort']} could not "
+                      f"run: {r['error']}[/red]", soft_wrap=True, highlight=False)
+    console.print("The report is saved and shown on the dashboard's Calibration page. "
+                  "The stack is unchanged: pick a setup and set it yourself.",
+                  soft_wrap=True)
 
 
 def main() -> None:

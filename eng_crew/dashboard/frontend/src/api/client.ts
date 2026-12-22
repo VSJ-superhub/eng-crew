@@ -110,6 +110,33 @@ export function setStack(stack: string): Promise<{ ok: boolean; stack: string }>
 export function setAgentOverrides(overrides: Record<string, { provider: string; model: string }>): Promise<{ ok: boolean }> { return post('/api/session/agent-overrides', { overrides }) }
 export function getRunDetail(id: number): Promise<RunDetailResponse> { return api('/api/run/' + id) }
 export function getHealthMetrics(): Promise<HealthMetrics> { return api('/api/health/metrics') }
+
+/** One candidate setup's row in a calibration report (`eng-crew calibrate run`). */
+export interface CalibrationCandidate {
+  model: string
+  effort: string
+  replays: number
+  gate_passed: number
+  pass_rate: number
+  verdicts: { approve: number; changes_requested: number; none: number }
+  total_cost_usd: number
+  mean_turns: number
+  errors: number
+}
+export interface CalibrationReport {
+  id: string
+  created_at: string
+  stack: string
+  cap_usd: number
+  estimate_usd: number
+  spent_usd: number
+  skipped: number
+  stopped: string
+  golden: { ticket_id: number; base_commit: string }[]
+  candidates: CalibrationCandidate[]
+}
+/** Saved calibration reports, newest first. Read-only. */
+export function getCalibrationReports(): Promise<{ reports: CalibrationReport[] }> { return api('/api/calibration/reports') }
 export function getAwaitingApproval(): Promise<number[]> { return api('/api/runs/awaiting-approval') }
 export function approveRun(id: number, p: { approved: boolean; feedback?: string; selected_task_ids?: string[]; task_comments?: Record<string,string> }): Promise<{ ok: boolean }> { return post('/api/runs/' + id + '/approve', p) }
 export interface SubtaskReview { id: number; run_id: number; subtask_id: string; description: string; agent_type: string; target_files: string; exec_summary: string; tests_passed: number; status: string; created_at: string }
