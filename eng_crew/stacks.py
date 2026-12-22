@@ -15,7 +15,7 @@ STACKS: dict[str, dict[str, Any]] = {
         "architect":       {"provider": "anthropic",  "model": models.SONNET},
         "coder":           {"provider": "anthropic",  "model": models.SONNET},
         "reviewer":        {"provider": "anthropic",  "model": models.SONNET},
-        "ticket_reviewer":  {"provider": "anthropic",  "model": models.HAIKU},
+        "ticket_reviewer":  {"provider": "anthropic",  "model": models.SONNET},
         "executor":        {"provider": "claude_cli", "model": models.SONNET},
         "simple_executor": {"provider": "claude_cli", "model": models.HAIKU},
         "single_agent":    {"provider": "claude_cli", "model": models.OPUS},
