@@ -40,6 +40,7 @@ import json
 import logging
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -57,6 +58,10 @@ WRITER_PROVIDER = "claude_cli"
 WRITER_MODEL = models.HAIKU
 WRITER_EFFORT = "low"
 _WRITER_MAX_REQUEST_CHARS = 6000
+# What one naming call costs beyond its prompt, for the estimate shown before a
+# backfill: the Claude CLI's own context, and the reply. Both set on the high side.
+_WRITER_OVERHEAD_TOKENS = 20_000
+_WRITER_REPLY_TOKENS = 500
 # The manager writes the acceptance criteria a build is later judged against,
 # so it is worth thinking about.
 MANAGER_EFFORT = models.CAREFUL_EFFORT
@@ -533,23 +538,39 @@ def draft_ticket(task: str, project_path: str = ".", project_context: str = "") 
     return proposal
 
 
-def describe_ticket(request: str) -> dict[str, str]:
+def _naming_request(title: str, description: str) -> str:
+    """The text a ticket is named from, without saying the title twice."""
+    if description.strip().startswith(title.strip()):
+        return description
+    return f"{title}\n\n{description}"
+
+
+def _describe_prompt(request: str) -> str:
+    """The naming prompt for a request, or "" when there is nothing to describe."""
+    text = str(request or "").strip()[:_WRITER_MAX_REQUEST_CHARS]
+    if not text:
+        return ""
+    return prompts.render(
+        "describe-ticket", request=text,
+        ticket_writing=prompts.render("ticket-writing"),
+    )
+
+
+def describe_ticket(request: str,
+                    on_cost: Callable[[float], None] | None = None) -> dict[str, str]:
     """The name and summary of a ticket that no drafting model wrote.
 
     One cheap call with no tools and no MCP servers: the request is text to
     describe, not to act on. Returns {} when no usable answer came back — the
     caller then falls back to the title, so the ticket is still filed.
+    ``on_cost`` is told what the call cost.
     """
     from .agents.base import BaseAgent
     from .review import SANDBOX_KWARGS
 
-    text = str(request or "").strip()[:_WRITER_MAX_REQUEST_CHARS]
-    if not text:
+    prompt = _describe_prompt(request)
+    if not prompt:
         return {}
-    prompt = prompts.render(
-        "describe-ticket", request=text,
-        ticket_writing=prompts.render("ticket-writing"),
-    )
     try:
         result = BaseAgent().call(
             prompt, role="manager",
@@ -558,6 +579,8 @@ def describe_ticket(request: str) -> dict[str, str]:
             extra={**SANDBOX_KWARGS, "effort": WRITER_EFFORT,
                    "cwd": tempfile.gettempdir()},
         )
+        if on_cost:
+            on_cost(result.cost_usd)
         match = re.search(r"\{[\s\S]*\}", result.text or "")
         obj = json.loads(match.group(0)) if match else {}
         return {key: str(obj.get(key) or "") for key in ("name", "summary")}
@@ -575,14 +598,66 @@ def name_and_summary(title: str, description: str,
     """
     if name.strip() and summary.strip():
         return name, summary
-    request = description if description.strip().startswith(title.strip()) \
-        else f"{title}\n\n{description}"
-    written = describe_ticket(request)
+    written = describe_ticket(_naming_request(title, description))
     if not name.strip():
         name = tickets.model_name(written.get("name"), title, description)
     if not summary.strip():
         summary = tickets.model_summary(written.get("summary"), title, description)
     return name, summary
+
+
+def estimate_naming_usd(unnamed: list[dict[str, Any]]) -> float:
+    """What naming these tickets is expected to cost, before any call is made."""
+    price = models.price_for(WRITER_MODEL)
+    total = 0.0
+    for ticket in unnamed:
+        prompt = _describe_prompt(_naming_request(
+            str(ticket.get("title") or ""), str(ticket.get("description") or "")))
+        # The CLI writes what it is sent to the cache, the dearer input rate.
+        total += ((len(prompt) // 4 + _WRITER_OVERHEAD_TOKENS) * price["cache_write"]
+                  + _WRITER_REPLY_TOKENS * price["output"]) / 1_000_000
+    return total
+
+
+@dataclass
+class Backfill:
+    """What a backfill did: the tickets named, those left, and what it cost."""
+    named: list[int]
+    unanswered: list[int]
+    spent_usd: float = 0.0
+
+
+def backfill_names(unnamed: list[dict[str, Any]],
+                   on_named: Callable[[int, str], None] | None = None) -> Backfill:
+    """Write a name and summary for tickets filed before they had one.
+
+    Nothing else on the ticket is written. Unlike a new ticket, one the model
+    did not answer for gets no fallback: it stays unnamed, so the next run
+    tries it again.
+    """
+    from . import tracker
+
+    done = Backfill(named=[], unanswered=[])
+
+    def spend(cost: float) -> None:
+        done.spent_usd += cost
+
+    for ticket in unnamed:
+        ticket_id = int(ticket["id"])
+        title = str(ticket.get("title") or "")
+        description = str(ticket.get("description") or "")
+        written = describe_ticket(_naming_request(title, description), on_cost=spend)
+        if not any(written.values()):
+            done.unanswered.append(ticket_id)
+            continue
+        name = tickets.model_name(written.get("name"), title, description)
+        summary = (str(ticket.get("summary") or "").strip()
+                   or tickets.model_summary(written.get("summary"), title, description))
+        if tracker.set_ticket_names(ticket_id, name, summary):
+            done.named.append(ticket_id)
+            if on_named:
+                on_named(ticket_id, name)
+    return done
 
 
 def accept(proposal: dict, project_path: str, *, actor: str = "manager",

@@ -375,6 +375,7 @@ eng-crew run      --project PATH  "task description"   Run a task
 eng-crew ticket   TICKET_ID                            Build one ticket
 eng-crew queue    PATH                                 Show the ticket queue and WIP
 eng-crew plans    PATH                                 Show run plans for a project
+eng-crew backfill-names [--project PATH] [--yes]       Name old tickets; shows the estimated cost first
 eng-crew resume   RUN_ID                               Resume an interrupted run
 eng-crew status                                         Show recent runs
 eng-crew dashboard                                      Open the dashboard

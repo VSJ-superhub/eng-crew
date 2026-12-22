@@ -1708,6 +1708,32 @@ def set_ticket_area(ticket_id: int, area: str) -> bool:
             return cur.rowcount > 0
 
 
+def list_unnamed_tickets(project_path: str = "") -> list[dict[str, Any]]:
+    """Tickets with no name, oldest first — one project's, or every project's."""
+    con = _connect()
+    query = ("SELECT * FROM backlog_items WHERE TRIM(COALESCE(name,''))=''"
+             " AND COALESCE(type,'') != 'subtask'")
+    params: list[Any] = []
+    if project_path:
+        clause, params = _project_clause(con, project_path)
+        query += f" AND {clause}"
+    return [dict(r) for r in con.execute(query + " ORDER BY id ASC", params).fetchall()]
+
+
+def set_ticket_names(ticket_id: int, name: str, summary: str) -> bool:
+    """Name a ticket that has no name. False if it has one by now."""
+    from .tickets import normalize_name, normalize_summary
+
+    with _lock:
+        with _connect() as con:
+            cur = con.execute(
+                "UPDATE backlog_items SET name=?, summary=?"
+                " WHERE id=? AND TRIM(COALESCE(name,''))=''",
+                (normalize_name(name), normalize_summary(summary), ticket_id),
+            )
+            return cur.rowcount > 0
+
+
 def get_ticket_dependency_map(ticket_ids: Iterable[int] | None = None) -> dict:
     """{ticket id: [ids it depends on]} — the whole dependency graph, or a slice.
 

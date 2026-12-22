@@ -316,6 +316,47 @@ def area(
     )
 
 
+@app.command("backfill-names")
+def backfill_names(
+    project: Path | None = typer.Option(
+        None, "--project", help="Only this project's tickets. Default: every project."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Approve the estimate without asking."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Give a name and summary to old tickets that have no name.
+
+    Shows how many there are and the estimated cost, and calls a cheap model
+    only after you approve it. It writes only the name and summary: the title,
+    agent prompt and acceptance criteria stay as they are. Safe to run again.
+    """
+    load_settings(env_file)
+    from eng_crew import manager, tracker
+
+    def say(text: str, style: str | None = None) -> None:
+        console.print(text, style=style, markup=False, highlight=False, soft_wrap=True)
+
+    unnamed = tracker.list_unnamed_tickets(str(project.resolve()) if project else "")
+    if not unnamed:
+        say("Every ticket has a name. Nothing to do.", "green")
+        return
+
+    say(f"{len(unnamed)} ticket(s) without a name. Model: {manager.WRITER_MODEL}, "
+        "one call each.")
+    say(f"Estimated cost: ${manager.estimate_naming_usd(unnamed):.4f}", "bold")
+    if not yes and not typer.confirm("Write their names and summaries?", default=False):
+        say("Nothing was changed and nothing was spent.")
+        return
+
+    done = manager.backfill_names(
+        unnamed, on_named=lambda ticket_id, name: say(f"  #{ticket_id}  {name}"))
+    say(f"Named {len(done.named)} of {len(unnamed)} ticket(s). "
+        f"Spent ${done.spent_usd:.4f}.")
+    if done.unanswered:
+        ids = ", ".join(f"#{i}" for i in done.unanswered)
+        say(f"No answer for {ids}. They are unchanged: run the command again.", "yellow")
+        raise typer.Exit(1)
+
+
 @app.command()
 def budget(
     ticket_id: int = typer.Argument(..., help="Ticket ID (see `eng-crew queue`)."),

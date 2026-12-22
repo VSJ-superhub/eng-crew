@@ -39,6 +39,12 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   store never saves an empty one (`tickets.fallback_name`, `fallback_summary`):
   a model's empty or over-long name falls back to the first-line title, cut to
   6 words. `tickets.task_text` gives the builder the whole title for a cut name.
+- Tickets filed before names existed are named by `eng-crew backfill-names`
+  (`manager.backfill_names`, `--project` for one project). It shows the count
+  and estimated cost and calls the model only after approval (`--yes`, or the
+  prompt). It writes `name` and `summary` only, and only on a ticket with no
+  name, so a second run changes nothing. A ticket the model did not answer for
+  stays unnamed, with no title fallback, for the next run.
 - The dashboard's ticket card is plain: name, status and summary always, the
   "Done when" checks when it is opened, and the agent prompt, original request,
   runs, models, cost and history under "Technical details"
