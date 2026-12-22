@@ -28,6 +28,8 @@ class ManagerChatPayload(BaseModel):
 class ManagerAcceptPayload(BaseModel):
     """An accepted ticket proposal. Criteria may arrive as a list or as lines."""
     title: str = ""
+    name: str = ""
+    summary: str = ""
     description: str = ""
     acceptance_criteria: Union[List[str], str] = []
     rationale: str = ""
@@ -84,6 +86,8 @@ async def api_manager_accept(payload: ManagerAcceptPayload):
         result = accept(
             {
                 "title": payload.title,
+                "name": payload.name,
+                "summary": payload.summary,
                 "description": payload.description,
                 "acceptance_criteria": payload.acceptance_criteria,
                 "rationale": payload.rationale,

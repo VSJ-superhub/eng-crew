@@ -30,6 +30,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   first-line title (`tickets.display_name`). The builder's task is the name (or
   title), summary, agent prompt and criteria (`tickets.task_text`). The builder
   and the reviewer read the same criteria (`tickets.criteria_of`).
+- Every new ticket gets a name and a summary. The planner and the Manager write
+  them with the ticket. A ticket no model drafted (a dispatch with its own
+  criteria, the dashboard's backlog and issue forms) gets them from one cheap,
+  sandboxed call (`manager.name_and_summary`); what a caller gave is kept, and
+  so are the caller's criteria. Name, summary and drafted criteria are in
+  ASD-STE100; the agent prompt is not (`.claude/skills/ticket-writing`). The
+  store never saves an empty one (`tickets.fallback_name`, `fallback_summary`):
+  a model's empty or over-long name falls back to the first-line title, cut to
+  6 words. `tickets.task_text` gives the builder the whole title for a cut name.
 - There are no sprints. Tickets form one continuous queue ordered by priority,
   bounded by a WIP limit (`ENG_CREW_WIP_LIMIT`, default 3) on how many are in
   flight (in_progress/in_review/in_qa) per project.

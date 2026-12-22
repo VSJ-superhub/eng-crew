@@ -523,7 +523,13 @@ async def api_project_issues_create(project_id: int, item: IssueIn):
     from ...tracker import get_project, add_backlog_item
     p = get_project(project_id)
     if not p: return JSONResponse({"error": "not found"}, status_code=404)
+    from ...manager import name_and_summary
+
+    name, summary = await asyncio.to_thread(
+        name_and_summary, item.title, item.description or item.title
+    )
     issue_id = add_backlog_item(title=item.title, description=item.description or item.title,
+                                name=name, summary=summary,
                                 project_path=p["project_path"], claude_md_path=p["claude_md_path"],
                                 priority=item.priority, project_id=project_id,
                                 item_type="issue",

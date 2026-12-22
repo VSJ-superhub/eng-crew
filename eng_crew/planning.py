@@ -62,10 +62,13 @@ def _clean(raw: Any, index: int, areas: list[str] | None = None) -> dict | None:
     area = tickets.canonical_area(raw.get("area"), areas or [])
     if not area and areas:
         area = areas[0]
+    description = str(raw.get("description") or title).strip()
     return {
         "area": area,
         "title": title[:200],
-        "description": str(raw.get("description") or title).strip(),
+        "name": tickets.model_name(raw.get("name"), title),
+        "summary": tickets.model_summary(raw.get("summary"), title),
+        "description": description,
         "acceptance_criteria": criteria,
         "type": ticket_type,
         "priority": priority,
@@ -114,7 +117,10 @@ def plan_tickets(
     until someone fills them in.
     """
     context = load_project_context(project_path).render()[:_MAX_CONTEXT_CHARS]
-    prompt = prompts.render("plan-tickets", project_context=context, goal=goal)
+    prompt = prompts.render(
+        "plan-tickets", project_context=context, goal=goal,
+        ticket_writing=prompts.render("ticket-writing"),
+    )
 
     result = BaseAgent(settings).call(prompt, role="architect")
     data = _extract_json(result.text)
@@ -144,6 +150,8 @@ def plan_tickets(
         ticket_id = tracker.add_backlog_item(
             title=cleaned["title"],
             description=cleaned["description"],
+            name=cleaned["name"],
+            summary=cleaned["summary"],
             project_path=project_path,
             claude_md_path=claude_md_path,
             priority=cleaned["priority"],

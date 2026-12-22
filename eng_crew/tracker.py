@@ -1615,6 +1615,8 @@ def add_backlog_item(title: str, description: str, project_path: str,
     from .tickets import (
         BACKLOG,
         encode_dependencies,
+        fallback_name,
+        fallback_summary,
         normalize_area,
         normalize_name,
         normalize_summary,
@@ -1622,6 +1624,9 @@ def add_backlog_item(title: str, description: str, project_path: str,
 
     # Before anything is written: a name or summary over its limit is refused.
     name, summary = normalize_name(name), normalize_summary(summary)
+    # No ticket is saved without them, whichever path created it.
+    name = name or fallback_name(title, description)
+    summary = summary or fallback_summary(title, description)
 
     with _lock:
         with _connect() as con:
@@ -1930,13 +1935,34 @@ def list_backlog_items(status: str = None, project_path: str = None,
 def update_backlog_item(item_id: int, **fields: Any) -> None:
     if not fields:
         return
-    from .tickets import normalize_name, normalize_summary
+    from .tickets import (
+        fallback_name,
+        fallback_summary,
+        normalize_name,
+        normalize_summary,
+    )
 
     for column, normalize in (("name", normalize_name), ("summary", normalize_summary)):
         if column in fields:
             fields[column] = normalize(fields[column])
     with _lock:
         with _connect() as con:
+            row = con.execute(
+                "SELECT title, description, name, summary FROM backlog_items WHERE id=?",
+                (item_id,),
+            ).fetchone()
+            if row:
+                title = fields.get("title", row["title"])
+                description = fields.get("description", row["description"])
+                for column, fallback in (("name", fallback_name),
+                                         ("summary", fallback_summary)):
+                    # An emptied field is filled again. One that was taken from
+                    # the old title follows the new one.
+                    emptied = column in fields and not fields[column]
+                    follows = (column not in fields and "title" in fields
+                               and row[column] == fallback(row["title"], row["description"]))
+                    if emptied or follows:
+                        fields[column] = fallback(title, description)
             set_clause = ", ".join(f"{k}=?" for k in fields)
             con.execute(f"UPDATE backlog_items SET {set_clause} WHERE id=?", [*fields.values(), item_id])
 

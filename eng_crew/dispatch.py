@@ -130,8 +130,14 @@ def dispatch_task(
             )
         source = "manager"
     else:
+        # The caller's criteria stand as given. Only the name and summary are
+        # written here.
+        title = _title_of(task)
+        name, summary = manager.name_and_summary(title, str(task))
         proposal = {
-            "title": _title_of(task),
+            "title": title,
+            "name": name,
+            "summary": summary,
             "acceptance_criteria": criteria,
         }
 

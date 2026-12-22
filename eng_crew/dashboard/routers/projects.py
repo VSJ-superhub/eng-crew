@@ -2,6 +2,7 @@ from fastapi import APIRouter, Request, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from typing import Optional, List, Dict
+import asyncio
 import os
 import sys
 import threading
@@ -118,11 +119,17 @@ async def api_backlog_create(item: BacklogItemIn):
     if project_id is None and item.project_path:
         p = get_project_by_path(item.project_path)
         if p: project_id = p["id"]
+    from ...manager import name_and_summary
+
+    # A model call, so keep the event loop free.
+    name, summary = await asyncio.to_thread(
+        name_and_summary, item.title, desc, item.name, item.summary
+    )
     try:
         item_id = add_backlog_item(item.title, desc, item.project_path, item.claude_md_path,
                                    item.priority, project_id, item_type=item.item_type,
                                    acceptance_criteria=item.acceptance_criteria,
-                                   area=item.area, name=item.name, summary=item.summary)
+                                   area=item.area, name=name, summary=summary)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"id": item_id})

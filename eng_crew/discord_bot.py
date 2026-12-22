@@ -620,12 +620,13 @@ def accept_proposal(cfg: dict, proposal: dict) -> str:
     ready and a silently un-approvable ticket is how work disappears.
     """
     from . import manager
+    from . import tickets as tickets_mod
 
     result = manager.accept(proposal, cfg["path"])
     ticket = result["ticket"]
     lines = [
         f"📋 Filed ticket **#{ticket.get('id', result['ticket_id'])}** in the "
-        f"{cfg.get('name') or 'project'} backlog: {ticket.get('title', '')}",
+        f"{cfg.get('name') or 'project'} backlog: {tickets_mod.display_name(ticket)}",
     ]
     if result["needs_acceptance_criteria"]:
         lines.append(f"⚠️ {result['warning']}")
@@ -669,6 +670,8 @@ class IdeateBuildView(discord.ui.View):
 
 def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
     desc = prop.get("description") or prop["title"]
+    if prop.get("summary"):
+        desc = f"**{prop['summary']}**\n\n{desc}"
     criteria = prop.get("acceptance_criteria") or []
     if criteria:
         desc += "\n\n**Acceptance criteria**\n" + "\n".join(f"• {c}" for c in criteria)
@@ -679,7 +682,7 @@ def _proposal_embed(prop: dict[str, Any]) -> discord.Embed:
     if prop.get("rationale"):
         desc += f"\n\n*{prop['rationale']}*"
     embed = discord.Embed(
-        title=f"📋 Ticket: {prop['title']}"[:256],
+        title=f"📋 Ticket: {prop.get('name') or prop['title']}"[:256],
         description=desc[:4000],
         color=discord.Color.purple(),
     )

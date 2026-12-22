@@ -37,17 +37,26 @@ Design invariants:
 from __future__ import annotations
 
 import json
+import logging
 import re
+import tempfile
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from . import models
+from . import models, prompts, tickets
 from .providers import call_llm
+
+log = logging.getLogger(__name__)
 
 # Grounded ideation: strong reasoning, read-only tools, room to explore a few files.
 MANAGER_PROVIDER = "claude_cli"
 MANAGER_MODEL = models.SONNET
 MANAGER_TOOLS = "Read,Grep,Glob"
+# Naming a ticket nobody drafted is a small job: a cheap model, one turn.
+WRITER_PROVIDER = "claude_cli"
+WRITER_MODEL = models.HAIKU
+WRITER_EFFORT = "low"
+_WRITER_MAX_REQUEST_CHARS = 6000
 # The manager writes the acceptance criteria a build is later judged against,
 # so it is worth thinking about.
 MANAGER_EFFORT = models.CAREFUL_EFFORT
@@ -127,7 +136,7 @@ How you work:
 When (and only when) you and the user have converged on something concrete AND the user signals they want it written up, end your reply with EXACTLY one fenced block:
 
 ```ticket
-{"title": "<short imperative title>", "description": "<what the work is, in a sentence or two, self-contained enough to act on without further questions>", "acceptance_criteria": ["<observable condition that must hold when this is done>", "..."], "rationale": "<one sentence: why this, and how it fits the code>"}
+{"title": "<short imperative title>", "name": "<6 words maximum>", "summary": "<one sentence for a person>", "description": "<what the work is, in a sentence or two, self-contained enough to act on without further questions>", "acceptance_criteria": ["<observable condition that must hold when this is done>", "..."], "rationale": "<one sentence: why this, and how it fits the code>"}
 ```
 
 Rules for the ticket block:
@@ -144,7 +153,8 @@ _NO_TICKET_RE = re.compile(r"```no_ticket\s*(\{.*?\})\s*```", re.DOTALL)
 class ManagerReply:
     """One manager turn. `proposal` is set only when a ticket is ready to accept."""
     reply: str
-    #: {"title", "description", "acceptance_criteria": list[str], "rationale"}
+    #: {"title", "name", "summary", "description",
+    #:  "acceptance_criteria": list[str], "rationale"}
     proposal: Optional[dict] = None
     #: What the manager decided the request needs: one of the DECISION_* values,
     #: or "" when it is still talking and has decided nothing yet.
@@ -216,6 +226,8 @@ def _extract_proposal(text: str) -> tuple[str, Optional[dict]]:
         return reply, None
     return reply, {
         "title": title,
+        "name": str(obj.get("name") or "").strip(),
+        "summary": str(obj.get("summary") or "").strip(),
         "description": str(obj.get("description") or "").strip(),
         "acceptance_criteria": _criteria_list(obj.get("acceptance_criteria")),
         "rationale": str(obj.get("rationale", "")).strip(),
@@ -377,7 +389,7 @@ def _decide(text: str) -> ManagerReply:
 
 
 def _build_prompt(history: list[dict], message: str, project_context: str, vision: str) -> str:
-    parts = [_SYSTEM]
+    parts = [_SYSTEM, "\n" + prompts.render("ticket-writing")]
     if vision:
         parts.append(
             "\n=== REMEMBERED PRODUCT VISION (from prior conversations; your evolving "
@@ -443,7 +455,7 @@ How you work:
 When the task needs a code change, reply with EXACTLY one fenced block and nothing else:
 
 ```ticket
-{"title": "<short imperative title>", "description": "<what the work is, in a sentence or two, self-contained enough to act on>", "acceptance_criteria": ["<observable condition that must hold when this is done>", "..."], "rationale": "<one sentence: how this fits the code you read>"}
+{"title": "<short imperative title>", "name": "<6 words maximum>", "summary": "<one sentence for a person>", "description": "<what the work is, in a sentence or two, self-contained enough to act on>", "acceptance_criteria": ["<observable condition that must hold when this is done>", "..."], "rationale": "<one sentence: how this fits the code you read>"}
 ```
 
 acceptance_criteria is mandatory and must be concrete, checkable statements about behaviour — not restatements of the title. A ticket with no acceptance criteria cannot be approved for build, so leaving them out blocks the work."""
@@ -466,7 +478,7 @@ def assess(task: str, project_path: str = ".", project_context: str = "") -> Man
     if operation:
         return operation
 
-    parts = [_DRAFT_SYSTEM]
+    parts = [_DRAFT_SYSTEM, "\n" + prompts.render("ticket-writing")]
     if project_context:
         parts.append(
             "\n=== PROJECT ORIENTATION (for context; verify against the code) ===\n"
@@ -521,6 +533,58 @@ def draft_ticket(task: str, project_path: str = ".", project_context: str = "") 
     return proposal
 
 
+def describe_ticket(request: str) -> dict[str, str]:
+    """The name and summary of a ticket that no drafting model wrote.
+
+    One cheap call with no tools and no MCP servers: the request is text to
+    describe, not to act on. Returns {} when no usable answer came back — the
+    caller then falls back to the title, so the ticket is still filed.
+    """
+    from .agents.base import BaseAgent
+    from .review import SANDBOX_KWARGS
+
+    text = str(request or "").strip()[:_WRITER_MAX_REQUEST_CHARS]
+    if not text:
+        return {}
+    prompt = prompts.render(
+        "describe-ticket", request=text,
+        ticket_writing=prompts.render("ticket-writing"),
+    )
+    try:
+        result = BaseAgent().call(
+            prompt, role="manager",
+            override={"provider": WRITER_PROVIDER, "model": WRITER_MODEL},
+            # Run outside any project, so no CLAUDE.md is loaded for this.
+            extra={**SANDBOX_KWARGS, "effort": WRITER_EFFORT,
+                   "cwd": tempfile.gettempdir()},
+        )
+        match = re.search(r"\{[\s\S]*\}", result.text or "")
+        obj = json.loads(match.group(0)) if match else {}
+        return {key: str(obj.get(key) or "") for key in ("name", "summary")}
+    except Exception as exc:
+        log.warning("could not write a ticket name and summary: %s", exc)
+        return {}
+
+
+def name_and_summary(title: str, description: str,
+                     name: str = "", summary: str = "") -> tuple[str, str]:
+    """The name and summary for a new ticket: given, else written, else the title.
+
+    For the paths where no model drafted the ticket. What the caller gave is
+    kept as it is, and a model is asked only when something is missing.
+    """
+    if name.strip() and summary.strip():
+        return name, summary
+    request = description if description.strip().startswith(title.strip()) \
+        else f"{title}\n\n{description}"
+    written = describe_ticket(request)
+    if not name.strip():
+        name = tickets.model_name(written.get("name"), title, description)
+    if not summary.strip():
+        summary = tickets.model_summary(written.get("summary"), title, description)
+    return name, summary
+
+
 def accept(proposal: dict, project_path: str, *, actor: str = "manager",
            claude_md_path: str = "", project_id: int | None = None,
            priority: int = 50) -> dict:
@@ -556,8 +620,8 @@ def accept(proposal: dict, project_path: str, *, actor: str = "manager",
     ticket_id = tracker.add_backlog_item(
         title=title[:200],
         description=description,
-        name=(proposal or {}).get("name") or "",
-        summary=(proposal or {}).get("summary") or "",
+        name=tickets.model_name((proposal or {}).get("name"), title, description),
+        summary=tickets.model_summary((proposal or {}).get("summary"), title, description),
         project_path=project_path,
         claude_md_path=claude_md_path,
         priority=priority,

@@ -264,6 +264,68 @@ def normalize_summary(raw: Any) -> str:
     return text
 
 
+#: A cut name does not end on one of these.
+_DANGLING = frozenset({
+    "a", "an", "the", "to", "of", "and", "or", "in", "on", "for", "with", "when",
+    "at", "by", "from", "that",
+})
+
+UNTITLED = "Untitled ticket"
+
+
+def _first_line(*texts: Any) -> str:
+    """The first line with words in it, from the first text that has one."""
+    for text in texts:
+        for line in str(text or "").splitlines():
+            words = " ".join(line.split()).lstrip("#*>- ")
+            if words:
+                return words
+    return ""
+
+
+def fallback_name(title: Any, description: Any = "") -> str:
+    """A name for a ticket nobody named: the first-line title, cut to size.
+
+    Never empty, so a ticket is never saved without a name.
+    """
+    words = _first_line(title, description).split()
+    if len(words) > NAME_MAX_WORDS:
+        words = words[:NAME_MAX_WORDS]
+        while len(words) > 1 and words[-1].lower().strip(",;:") in _DANGLING:
+            words.pop()
+    return " ".join(words).rstrip(",;:—- ") or UNTITLED
+
+
+def fallback_summary(title: Any, description: Any = "") -> str:
+    """A summary for a ticket nobody summarised: the title's first sentence."""
+    line = _first_line(title, description)
+    stop = _SENTENCE_BREAK.search(line)
+    if stop:
+        line = line[:stop.start()] + stop.group().rstrip()
+    return line or UNTITLED
+
+
+def model_name(raw: Any, title: Any, description: Any = "") -> str:
+    """The name a model wrote, or the fallback when it is empty or too long.
+
+    A person's over-long name is refused. A model's must not lose the ticket.
+    """
+    try:
+        name = normalize_name(raw)
+    except ValueError:
+        name = ""
+    return name or fallback_name(title, description)
+
+
+def model_summary(raw: Any, title: Any, description: Any = "") -> str:
+    """The summary a model wrote, or the fallback when it is not one sentence."""
+    try:
+        summary = normalize_summary(raw)
+    except ValueError:
+        summary = ""
+    return summary or fallback_summary(title, description)
+
+
 def display_name(ticket: dict[str, Any]) -> str:
     """What a person is shown: the name, else the first-line title."""
     return (str(ticket.get("name") or "").strip()
@@ -683,7 +745,12 @@ def task_text(ticket: dict) -> str:
     name (or first-line title), summary, agent prompt (``description``) and
     acceptance criteria, so it can tell when it is done.
     """
-    parts = [display_name(ticket)]
+    heading = display_name(ticket)
+    title = str(ticket.get("title") or "").strip()
+    # A name cut from the title must not cost the builder the words left off.
+    if title and heading == fallback_name(title):
+        heading = title
+    parts = [heading]
     for field in ("summary", "description"):
         text = str(ticket.get(field) or "").strip()
         if text and text not in parts:

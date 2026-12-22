@@ -9,6 +9,8 @@ interface Msg {
 
 interface Proposal {
   title: string;
+  name?: string;
+  summary?: string;
   description: string;
   acceptance_criteria: string[];
   rationale: string;
@@ -92,6 +94,8 @@ export default function Ideate() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: proposal.title,
+          name: proposal.name ?? '',
+          summary: proposal.summary ?? '',
           description: proposal.description ?? '',
           acceptance_criteria: proposal.acceptance_criteria ?? [],
           rationale: proposal.rationale ?? '',
@@ -103,7 +107,7 @@ export default function Ideate() {
       if (!res.ok) throw new Error(data.error ?? 'Could not file the ticket');
       setTickets(prev => [...prev, {
         id: data.ticket?.id ?? data.ticket_id,
-        title: proposal.title,
+        title: data.ticket?.name || proposal.title,
         needsCriteria: !!data.needs_acceptance_criteria,
       }]);
       setMessages(prev => [...prev, {
@@ -213,9 +217,9 @@ export default function Ideate() {
           <div className='bg-violet-600/10 border border-violet-500/40 rounded-xl p-4 space-y-3'>
             <div>
               <p className='text-xs uppercase tracking-wider text-violet-400 font-semibold mb-1'>Proposed ticket</p>
-              <p className='text-sm text-white leading-snug font-medium'>{proposal.title}</p>
-              {proposal.description && (
-                <p className='text-sm text-gray-300 mt-1.5 leading-relaxed whitespace-pre-wrap'>{proposal.description}</p>
+              <h2 className='text-base text-white leading-snug font-semibold'>{proposal.name || proposal.title}</h2>
+              {proposal.summary && (
+                <p className='text-sm text-gray-200 mt-1 leading-relaxed'>{proposal.summary}</p>
               )}
               {proposal.acceptance_criteria?.length ? (
                 <div className='mt-2'>
@@ -230,6 +234,12 @@ export default function Ideate() {
                   some. File it and add them, or ask the manager for them.
                 </p>
               )}
+              {proposal.description && (
+                <div className='mt-2'>
+                  <p className='text-xs uppercase tracking-wider text-gray-500 font-semibold mb-1'>Agent prompt</p>
+                  <p className='text-xs text-gray-400 leading-relaxed whitespace-pre-wrap break-words'>{proposal.description}</p>
+                </div>
+              )}
               {proposal.rationale && (
                 <p className='text-xs text-gray-400 mt-2 leading-relaxed'>{proposal.rationale}</p>
               )}
@@ -238,13 +248,13 @@ export default function Ideate() {
               <button
                 onClick={fileTicket}
                 disabled={filing}
-                className='flex-1 py-2.5 rounded-lg bg-violet-600 active:bg-violet-700 text-white text-sm font-medium disabled:opacity-40 transition-colors'
+                className='flex-1 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 active:bg-violet-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-300 text-white text-sm font-medium disabled:opacity-40 transition-colors'
               >
                 {filing ? 'Filing…' : '📋 Add to backlog'}
               </button>
               <button
                 onClick={() => setProposal(null)}
-                className='px-4 py-2.5 rounded-lg bg-white/5 active:bg-white/10 text-gray-300 text-sm'
+                className='px-4 py-2.5 rounded-lg bg-white/5 hover:bg-white/10 active:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-300 text-gray-300 text-sm transition-colors'
               >
                 Keep refining
               </button>
