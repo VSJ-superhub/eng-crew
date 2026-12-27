@@ -6,6 +6,7 @@ Launch:  python -m eng_crew.mcp_server
 
 Tools:
   run_task(project_path, task)   — file a task as a ticket and build it (background)
+  new_project(name, path, goal)  — set up a project and plan it into backlog tickets
   list_projects()                — registered projects and their paths
   resume_run(run_id)             — resume an interrupted run from its last checkpoint
   start_services(project_path?)  — start dashboard (+ discord bot if token set)
@@ -24,7 +25,8 @@ Design notes:
     are launched with approval disabled — the dispatch itself is the approval.
     The full multi-agent graph (with the dashboard HITL gate) is opt-in via
     ENG_CREW_ENABLE_MULTI_AGENT.
-  - Sprint/plan tooling from the legacy system is intentionally omitted.
+  - Sprint tooling from the legacy system is intentionally omitted. Planning is
+    reached only through new_project, and it only files backlog tickets.
 """
 from __future__ import annotations
 
@@ -277,6 +279,123 @@ def run_task(project_path: str, task: str, acceptance_criteria: str = "",
 
 
 @mcp.tool()
+def new_project(name: str = "", project_path: str = "", goal: str = "",
+                users: str = "", tech_stack: str = "", constraints: str = "") -> str:
+    """
+    Set up a new project from a brief and plan it into backlog tickets.
+
+    Interview first. Before you call this, ask the user these questions, and do
+    not guess or invent an answer the user did not give:
+      1. What is the name of the project?
+      2. Which folder holds it? (An absolute path. It may be new or have files.)
+      3. What is the goal? What must the finished product do?
+      4. Who are the users? (optional)
+      5. Which tech stack must it use? (optional)
+      6. Which constraints apply: budget, hosting, deadline, rules? (optional)
+    Show the user the brief and get a yes before you call.
+
+    The call makes the folder and a git repository with an initial commit, writes
+    CLAUDE.md from the brief, registers the project and starts the planner (a
+    paid model call) in the background. It returns at once. Existing files are
+    never changed and an existing repository gets no commit.
+
+    The planner's tickets go to backlog. This approves no ticket and starts no
+    build: the user decides which tickets to build. Read them with list_tickets,
+    which also shows why planning failed, if it did.
+
+    Args:
+        name:         Project name. Required.
+        project_path: Absolute path of the project folder. Required.
+        goal:         What the project must do, in the user's terms. Required.
+        users:        Who uses it.
+        tech_stack:   Languages, frameworks and services; commas between them.
+        constraints:  Limits the plan must respect.
+    """
+    from eng_crew import project_intake
+
+    brief = project_intake.Brief.of(
+        name=name, project_path=project_path, goal=goal,
+        users=users, tech_stack=tech_stack, constraints=constraints,
+    )
+    missing = brief.missing()
+    if missing:
+        return _questions(brief, missing)
+    try:
+        result = project_intake.create(brief, env=_base_env, python_exe=_PYTHON)
+    except project_intake.IntakeError as e:
+        return f"Error: {e}"
+    except Exception as e:
+        return f"Error: the project was not set up: {e}"
+    return _intake_reply(brief, result)
+
+
+def _questions(brief: Any, missing: list[str]) -> str:
+    from eng_crew import project_intake
+
+    lines = ["Nothing was changed: the brief is incomplete. Ask the user, then call "
+             "new_project again with the answers:"]
+    lines += [f"  - {project_intake.REQUIRED_QUESTIONS[key]} ({key})" for key in missing]
+    optional = [f"  - {question} ({key})"
+                for key, question in project_intake.OPTIONAL_QUESTIONS.items()
+                if not getattr(brief, key)]
+    if optional:
+        lines.append("Optional, if you did not ask yet:")
+        lines += optional
+    return "\n".join(lines)
+
+
+def _intake_reply(brief: Any, result: Any) -> str:
+    dashboard = _load_state().get("services", {}).get("dashboard", {})
+    dash_port = dashboard.get("port", _DEFAULT_DASH_PORT)
+    see = [
+        f'  Tickets : list_tickets("{result.path}")',
+        f"            or http://localhost:{dash_port}",
+    ]
+    if result.planning in ("running", "planned"):
+        state = ("Planning is already in progress" if result.planning == "running"
+                 else "This project is already planned")
+        return "\n".join([
+            f"{state}. Nothing was changed and no second plan was started.",
+            f"  Project : #{result.project_id}",
+            f"  Path    : {result.path}",
+            *see,
+        ])
+
+    folder = result.folder
+    git_line = {
+        "new": "new repository with an initial commit",
+        "existing": "existing repository, no commit made",
+        "parent": "part of a repository further up, no repository or commit made",
+    }[folder.git]
+    lines = [
+        "Project set up" if result.registered else "Project was already registered",
+        f"  Project : #{result.project_id} {brief.name if result.registered else ''}".rstrip(),
+        f"  Path    : {result.path}",
+        f"  Folder  : {'created' if folder.created else 'existing'}",
+        f"  Git     : {git_line}",
+        "  CLAUDE.md: " + ("written from the brief" if folder.claude_md_written
+                           else "already there, kept as it was"),
+    ]
+    if folder.claude_md_written and folder.git != "new":
+        lines.append("  Note    : CLAUDE.md is not committed. Commit it before a build, "
+                     "so that the build reads it.")
+    if folder.git == "new" and folder.had_files:
+        lines.append("  Note    : the initial commit holds the existing files, without "
+                     "secrets and dependency folders (see .git/info/exclude).")
+    if folder.no_identity:
+        lines.append("  Note    : git has no user.name or user.email. Set both before "
+                     "a build.")
+    if result.planning == "started":
+        lines.append("  Planning: started in the background. Its tickets go to backlog; "
+                     "nothing is approved or built.")
+        lines.append(f"  Log     : {result.log_path}")
+    else:
+        lines.append(f"  Planning: NOT started — {result.error}. Call new_project again "
+                     "to retry.")
+    return "\n".join(lines + see)
+
+
+@mcp.tool()
 def list_projects() -> str:
     """List all projects registered in the eng-crew database, with their paths."""
     try:
@@ -505,6 +624,7 @@ def list_tickets(project_path: str, status: str = "", limit: int = 20) -> str:
     Shows the WIP line (in flight / limit / free slots), a tally per status, and
     the tickets grouped in lifecycle order, each with its id, name, summary,
     priority, spend against budget, a no-criteria flag and what it is blocked by.
+    Says when planning is still in progress, or why it failed.
 
     Args:
         project_path: Absolute path to the project root, as for run_task.

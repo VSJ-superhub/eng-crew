@@ -202,6 +202,41 @@ eng-crew show 42                        # name, summary and checks (--prompt add
 eng-crew ticket 42                      # build one ticket
 ```
 
+### Start a new project from Claude
+
+The MCP tool `new_project` starts a project from a short brief. In Claude Code,
+or in a remote connector on `/mcp`, say "start a new project". Claude asks you
+for these items before it calls the tool:
+
+| Item | Required |
+|---|---|
+| Name | Yes |
+| Folder, as an absolute path | Yes |
+| Goal | Yes |
+| Users | No |
+| Tech stack | No |
+| Constraints | No |
+
+If a required item is missing, the tool changes nothing and returns the question
+for it. A complete call does these steps:
+
+1. It makes the folder, if the folder does not exist.
+2. It writes `CLAUDE.md` from the brief. It keeps an existing `CLAUDE.md`.
+3. It runs `git init` and makes an initial commit. It makes no commit in an existing repository.
+4. It registers the project.
+5. It starts the planner in a separate process, then returns the project id.
+
+The planner is a paid model call. Its tickets go to `backlog`. The tool approves
+no ticket and starts no build. `list_tickets` shows the tickets. It also shows
+when the planner is at work, or why it failed.
+
+The tool keeps each existing file unchanged. When it makes the initial commit of
+a folder with files, it leaves out secrets (`.env`, keys) and dependency folders.
+It records that list in `.git/info/exclude`. It refuses a relative path, a drive
+root and your home folder. A second call does not start a second plan while a
+plan is in progress, and it does not plan a planned project again. A plan with
+no result after 30 minutes counts as failed.
+
 ### Autopilot
 
 A queue that needs `/build` typed once per ticket moves only as fast as your
@@ -429,8 +464,9 @@ Run IDs are shown in the dashboard and in terminal output.
 
 ## eng-crew's own MCP server: stdio and HTTP
 
-Claude Code launches eng-crew's tools (`run_task`, `list_projects`,
-`resume_run`, `start_services`, `services_status`, `stop_services`) over stdio
+Claude Code launches eng-crew's tools (`run_task`, `new_project`,
+`list_projects`, `list_tickets`, `show_ticket`, `show_roadmap`, `resume_run`,
+`start_services`, `services_status`, `stop_services`) over stdio
 with `python -m eng_crew.mcp_server`. The dashboard also serves the same tools
 over streamable HTTP at `/mcp`, for a remote Claude connector.
 

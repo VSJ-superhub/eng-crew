@@ -79,6 +79,7 @@ def _depends(ticket: dict[str, Any]) -> str:
 def render_backlog(cfg: dict[str, Any], status: str | None = None,
                    limit: int = 20) -> tuple[str, str]:
     """(title, body) for a project's tracker. Tickets grouped in lifecycle order."""
+    from . import planning
     from . import tickets as tickets_mod
 
     name = cfg.get("name") or cfg.get("path") or "project"
@@ -94,6 +95,9 @@ def render_backlog(cfg: dict[str, Any], status: str | None = None,
     )
     if tally:
         header.append(tally)
+    note = planning.plan_note(cfg["path"])
+    if note:
+        header.append(note)
 
     if not board["tickets"]:
         header.append(
