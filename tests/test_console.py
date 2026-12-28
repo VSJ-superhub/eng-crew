@@ -922,6 +922,7 @@ def test_allowlist_is_empty_by_default(
 def test_builder_env_is_unchanged_by_the_console_filter(
     env_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from eng_crew import hooks
     from eng_crew.providers import claude_cli
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-shadowing-key-0123456789")
@@ -929,9 +930,12 @@ def test_builder_env_is_unchanged_by_the_console_filter(
     import os
 
     # A builder still gets the parent environment minus only the auth vars
-    # that shadow the CLI's login, exactly as before...
+    # that shadow the CLI's login. The one difference is where eng-crew keeps
+    # its data: a scratch directory, never the live tracker...
+    scratch = hooks.session_env(".")
+    assert set(scratch) == {"ENG_CREW_DATA_DIR", "ENG_CREW_HOME"}
     assert builder == {k: v for k, v in os.environ.items()
-                       if k not in claude_cli._AUTH_VARS_TO_STRIP}
+                       if k not in claude_cli._AUTH_VARS_TO_STRIP} | scratch
     for name, value in DASHBOARD_SECRETS.items():
         assert builder[name] == value
     assert builder["CWD_DOTENV_SETTING"] == "loaded-into-the-dashboard"
