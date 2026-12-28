@@ -111,16 +111,19 @@ _SENTENCE_BREAK = re.compile(
     r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)[.!?][\"')\]]*\s+(?=[^a-z\s])"
 )
 
-#: What a roadmap card says about a ticket, which is all four things worth
+#: What a roadmap card says about a ticket, which is all five things worth
 #: knowing at a glance: it is finished, it can be picked up now, somebody (or
-#: some run) is holding it, or it waits on work that is unfinished.
+#: some run) is holding it, it was rejected, or it waits on work that is
+#: unfinished.
 ROADMAP_DONE = "done"
 ROADMAP_READY = "ready_to_start"
 ROADMAP_IN_FLIGHT = "in_flight"
 ROADMAP_BLOCKED = "blocked"
+ROADMAP_REJECTED = "rejected"
 
 ROADMAP_STATES: tuple[str, ...] = (
     ROADMAP_DONE, ROADMAP_READY, ROADMAP_IN_FLIGHT, ROADMAP_BLOCKED,
+    ROADMAP_REJECTED,
 )
 
 #: How each state reads in a sentence — the tally in Discord's `/roadmap` and
@@ -130,6 +133,7 @@ ROADMAP_LABELS: dict[str, str] = {
     ROADMAP_READY: "ready to start",
     ROADMAP_IN_FLIGHT: "in flight",
     ROADMAP_BLOCKED: "blocked",
+    ROADMAP_REJECTED: "rejected",
 }
 
 
@@ -1027,12 +1031,15 @@ def board(project_path: str, status: str | None = None, limit: int = 20) -> dict
 
 
 def roadmap_state(ticket: dict) -> str:
-    """Which of the four roadmap states a ticket is in."""
+    """Which of the five roadmap states a ticket is in."""
     status = ticket.get("status") or BACKLOG
     if status in MET:
         return ROADMAP_DONE
     if status in IN_FLIGHT:
         return ROADMAP_IN_FLIGHT
+    # Before the prerequisites: finishing them would not make it startable.
+    if status == REJECTED:
+        return ROADMAP_REJECTED
     if unmet_prerequisites(ticket):
         return ROADMAP_BLOCKED
     return ROADMAP_READY

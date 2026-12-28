@@ -558,8 +558,8 @@ def show_roadmap(project_path: str, limit: int = 30) -> str:
     Show a project's roadmap, as Discord's /roadmap and `eng-crew roadmap` do. Read-only.
 
     One section per area, prerequisites above what waits on them, each ticket
-    marked done, ready to start, in flight, or blocked with the unfinished
-    prerequisites named. Bounded in size; the dashboard's Roadmap tab has the rest.
+    marked done, ready to start, in flight, rejected, or blocked with the
+    unfinished prerequisites named. Bounded in size; the dashboard's Roadmap tab has the rest.
 
     Args:
         project_path: Absolute path to the project root, as for run_task.

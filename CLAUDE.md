@@ -168,8 +168,10 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   (`/area`) or the CLI (`eng-crew area <id> <name>`).
 - The **Roadmap** (`tickets.roadmap`) is what areas are for: the same tickets
   grouped by area instead of status, ordered so a prerequisite is always above
-  whatever waits on it, each one marked done, ready to start, in flight, or
-  blocked with the unfinished prerequisites named. One function serves all three
+  whatever waits on it, each one marked done, ready to start, in flight,
+  rejected, or blocked with the unfinished prerequisites named. A rejected
+  ticket shows as rejected whatever it waits on; a ticket that waits on it
+  stays blocked. One function serves all three
   surfaces — the dashboard project page's Roadmap tab, Discord's `/roadmap
   <project>` (bounded in length like `/backlog`) and `eng-crew roadmap` — so
   they cannot disagree about what is blocked. The discussion agent reads the

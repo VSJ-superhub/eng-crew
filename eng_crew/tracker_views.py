@@ -125,6 +125,7 @@ def render_backlog(cfg: dict[str, Any], status: str | None = None,
 
 ROADMAP_ICONS = {
     "done": "✅", "ready_to_start": "▶️", "in_flight": "🔄", "blocked": "⛔",
+    "rejected": "❌",
 }
 
 #: Past this, a Discord embed description is rejected (the hard limit is 4096).
