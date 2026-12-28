@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getProjects } from '../api/client';
 import type { Project } from '../api/client';
+import { counted } from '../format';
 
 interface ParsedTask {
   title: string;
@@ -325,7 +326,7 @@ export default function Intake() {
           )}
 
           <div className='flex items-center justify-between'>
-            <p className='text-sm text-gray-400'>{plan.tasks.length} tasks — tap to select</p>
+            <p className='text-sm text-gray-400'>{counted(plan.tasks.length, 'task')} — tap to select</p>
             <button onClick={() => setSelectedTasks(
               selectedTasks.size === plan.tasks.length ? new Set() : new Set(plan.tasks.map((_, i) => i))
             )} className='text-xs text-violet-400 active:text-violet-200 py-1 px-2'>
@@ -354,7 +355,7 @@ export default function Intake() {
 
           <button onClick={handleSaveTasks} disabled={saving || selectedTasks.size === 0}
             className='w-full py-3 rounded-lg bg-violet-600 active:bg-violet-700 text-white text-sm font-medium disabled:opacity-40 transition-colors sticky bottom-24 sm:bottom-4 shadow-lg'>
-            {saving ? 'Saving...' : `Add ${selectedTasks.size} task${selectedTasks.size !== 1 ? 's' : ''} to backlog`}
+            {saving ? 'Saving...' : `Add ${counted(selectedTasks.size, 'task')} to backlog`}
           </button>
         </div>
       )}
@@ -410,7 +411,7 @@ export default function Intake() {
       {phase === 'done' && (
         <div className='text-center py-16 space-y-4'>
           <p className='text-3xl'>✓</p>
-          <p className='text-white font-medium'>{savedCount} task{savedCount !== 1 ? 's' : ''} added to backlog</p>
+          <p className='text-white font-medium'>{counted(savedCount, 'task')} added to backlog</p>
           <div className='flex flex-col sm:flex-row gap-3 justify-center'>
             <a href='/backlog' className='px-4 py-3 rounded-lg bg-violet-600 text-white text-sm text-center'>
               View Backlog

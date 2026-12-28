@@ -1,3 +1,5 @@
+import { prose } from '../format'
+
 /** A ticket that waits on a person: why, and the one action that moves it on.
  *  By default that is Approve → Done, for a ticket in review that the reviewer
  *  could not carry to done. When the server would refuse that approval,
@@ -22,8 +24,8 @@ export default function WaitingOnYou({
         <p className='text-[10px] uppercase tracking-wider font-semibold text-amber-300/90'>
           Waiting on you
         </p>
-        <p className='text-xs text-amber-100/90 break-words'>{reason}</p>
-        {blocked && <p className='mt-1 text-xs text-[#94a3b8] break-words'>{blocked}</p>}
+        <p className='text-xs text-amber-100/90 break-words'>{prose(reason)}</p>
+        {blocked && <p className='mt-1 text-xs text-[#94a3b8] break-words'>{prose(blocked)}</p>}
       </div>
       <button type='button' disabled={busy} onClick={blocked ? onBuild : onApprove}
         title={blocked ? 'Start a new build of this ticket. It spends from the ticket’s budget.' : hint}

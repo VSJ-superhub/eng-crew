@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { getCalibrationReports } from '../api/client'
 import type { CalibrationCandidate, CalibrationReport } from '../api/client'
+import { count, counted, dateTime, decimal, money, percent, prose } from '../format'
 
 // Read-only by design: calibration is run from the CLI after a person approves
 // its estimate, and the stack is picked by a person from what this shows.
@@ -8,17 +9,6 @@ import type { CalibrationCandidate, CalibrationReport } from '../api/client'
 
 const EFFORT_LABELS: Record<string, string> = {
   low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
-}
-
-const money = (n: number) =>
-  new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(n || 0)
-
-const pct = (rate: number) => `${Math.round((rate || 0) * 100)}%`
-
-function when(iso: string) {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return 'Unknown date'
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 /** The best candidate: highest gate pass rate, then most approvals, then cheapest. */
@@ -44,14 +34,14 @@ function Verdicts({ v }: { v: CalibrationCandidate['verdicts'] }) {
   return (
     <div className='flex flex-wrap gap-1.5'>
       <span className='px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/10 text-emerald-300'>
-        {v.approve} approved
+        {count(v.approve)} approved
       </span>
       <span className='px-2 py-0.5 rounded-full text-[11px] bg-amber-500/10 text-amber-300'>
-        {v.changes_requested} changes requested
+        {count(v.changes_requested)} changes requested
       </span>
       {v.none > 0 && (
         <span className='px-2 py-0.5 rounded-full text-[11px] bg-white/5 text-gray-400'>
-          {v.none} no verdict
+          {count(v.none)} no verdict
         </span>
       )}
     </div>
@@ -62,12 +52,12 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
   const best = bestOf(report.candidates)
   return (
     <section
-      aria-label={`Calibration report from ${when(report.created_at)}`}
+      aria-label={`Calibration report from ${dateTime(report.created_at)}`}
       className='bg-[#161927] rounded-xl p-5 sm:p-6 border border-white/5 shadow-lg shadow-black/20'>
       <header className='flex flex-wrap items-start justify-between gap-3 mb-4'>
         <div>
           <div className='flex items-center gap-2'>
-            <h2 className='text-base font-bold text-white'>{when(report.created_at)}</h2>
+            <h2 className='text-base font-bold text-white'>{dateTime(report.created_at)}</h2>
             {latest && (
               <span className='text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300'>
                 Latest
@@ -75,8 +65,8 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
             )}
           </div>
           <p className='text-xs text-gray-500 mt-1'>
-            {report.golden.length} golden ticket{report.golden.length === 1 ? '' : 's'}
-            {' · '}{report.candidates.length} setup{report.candidates.length === 1 ? '' : 's'}
+            {counted(report.golden.length, 'golden ticket')}
+            {' · '}{counted(report.candidates.length, 'setup')}
             {report.stack && <> · stack at the time: <span className='capitalize text-gray-400'>{report.stack}</span></>}
           </p>
         </div>
@@ -90,19 +80,19 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
 
       {report.stopped && (
         <p role='status' className='mb-4 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs text-amber-200'>
-          {report.stopped}
+          {prose(report.stopped)}
         </p>
       )}
 
       {/* Desktop: a table. Phone: one card per setup, so nothing scrolls sideways. */}
       <div className='hidden md:block'>
-        <table className='w-full text-sm'>
+        <table className='w-full text-sm tabular-nums'>
           <caption className='sr-only'>One row per candidate setup</caption>
           <thead>
             <tr className='text-left text-[10px] uppercase tracking-wider text-gray-500 border-b border-white/5'>
               <th scope='col' className='py-2 pr-3 font-bold'>Model</th>
               <th scope='col' className='py-2 pr-3 font-bold'>Effort</th>
-              <th scope='col' className='py-2 pr-3 font-bold'>Gate pass rate</th>
+              <th scope='col' className='py-2 pr-3 font-bold text-right'>Gate pass rate</th>
               <th scope='col' className='py-2 pr-3 font-bold'>Reviewer verdicts</th>
               <th scope='col' className='py-2 pr-3 font-bold text-right'>Total cost</th>
               <th scope='col' className='py-2 font-bold text-right'>Mean turns</th>
@@ -120,19 +110,19 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
                   )}
                 </td>
                 <td className='py-3 pr-3 text-gray-300'>{EFFORT_LABELS[c.effort] ?? c.effort}</td>
-                <td className='py-3 pr-3'>
-                  <div className='flex items-center gap-2'>
+                <td className='py-3 pr-3 text-right tabular-nums'>
+                  <div className='flex items-center justify-end gap-2'>
                     <PassBar rate={c.pass_rate} />
-                    <span className='font-semibold text-white'>{pct(c.pass_rate)}</span>
-                    <span className='text-[11px] text-gray-500'>{c.gate_passed} of {c.replays}</span>
+                    <span className='font-semibold text-white'>{percent(c.pass_rate)}</span>
+                    <span className='text-[11px] text-gray-500'>{count(c.gate_passed)} of {count(c.replays)}</span>
                   </div>
                   {c.errors > 0 && (
-                    <p className='text-[11px] text-red-300 mt-1'>{c.errors} could not run</p>
+                    <p className='text-[11px] text-red-300 mt-1'>{count(c.errors)} could not run</p>
                   )}
                 </td>
                 <td className='py-3 pr-3'><Verdicts v={c.verdicts} /></td>
-                <td className='py-3 pr-3 text-right font-mono text-violet-300'>{money(c.total_cost_usd)}</td>
-                <td className='py-3 text-right font-mono text-gray-300'>{(c.mean_turns || 0).toFixed(1)}</td>
+                <td className='py-3 pr-3 text-right font-mono tabular-nums text-violet-300'>{money(c.total_cost_usd)}</td>
+                <td className='py-3 text-right font-mono tabular-nums text-gray-300'>{decimal(c.mean_turns)}</td>
               </tr>
             ))}
           </tbody>
@@ -156,7 +146,7 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
             <dl className='grid grid-cols-3 gap-2 mt-3 text-xs'>
               <div>
                 <dt className='text-[10px] uppercase tracking-wider text-gray-500'>Gate pass</dt>
-                <dd className='font-semibold text-white'>{pct(c.pass_rate)} <span className='font-normal text-gray-500'>({c.gate_passed}/{c.replays})</span></dd>
+                <dd className='font-semibold text-white'>{percent(c.pass_rate)} <span className='font-normal text-gray-500'>({count(c.gate_passed)}/{count(c.replays)})</span></dd>
               </div>
               <div>
                 <dt className='text-[10px] uppercase tracking-wider text-gray-500'>Cost</dt>
@@ -164,11 +154,11 @@ function ReportCard({ report, latest }: { report: CalibrationReport, latest: boo
               </div>
               <div>
                 <dt className='text-[10px] uppercase tracking-wider text-gray-500'>Mean turns</dt>
-                <dd className='font-mono text-gray-300'>{(c.mean_turns || 0).toFixed(1)}</dd>
+                <dd className='font-mono text-gray-300'>{decimal(c.mean_turns)}</dd>
               </div>
             </dl>
             <div className='mt-2'><Verdicts v={c.verdicts} /></div>
-            {c.errors > 0 && <p className='text-[11px] text-red-300 mt-1'>{c.errors} could not run</p>}
+            {c.errors > 0 && <p className='text-[11px] text-red-300 mt-1'>{count(c.errors)} could not run</p>}
           </li>
         ))}
       </ul>

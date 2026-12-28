@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import { getRunDetail, runSeconds, retrySubtask, retryRun, cancelRun, pauseRun, resumeRun, respondClarification } from '../api/client'
 import type { RunDetail, RunEvent, SubtaskPlan, CostByAgentEntry, RunDetailResponse, ToolCallEvent, NarrationEvent, StageEvent } from '../api/client'
 import OutputViewer from '../components/OutputViewer'
-import { fmtDuration } from '../components/RunsTable'
+import { count, counted, dateTime, decimal, duration, money, prose } from '../format'
 
 // A run is over when it reaches one of these. "unverified" belongs here or the
 // page keeps an SSE stream open against a run that will never emit again. So
@@ -177,7 +177,7 @@ function LogViewer({ runId }: { runId: number }) {
           }
         }}
       >
-        {logs || 'Waiting for log data...'}
+        {prose(logs) || 'Waiting for log data...'}
       </div>
     </div>
   )
@@ -189,8 +189,9 @@ const OUTCOME_COLORS: Record<string, string> = {
   incomplete: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
 }
 
-function formatDuration(ms: number) {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
+/** A tool call is timed in milliseconds. */
+function toolTime(ms: number | null | undefined) {
+  return duration(ms == null ? ms : ms / 1000)
 }
 
 /** Every tool the agent used, in the order the calls finished. */
@@ -204,13 +205,13 @@ function ToolTrace({ calls }: { calls: ToolCallEvent[] }) {
       <div className='flex items-baseline justify-between mb-4'>
         <h2 className='text-base font-bold text-white'>Tool Call Trace</h2>
         <p className='text-[11px] text-gray-500'>
-          {calls.length} calls · {errors} failed · {formatDuration(total)} in tools
+          {counted(calls.length, 'call')} · {count(errors)} failed · {toolTime(total)} in tools
         </p>
       </div>
       <div className='space-y-1'>
         {calls.map((c, i) => (
           <div key={c.id ?? i} className='flex items-center gap-3 py-1.5 border-b border-white/5 last:border-0'>
-            <span className='w-8 text-right text-[10px] font-mono text-gray-600'>{i + 1}</span>
+            <span className='w-8 text-right text-[10px] font-mono tabular-nums text-gray-600'>{count(i + 1)}</span>
             <span className='w-28 truncate text-xs font-medium text-gray-200'>{c.tool_name}</span>
             <span className='w-48 truncate text-[11px] font-mono text-gray-500' title={c.target || ''}>{c.target || '—'}</span>
             <span className={'text-[10px] px-1.5 py-0.5 rounded border ' + (OUTCOME_COLORS[c.outcome] || OUTCOME_COLORS.incomplete)}>
@@ -222,9 +223,9 @@ function ToolTrace({ calls }: { calls: ToolCallEvent[] }) {
                 style={{ width: `${Math.max(2, ((c.duration_ms || 0) / slowest) * 100)}%` }}
               />
             </div>
-            <span className='w-16 text-right text-[11px] font-mono text-gray-400'>{formatDuration(c.duration_ms || 0)}</span>
-            <span className='hidden sm:block w-20 text-right text-[10px] font-mono text-gray-600'>
-              {c.started_at ? new Date(c.started_at).toLocaleTimeString() : ''}
+            <span className='w-16 shrink-0 text-right text-[11px] font-mono tabular-nums text-gray-400'>{toolTime(c.duration_ms)}</span>
+            <span className='hidden sm:block w-36 shrink-0 text-right text-[10px] font-mono tabular-nums text-gray-600'>
+              {dateTime(c.started_at, '')}
             </span>
           </div>
         ))}
@@ -309,7 +310,7 @@ export function buildFeed(
     ...calls.map(c => ({
       key: `t${c.id}`, at: c.started_at || '', kind: 'tool' as const,
       text: describeToolCall(c),
-      detail: `${describeOutcome(c.outcome)} · ${formatDuration(c.duration_ms || 0)}`,
+      detail: `${describeOutcome(c.outcome)} · ${toolTime(c.duration_ms)}`,
       outcome: c.outcome,
     })),
   ]
@@ -337,7 +338,7 @@ function NarrativeFeed({ stages, narration, calls, live }: {
           What Happened
         </h2>
         <p className='text-[11px] text-gray-500'>
-          {live ? 'updating live · ' : ''}{feed.length} steps
+          {live ? 'updating live · ' : ''}{counted(feed.length, 'step')}
         </p>
       </div>
 
@@ -352,9 +353,6 @@ function NarrativeFeed({ stages, narration, calls, live }: {
               key={e.key}
               className={'flex items-start gap-3 rounded-lg border px-3 py-2 ' + KIND_STYLES[e.kind]}
             >
-              <span className='w-16 shrink-0 text-[10px] font-mono text-gray-600 pt-0.5'>
-                {e.at ? new Date(e.at).toLocaleTimeString() : ''}
-              </span>
               <span className='w-10 shrink-0 text-[9px] uppercase font-bold tracking-wider text-gray-600 pt-0.5'>
                 {KIND_LABELS[e.kind]}
               </span>
@@ -364,9 +362,12 @@ function NarrativeFeed({ stages, narration, calls, live }: {
                 </p>
                 {e.detail && (
                   <p className={'text-[10px] mt-0.5 ' + (e.outcome === 'error' ? 'text-red-400' : e.outcome === 'incomplete' ? 'text-amber-400' : 'text-gray-500')}>
-                    {e.detail}
+                    {prose(e.detail)}
                   </p>
                 )}
+                <time dateTime={e.at} className='block mt-0.5 text-[10px] tabular-nums text-gray-500'>
+                  {dateTime(e.at, '')}
+                </time>
               </div>
             </li>
           ))}
@@ -639,15 +640,15 @@ export default function RunDetail() {
         <div className='grid grid-cols-2 md:grid-cols-4 gap-6 py-4 border-t border-white/5'>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Started</p>
-            <p className='text-sm text-gray-300'>{run.started_at ? new Date(run.started_at).toLocaleTimeString() : '—'}</p>
+            <p className='text-sm text-gray-300'>{dateTime(run.started_at)}</p>
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Duration</p>
-            <p className='text-sm text-gray-300'>{seconds ? fmtDuration(seconds) : '—'}</p>
+            <p className='text-sm text-gray-300'>{duration(seconds)}</p>
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Cost</p>
-            <p className='text-sm text-violet-400 font-mono'>${Number(run.total_cost_usd || 0).toFixed(4)}</p>
+            <p className='text-sm text-violet-400 font-mono tabular-nums'>{money(run.total_cost_usd)}</p>
           </div>
           <div>
             <p className='text-[10px] text-gray-500 uppercase font-bold tracking-wider'>Branch</p>
@@ -749,7 +750,7 @@ export default function RunDetail() {
                 Executive Summary
               </h2>
               <div className='text-sm text-gray-300 leading-relaxed whitespace-pre-wrap bg-[#0f1117] p-4 rounded-lg border border-white/5'>
-                {run.final_summary}
+                {prose(run.final_summary)}
               </div>
             </div>
           )}
@@ -782,10 +783,10 @@ export default function RunDetail() {
                   <div key={agent} className='bg-[#0f1117] border border-white/5 rounded-xl p-4'>
                     <p className='text-[10px] text-gray-500 uppercase font-bold mb-2'>{agent}</p>
                     <div className='flex justify-between items-end'>
-                      <span className='text-lg font-mono text-violet-300'>${data.cost_usd.toFixed(4)}</span>
+                      <span className='text-lg font-mono tabular-nums text-violet-300'>{money(data.cost_usd)}</span>
                       <div className='text-right'>
                         <p className='text-[9px] text-gray-600 uppercase font-bold'>Efficiency</p>
-                        <p className='text-xs font-mono text-gray-400'>{data.efficiency}</p>
+                        <p className='text-xs font-mono tabular-nums text-gray-400'>{decimal(typeof data.efficiency === 'number' ? data.efficiency : null)}</p>
                       </div>
                     </div>
                   </div>

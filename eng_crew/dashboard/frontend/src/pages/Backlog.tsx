@@ -6,6 +6,7 @@ import {
 } from '../api/client';
 import type { BacklogItem, Project, TicketStatus } from '../api/client';
 import WaitingOnYou from '../components/WaitingOnYou';
+import { prose } from '../format';
 
 const TYPE_META: Record<string, { label: string; cls: string }> = {
   bug:     { label: 'Bug',     cls: 'bg-red-900/50 text-red-300' },
@@ -37,7 +38,7 @@ const FILTERS: (TicketStatus | 'all')[] = [
 /** The API reports a refused transition as {"error": "..."}; show the reason. */
 function errorText(e: unknown): string {
   if (e instanceof ApiError) {
-    try { return JSON.parse(e.body || '{}').error ?? e.body } catch { return e.body }
+    try { return prose(JSON.parse(e.body || '{}').error ?? e.body) } catch { return prose(e.body) }
   }
   return String(e)
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getProjects, addProject, browseFs, scanProject } from '../api/client';
 import type { Project, FsBrowseResult } from '../api/client';
+import { counted, money, percent } from '../format';
 
 export default function Projects() {
   const navigate = useNavigate();
@@ -105,7 +106,7 @@ export default function Projects() {
         {projects.map((p) => {
           const s = p.stats;
           const successRate = s && s.total_runs > 0
-            ? Math.round((s.completed / s.total_runs) * 100) + '%' : null;
+            ? percent(s.completed / s.total_runs) : null;
           return (
             <div key={p.id}
               onClick={() => navigate('/projects/' + p.id + '/tasks', { state: { tab: 'plan' } })}
@@ -115,9 +116,9 @@ export default function Projects() {
               <p className='text-xs text-gray-500 font-mono truncate mb-3'>{p.project_path}</p>
               {s && s.total_runs > 0 && (
                 <div className='flex items-center gap-3 text-xs text-gray-500 border-t border-white/5 pt-3'>
-                  <span>{s.total_runs} run{s.total_runs !== 1 ? 's' : ''}</span>
+                  <span>{counted(s.total_runs, 'run')}</span>
                   {successRate && <span className='text-green-400'>{successRate} success</span>}
-                  <span className='ml-auto'>${(s.total_cost_usd ?? 0).toFixed(3)}</span>
+                  <span className='ml-auto tabular-nums'>{money(s.total_cost_usd)}</span>
                 </div>
               )}
             </div>

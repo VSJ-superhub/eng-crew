@@ -4,6 +4,7 @@ import {
   getAwaitingSubtaskReview, resolveSubtaskReview,
   SubtaskPlan, SubtaskReview,
 } from '../api/client'
+import { count } from '../format'
 
 // ── Shared constants ──────────────────────────────────────────────────────────
 
@@ -146,7 +147,7 @@ function PlanCard({ runId, onDone }: { runId: number; onDone: () => void }) {
             >
               {submitting
                 ? 'Approving…'
-                : `Approve & Run${selected.size < plan.length && plan.length > 0 ? ` (${selected.size}/${plan.length} subtasks)` : ''}`}
+                : `Approve & Run${selected.size < plan.length && plan.length > 0 ? ` (${count(selected.size)}/${count(plan.length)} subtasks)` : ''}`}
             </button>
           </>
         )}
@@ -255,7 +256,7 @@ export default function Review() {
           <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${
             total > 0 ? 'bg-amber-700/40 text-amber-300' : 'bg-[#2d3748] text-[#94a3b8]'
           }`}>
-            {total === 0 ? 'Nothing pending' : `${total} pending`}
+            {total === 0 ? 'Nothing pending' : `${count(total)} pending`}
           </span>
         )}
       </div>

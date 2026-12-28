@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { RunEvent } from '../api/client'
+import { dateTime, prose } from '../format'
 
 interface Props { events: RunEvent[] }
 type Level = 'all' | 'error' | 'warn' | 'info'
@@ -8,11 +9,6 @@ function lineColor(type: string): string {
   if (type === 'error') return 'text-red-400'
   if (type === 'warning') return 'text-yellow-400'
   return 'text-[#94a3b8]'
-}
-
-function fmtTime(iso: string): string {
-  try { return new Date(iso).toLocaleTimeString('en', { hour12: false }) }
-  catch { return iso }
 }
 
 function matchesLevel(level: Level, type: string): boolean {
@@ -37,7 +33,7 @@ export default function OutputViewer({ events }: Props) {
   })
 
   const copyAll = () => {
-    const text = visible.map(e => '[' + fmtTime(e.created_at) + '] [' + e.agent + '] ' + e.message).join('\n')
+    const text = visible.map(e => '[' + dateTime(e.created_at) + '] [' + e.agent + '] ' + prose(e.message)).join('\n')
     navigator.clipboard.writeText(text)
   }
 
@@ -62,10 +58,10 @@ export default function OutputViewer({ events }: Props) {
         {visible.length === 0 ? <div className='text-[#94a3b8]'>No entries.</div> : visible.map(e => {
           const isPreprocessor = e.agent === 'preprocessor'
           return (
-            <div key={e.id} className={`flex gap-2 leading-5 ${isPreprocessor ? 'opacity-60 italic' : ''}`}>
-              <span className='text-[#4a5568] shrink-0'>{fmtTime(e.created_at)}</span>
+            <div key={e.id} className={`flex flex-wrap gap-x-2 leading-5 ${isPreprocessor ? 'opacity-60 italic' : ''}`}>
+              <span className='text-[#4a5568] shrink-0 tabular-nums'>{dateTime(e.created_at)}</span>
               <span className='text-[#a78bfa]/70 shrink-0'>[{isPreprocessor ? '⚙ ' : ''}{e.agent}]</span>
-              <span className={lineColor(e.event_type)}>{e.message}</span>
+              <span className={'min-w-0 break-words ' + lineColor(e.event_type)}>{prose(e.message)}</span>
             </div>
           )
         })}

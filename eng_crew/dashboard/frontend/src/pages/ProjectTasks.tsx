@@ -11,6 +11,7 @@ import WaitingOnYou from '../components/WaitingOnYou';
 import type {
   Project, Roadmap, RoadmapCard, RoadmapState, Ticket, TicketEvent, TicketStatus, Wip,
 } from '../api/client';
+import { count, counted, dateTime, moneyInput, prose } from '../format';
 
 const STATUS_BADGE: Record<string, string> = {
   backlog:     'bg-gray-500/20 text-gray-400',
@@ -59,7 +60,7 @@ const NEXT: Record<string, TicketStatus[]> = {
  *  criterion, the WIP limit — as {"error": "..."}; show that, not the raw body. */
 function errorText(e: unknown): string {
   if (e instanceof ApiError) {
-    try { return JSON.parse(e.body || '{}').error ?? e.body } catch { return e.body }
+    try { return prose(JSON.parse(e.body || '{}').error ?? e.body) } catch { return prose(e.body) }
   }
   return String(e)
 }
@@ -74,7 +75,7 @@ function WipBar({ wip }: { wip: Wip }) {
           Work in progress
         </p>
         <p className={'text-sm font-mono ' + (over ? 'text-amber-400' : 'text-gray-300')}>
-          {wip.in_flight} / {wip.limit}
+          {count(wip.in_flight)} / {count(wip.limit)}
         </p>
       </div>
       <div className='h-1.5 w-full bg-white/5 rounded-full overflow-hidden'>
@@ -84,7 +85,7 @@ function WipBar({ wip }: { wip: Wip }) {
       <p className='text-[11px] text-gray-600 mt-2'>
         {over
           ? 'At the limit — finish something before starting more.'
-          : `${wip.slots} slot${wip.slots === 1 ? '' : 's'} free. There are no sprints: pull from the queue when a slot opens.`}
+          : `${counted(wip.slots, 'slot')} free. There are no sprints: pull from the queue when a slot opens.`}
       </p>
     </div>
   )
@@ -104,8 +105,8 @@ function TicketHistory({ ticketId, status }: { ticketId: number; status: string 
     <ol className='space-y-1'>
       {events.map(e => (
         <li key={e.id} className='text-[11px] text-gray-500 flex flex-wrap gap-x-2'>
-          <span className='font-mono text-gray-600'>
-            {new Date(e.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+          <span className='font-mono tabular-nums text-gray-600'>
+            {dateTime(e.created_at)}
           </span>
           <span className='text-gray-300'>
             {e.from_status
@@ -113,7 +114,7 @@ function TicketHistory({ ticketId, status }: { ticketId: number; status: string 
               : `Created (${LANE_LABEL[e.to_status] ?? e.to_status})`}
           </span>
           <span className='text-violet-400'>{e.actor}</span>
-          {e.note && <span className='text-gray-600 min-w-0 break-words'>— {e.note}</span>}
+          {e.note && <span className='text-gray-600 min-w-0 break-words'>— {prose(e.note)}</span>}
         </li>
       ))}
     </ol>
@@ -293,7 +294,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             </p>
           ) : resolution && !conflicted && (
             <p className={'text-[11px] ' + (resolved ? 'text-emerald-400' : 'text-amber-400')}>
-              {resolution.replace(/^resolve:\s*/, '')}
+              {prose(resolution.replace(/^resolve:\s*/, ''))}
             </p>
           )}
           {!ticket.resolving && (conflicted || (resolution && !resolved)) && (
@@ -321,9 +322,9 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
                 </span>
                 <span className='text-[10px] text-gray-600'>triage</span>
               </div>
-              <p className='text-xs text-gray-400'>{diagnosis.summary}</p>
+              <p className='text-xs text-gray-400'>{prose(diagnosis.summary)}</p>
               <p className='text-xs text-gray-300'>
-                <span className='text-gray-500'>Next step: </span>{diagnosis.next_step}
+                <span className='text-gray-500'>Next step: </span>{prose(diagnosis.next_step)}
               </p>
             </div>
           ) : null}
@@ -387,7 +388,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
               <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>Review</p>
               {ticket.review_stopped ? (
                 <p className='text-xs text-amber-400'>
-                  No verdict — {ticket.review_stopped}
+                  No verdict — {prose(ticket.review_stopped)}
                 </p>
               ) : (
                 <p className='text-xs text-gray-400'>
@@ -425,7 +426,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
         version={`${ticket.status}:${ticket.run_id}:${ticket.spent_usd}`}
         budgetUsd={limit}
         budgetControl={limit !== undefined && (
-          <InlineEdit label='Change budget' initial={limit.toFixed(2)} busy={busy}
+          <InlineEdit label='Change budget' initial={moneyInput(limit)} busy={busy}
             validate={budgetProblem}
             onSave={amount => onBudget(ticket.id, Number(amount))} />
         )}
@@ -510,7 +511,7 @@ function RoadmapView({ projectId }: { projectId: number }) {
       <div className='flex flex-wrap gap-2'>
         {ROADMAP_STATES.filter(s => board.counts[s] > 0).map(s => (
           <span key={s} className={'text-[11px] px-2 py-0.5 rounded ' + ROADMAP_BADGE[s]}>
-            {board.counts[s]} {ROADMAP_LABEL[s]}
+            {count(board.counts[s])} {ROADMAP_LABEL[s]}
           </span>
         ))}
       </div>
@@ -524,7 +525,7 @@ function RoadmapView({ projectId }: { projectId: number }) {
           <div key={area} className='space-y-2'>
             <div className='flex items-center justify-between px-1'>
               <p className='text-[10px] uppercase tracking-wider font-semibold text-gray-500'>{area}</p>
-              <span className='text-[10px] text-gray-600 font-mono'>{cards.length}</span>
+              <span className='text-[10px] text-gray-600 font-mono tabular-nums'>{count(cards.length)}</span>
             </div>
             {cards.map(c => (
               <RoadmapCardView key={c.id} card={c} busy={busy === c.id} onArea={handleArea} />
@@ -729,7 +730,7 @@ export default function ProjectTasks() {
                 <p className='text-[10px] uppercase tracking-wider font-semibold text-gray-500'>
                   {LANE_LABEL[lane.status]}
                 </p>
-                <span className='text-[10px] text-gray-600 font-mono'>{lane.items.length}</span>
+                <span className='text-[10px] text-gray-600 font-mono tabular-nums'>{count(lane.items.length)}</span>
               </div>
               {lane.items.length === 0
                 ? <p className='text-[11px] text-gray-700 italic px-1'>empty</p>
