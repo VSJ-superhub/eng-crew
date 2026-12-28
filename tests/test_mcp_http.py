@@ -36,8 +36,10 @@ EXPECTED_TOOLS = {
     "services_status",
     "stop_services",
     "list_tickets",
+    "new_project",
     "show_ticket",
     "show_roadmap",
+    "set_autopilot",
 }
 
 HEADERS = {
@@ -78,8 +80,13 @@ def _auth(token: str = TOKEN) -> dict[str, str]:
     return {**HEADERS, "Authorization": f"Bearer {token}"}
 
 
-def _rpc_result(response: httpx.Response) -> dict[str, Any]:
-    """The JSON-RPC result, whether the server answered in JSON or one SSE event."""
+def _rpc_result(response: Any) -> dict[str, Any]:
+    """The JSON-RPC result, whether the server answered in JSON or one SSE event.
+
+    ``response`` is whatever TestClient returns: an httpx-shaped Response whose
+    class comes from the httpx generation Starlette's TestClient was built on,
+    which need not be the ``httpx`` module imported here.
+    """
     assert response.status_code == 200, response.text
     if response.headers.get("content-type", "").startswith("text/event-stream"):
         data = [line[5:].strip() for line in response.text.splitlines()
@@ -142,6 +149,68 @@ def test_stdio_server_still_lists_the_same_tools_as_http(client: TestClient) -> 
     over_stdio = asyncio.run(stdio_tools())
     assert over_stdio == EXPECTED_TOOLS
     assert over_stdio == _http_tools(client)
+
+
+# --- a remote connector can act, not only read -----------------------------
+
+
+def _http_call(client: TestClient, name: str, arguments: dict[str, Any]) -> str:
+    """Initialize over /mcp, call one tool, and return its text reply."""
+    init = client.post("/mcp", headers=_auth(), json=INITIALIZE)
+    _rpc_result(init)
+    headers = _auth()
+    session = init.headers.get("mcp-session-id")
+    if session:
+        headers["mcp-session-id"] = session
+    client.post("/mcp", headers=headers,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}
+    result = _rpc_result(client.post("/mcp", headers=headers, json=call))
+    assert not result.get("isError"), result
+    return "".join(part.get("text", "") for part in result["content"])
+
+
+def test_run_task_is_callable_over_http(client: TestClient,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    from eng_crew import dispatch
+
+    seen: dict[str, Any] = {}
+
+    def fake_dispatch(project_path: str, task: str, acceptance_criteria: str = "",
+                      **kwargs: Any) -> dispatch.Dispatch:
+        seen.update(project_path=project_path, task=task,
+                    criteria=acceptance_criteria, actor=kwargs.get("actor"))
+        return dispatch.Dispatch(True, "building ticket 11", ticket_id=11,
+                                 started=True, criteria_source="given")
+
+    monkeypatch.setattr(dispatch, "dispatch_task", fake_dispatch)
+
+    out = _http_call(client, "run_task", {
+        "project_path": str(ROOT), "task": "add pagination",
+        "acceptance_criteria": "- 20 rows",
+    })
+
+    assert seen == {"project_path": str(ROOT), "task": "add pagination",
+                    "criteria": "- 20 rows", "actor": "user"}
+    assert "Task dispatched" in out and "#11" in out
+
+
+def test_set_autopilot_is_callable_over_http(client: TestClient,
+                                             tmp_path: pathlib.Path) -> None:
+    from eng_crew import autopilot
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    tracker.ensure_project(str(proj))
+
+    out = _http_call(client, "set_autopilot", {"project_path": str(proj), "state": "on"})
+    assert autopilot.enabled(str(proj))
+    assert "autopilot is on" in out.lower()
+
+    out = _http_call(client, "set_autopilot", {"project_path": str(proj), "state": "off"})
+    assert not autopilot.enabled(str(proj))
+    assert "autopilot is off" in out.lower()
 
 
 # --- criterion 3 + 4: 401 without a valid token; the rest is unaffected ----

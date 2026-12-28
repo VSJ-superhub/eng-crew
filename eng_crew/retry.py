@@ -109,7 +109,7 @@ def _builds(ticket_id: int) -> list[dict[str, Any]]:
     from . import usage_limit
 
     return [r for r in tracker.get_ticket_runs(ticket_id)
-            if r.get("status") != usage_limit.RUN_STATUS]
+            if r.get("status") not in usage_limit.NOT_A_BUILD]
 
 
 def _rejection(events: list[dict[str, Any]]) -> dict[str, Any] | None:

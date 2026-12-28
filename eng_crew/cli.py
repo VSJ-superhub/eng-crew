@@ -786,17 +786,22 @@ def ticket(
 def resume(
     run_id: int = typer.Argument(..., help="Run ID to resume (shown in dashboard or terminal output)."),
     env_file: Optional[Path] = typer.Option(None, "--env", help="Path to .env file."),
+    log_path: Path | None = typer.Option(
+        None, "--log-path", help="Where this run's output is being captured."
+    ),
 ) -> None:
-    """Resume an interrupted run from its last checkpoint."""
+    """Resume an interrupted run; a ticket's run builds its ticket."""
     cfg = load_settings(env_file)
     console.print(f"[bold]Resuming run {run_id}...[/]")
     try:
         from eng_crew.run import resume_run  # type: ignore[import]
 
-        ok = resume_run(run_id)
-        if not ok:
-            console.print(f"[red]Run {run_id} not found or could not be resumed.[/red]")
+        result = resume_run(run_id, actor="cli", settings=cfg,
+                            log_path=str(log_path) if log_path else None)
+        if not result:
+            console.print(result.detail, style="red", markup=False)
             raise typer.Exit(1)
+        console.print(result.detail, markup=False)
     except ImportError:
         console.print("[red]Pipeline modules not available. Run `pip install eng-crew`.[/red]")
         raise typer.Exit(1)
@@ -830,7 +835,7 @@ def status(
     for r in runs:
         status_color = {
             "completed": "green", "unverified": "yellow",
-            "failed": "red", "running": "cyan", "usage_limit": "magenta",
+            "failed": "red", "running": "cyan", "usage_limit": "magenta", "resumed": "dim",
         }.get(
             str(r.get("status", "")), "white"
         )

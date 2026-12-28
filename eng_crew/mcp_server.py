@@ -6,14 +6,16 @@ Launch:  python -m eng_crew.mcp_server
 
 Tools:
   run_task(project_path, task)   — file a task as a ticket and build it (background)
+  new_project(name, path, goal)  — set up a project and plan it into backlog tickets
   list_projects()                — registered projects and their paths
-  resume_run(run_id)             — resume an interrupted run from its last checkpoint
+  resume_run(run_id)             — resume an interrupted run (a ticket's run builds its ticket)
   start_services(project_path?)  — start dashboard (+ discord bot if token set)
   stop_services(service?)        — stop managed services
   services_status()              — what is running + ports
   list_tickets(project_path, status?, limit?) — a project's tickets (Discord /backlog)
   show_ticket(ticket_id)         — one ticket in full (Discord /ticket)
   show_roadmap(project_path)     — tickets by area, prerequisites first (/roadmap)
+  set_autopilot(project_path, state) — turn a project's autopilot on/off (/autopilot)
 
 Design notes:
   - A dispatched task is a ticket (see eng_crew/dispatch.py), so its build gets
@@ -24,7 +26,8 @@ Design notes:
     are launched with approval disabled — the dispatch itself is the approval.
     The full multi-agent graph (with the dashboard HITL gate) is opt-in via
     ENG_CREW_ENABLE_MULTI_AGENT.
-  - Sprint/plan tooling from the legacy system is intentionally omitted.
+  - Sprint tooling from the legacy system is intentionally omitted. Planning is
+    reached only through new_project, and it only files backlog tickets.
 """
 from __future__ import annotations
 
@@ -277,6 +280,123 @@ def run_task(project_path: str, task: str, acceptance_criteria: str = "",
 
 
 @mcp.tool()
+def new_project(name: str = "", project_path: str = "", goal: str = "",
+                users: str = "", tech_stack: str = "", constraints: str = "") -> str:
+    """
+    Set up a new project from a brief and plan it into backlog tickets.
+
+    Interview first. Before you call this, ask the user these questions, and do
+    not guess or invent an answer the user did not give:
+      1. What is the name of the project?
+      2. Which folder holds it? (An absolute path. It may be new or have files.)
+      3. What is the goal? What must the finished product do?
+      4. Who are the users? (optional)
+      5. Which tech stack must it use? (optional)
+      6. Which constraints apply: budget, hosting, deadline, rules? (optional)
+    Show the user the brief and get a yes before you call.
+
+    The call makes the folder and a git repository with an initial commit, writes
+    CLAUDE.md from the brief, registers the project and starts the planner (a
+    paid model call) in the background. It returns at once. Existing files are
+    never changed and an existing repository gets no commit.
+
+    The planner's tickets go to backlog. This approves no ticket and starts no
+    build: the user decides which tickets to build. Read them with list_tickets,
+    which also shows why planning failed, if it did.
+
+    Args:
+        name:         Project name. Required.
+        project_path: Absolute path of the project folder. Required.
+        goal:         What the project must do, in the user's terms. Required.
+        users:        Who uses it.
+        tech_stack:   Languages, frameworks and services; commas between them.
+        constraints:  Limits the plan must respect.
+    """
+    from eng_crew import project_intake
+
+    brief = project_intake.Brief.of(
+        name=name, project_path=project_path, goal=goal,
+        users=users, tech_stack=tech_stack, constraints=constraints,
+    )
+    missing = brief.missing()
+    if missing:
+        return _questions(brief, missing)
+    try:
+        result = project_intake.create(brief, env=_base_env, python_exe=_PYTHON)
+    except project_intake.IntakeError as e:
+        return f"Error: {e}"
+    except Exception as e:
+        return f"Error: the project was not set up: {e}"
+    return _intake_reply(brief, result)
+
+
+def _questions(brief: Any, missing: list[str]) -> str:
+    from eng_crew import project_intake
+
+    lines = ["Nothing was changed: the brief is incomplete. Ask the user, then call "
+             "new_project again with the answers:"]
+    lines += [f"  - {project_intake.REQUIRED_QUESTIONS[key]} ({key})" for key in missing]
+    optional = [f"  - {question} ({key})"
+                for key, question in project_intake.OPTIONAL_QUESTIONS.items()
+                if not getattr(brief, key)]
+    if optional:
+        lines.append("Optional, if you did not ask yet:")
+        lines += optional
+    return "\n".join(lines)
+
+
+def _intake_reply(brief: Any, result: Any) -> str:
+    dashboard = _load_state().get("services", {}).get("dashboard", {})
+    dash_port = dashboard.get("port", _DEFAULT_DASH_PORT)
+    see = [
+        f'  Tickets : list_tickets("{result.path}")',
+        f"            or http://localhost:{dash_port}",
+    ]
+    if result.planning in ("running", "planned"):
+        state = ("Planning is already in progress" if result.planning == "running"
+                 else "This project is already planned")
+        return "\n".join([
+            f"{state}. Nothing was changed and no second plan was started.",
+            f"  Project : #{result.project_id}",
+            f"  Path    : {result.path}",
+            *see,
+        ])
+
+    folder = result.folder
+    git_line = {
+        "new": "new repository with an initial commit",
+        "existing": "existing repository, no commit made",
+        "parent": "part of a repository further up, no repository or commit made",
+    }[folder.git]
+    lines = [
+        "Project set up" if result.registered else "Project was already registered",
+        f"  Project : #{result.project_id} {brief.name if result.registered else ''}".rstrip(),
+        f"  Path    : {result.path}",
+        f"  Folder  : {'created' if folder.created else 'existing'}",
+        f"  Git     : {git_line}",
+        "  CLAUDE.md: " + ("written from the brief" if folder.claude_md_written
+                           else "already there, kept as it was"),
+    ]
+    if folder.claude_md_written and folder.git != "new":
+        lines.append("  Note    : CLAUDE.md is not committed. Commit it before a build, "
+                     "so that the build reads it.")
+    if folder.git == "new" and folder.had_files:
+        lines.append("  Note    : the initial commit holds the existing files, without "
+                     "secrets and dependency folders (see .git/info/exclude).")
+    if folder.no_identity:
+        lines.append("  Note    : git has no user.name or user.email. Set both before "
+                     "a build.")
+    if result.planning == "started":
+        lines.append("  Planning: started in the background. Its tickets go to backlog; "
+                     "nothing is approved or built.")
+        lines.append(f"  Log     : {result.log_path}")
+    else:
+        lines.append(f"  Planning: NOT started — {result.error}. Call new_project again "
+                     "to retry.")
+    return "\n".join(lines + see)
+
+
+@mcp.tool()
 def list_projects() -> str:
     """List all projects registered in the eng-crew database, with their paths."""
     try:
@@ -301,31 +421,22 @@ def list_projects() -> str:
 @mcp.tool()
 def resume_run(run_id: int) -> str:
     """
-    Resume an interrupted run from its last checkpoint.
+    Resume an interrupted run. A run of a ticket builds that ticket again, under
+    its WIP limit and budget, with review and QA. A run a usage limit paused
+    continues in its worktree.
 
     Args:
         run_id: The run ID shown in the dashboard or returned by run_task().
     """
-    env = {**_base_env, "PYTHONIOENCODING": "utf-8", "ENG_CREW_REQUIRE_APPROVAL": "false"}
-    log_file = _DATA_DIR / "logs" / f"resume_{run_id}_{int(time.time())}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    from eng_crew.run import resume_run as _resume
+
     try:
-        log = open(log_file, "w")
-        proc = subprocess.Popen(
-            [_PYTHON, "-u", "-m", "eng_crew", "resume", str(run_id)],
-            cwd=str(_ENG_CREW_ROOT),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
-        )
-        return (
-            f"Resume dispatched for run #{run_id} (pid={proc.pid})\n"
-            f"  Log : {log_file}"
-        )
+        result = _resume(run_id, actor="mcp", detach=True)
     except Exception as e:
         return f"Failed to resume run #{run_id}: {e}"
+    if not result:
+        return f"Resume refused for run #{run_id}: {result.detail}"
+    return f"Resume dispatched for run #{run_id}\n  {result.detail}"
 
 
 @mcp.tool()
@@ -505,6 +616,7 @@ def list_tickets(project_path: str, status: str = "", limit: int = 20) -> str:
     Shows the WIP line (in flight / limit / free slots), a tally per status, and
     the tickets grouped in lifecycle order, each with its id, name, summary,
     priority, spend against budget, a no-criteria flag and what it is blocked by.
+    Says when planning is still in progress, or why it failed.
 
     Args:
         project_path: Absolute path to the project root, as for run_task.
@@ -575,6 +687,64 @@ def show_roadmap(project_path: str, limit: int = 30) -> str:
         ))
     except Exception as e:
         return f"Error reading the roadmap: {e}"
+
+
+# ── Autopilot ────────────────────────────────────────────────────────────────────
+# The switch `eng-crew autopilot <path> on|off` and Discord's /autopilot flip, so a
+# remote connector can turn a project's queue on or off from a phone. It calls
+# autopilot.set_enabled, the same function they call. The caller of an MCP tool
+# is a person — the same person run_task credits — never one of tickets.ROBOTS.
+_MCP_ACTOR = "user"
+
+
+@mcp.tool()
+def set_autopilot(project_path: str, state: str) -> str:
+    """
+    Turn a project's autopilot on or off, as `eng-crew autopilot` and Discord's /autopilot do.
+
+    On, the project's queue starts its first unblocked `ready` ticket whenever a
+    WIP slot frees, under the same WIP limit, ticket budgets and daily autopilot
+    cap. It never approves a backlog ticket, never merges, never pushes and never
+    ships, and any failure switches it off again. Turning it on starts nothing
+    by itself. Returns the new state and today's spend against the cap.
+
+    Args:
+        project_path: Absolute path of a registered project (see list_projects).
+        state:        "on" or "off".
+    """
+    from eng_crew import autopilot, tracker
+
+    path = tracker.normalize_project_path(str(project_path or "").strip())
+    wanted = str(state or "").strip().lower()
+    if wanted not in ("on", "off"):
+        return f"Error: {state!r} is not 'on' or 'off'."
+    if not path:
+        return "Error: a project path is needed."
+    try:
+        if not tracker.get_project_by_path(path):
+            # set_enabled registers a path it does not know; a remote caller's
+            # typo must not become a project, so refuse before calling it.
+            return (f"Error: eng-crew has no project at {path} — list_projects "
+                    f"shows the registered ones.")
+        now = autopilot.set_enabled(path, wanted == "on", _MCP_ACTOR)
+    except Exception as e:
+        return f"Error setting autopilot: {e}"
+
+    name = now.get("name") or Path(path).name or path
+    lines = [
+        f"Autopilot is {'on' if now['enabled'] else 'off'} for {name} — "
+        f"${now['spent_usd']:.2f} of today's ${now['cap_usd']:.2f} cap spent.",
+        f"  Project : {now['project_path']}",
+    ]
+    if now["enabled"]:
+        lines.append("  It starts the first unblocked ready ticket whenever a WIP slot "
+                     "frees. It approves nothing and switches off on any failure.")
+        if now["at_cap"]:
+            lines.append("  The daily cap is reached — the next pull switches it off.")
+    if now.get("paused_until_text"):
+        lines.append(f"  Paused by a Claude usage limit — it continues by itself at "
+                     f"{now['paused_until_text']}.")
+    return "\n".join(lines)
 
 
 @mcp.tool()

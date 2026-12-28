@@ -122,6 +122,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   one naming what is unfinished and leaves the ticket where it was. A
   dependency that would close a cycle is refused rather than stored. A ticket
   with no dependencies behaves exactly as it always did.
+- A ticket is built once at a time: starting a build of a ticket that already
+  has a run in status `running` is refused, naming that run, and starts no run
+  or worktree (`tickets.refuse_second_build`, `tickets.AlreadyBuilding`). The
+  check sits in `run.run_ticket` — what `eng-crew ticket <id>` runs, so every
+  surface's launched build hits it — and before the claim in
+  `dispatch.build_ticket` / `_claim_and_launch` (Discord `/build`, MCP
+  `run_task`, autopilot pulls) and the dashboard launch, which answers 409. It
+  is not a failure, so autopilot stays on. A run that finished — completed,
+  failed or paused — does not count, and the ticket builds as before.
 - A dependent ticket's run starts from its prerequisites' work
   (`eng_crew/basing.py`). A prerequisite counts as met when it is `done`, but
   its work sits on its run's branch until somebody merges it — so when a
@@ -180,6 +189,26 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   a build of the goal text. Running queued work builds the actual tickets — the
   task handed to the pipeline is the ticket's title, description, and acceptance
   criteria.
+- The MCP tool `new_project` (`eng_crew/project_intake.py`) takes a name, an
+  absolute project path and a brief (goal; optional users, tech stack,
+  constraints). The calling Claude does the interview: the docstring lists the
+  questions, and a call with no name, path or goal changes nothing and returns
+  them. A relative path, a drive root, or a folder that holds the home folder is
+  refused. It writes `CLAUDE.md` from the brief, runs `git init` with an initial
+  commit, registers the project and starts the planner in its own process
+  (`python -m eng_crew.project_intake <plan_id>`, log under `<data dir>/logs`),
+  then returns at once. No existing file is changed, and an existing repository
+  (or a folder with files inside one) gets no commit. The initial commit of a
+  folder with files leaves out secrets and dependency folders
+  (`.git/info/exclude`). Its tickets go to `backlog`; it approves nothing and
+  starts no build. A project whose plan is in progress or already filed tickets
+  is not touched again. A planner failure is recorded on the plan, and a plan
+  with no result after 30 minutes counts as failed (`planning.plan_state`);
+  `list_tickets` and Discord `/backlog` show either state
+  (`planning.plan_note`). The planner's model call is not charged to a ticket or
+  to a Console session. Its git calls and its process close stdin and capture
+  output, because the stdio server's pipes carry the protocol. In the Console it
+  is not read-only: Allow once and Deny only.
 - The Manager (`eng_crew/manager.py`) is the product manager: an Ideate
   conversation (dashboard or Discord `/ideate`) ends in a ticket proposal — title,
   description, acceptance criteria — and accepting it files a backlog ticket
@@ -363,6 +392,21 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   continues in one day (`autopilot.MAX_LIMIT_CONTINUES_PER_DAY`), the next
   limit switches autopilot off for every project and posts once, asking a
   person.
+- A resumed run of a ticket is a build of that ticket (`run.resume_run`, the
+  one function behind `eng-crew resume`, the MCP `resume_run` tool and the
+  dashboard's Resume button; the last two pass `detach=True`, which checks the
+  refusals and then starts `eng-crew resume` in its own process). It goes
+  through `run.run_ticket`, so the claim, WIP limit, budget, spend, lifecycle,
+  review and QA are a build's, and a second usage limit pauses it again. A
+  `backlog` or `rejected` ticket is approved to `ready` first, credited to the
+  person. A paused run whose ticket builds again, by a resume or any other
+  build, becomes run status `resumed` (`usage_limit.RESUMED_STATUS`); like
+  `usage_limit` it is not a failure or a build. A run with no ticket resumes as
+  a new run, and continues in its worktree if a usage limit paused it.
+  `run.resume_refusal` refuses, before anything changes: a ticket that is
+  building, in flight, done or shipped; a run a newer run of the ticket
+  replaced; anything a build would refuse (WIP, budget, prerequisites, another
+  active run of the project); and a run still recorded as running.
 - A failing ticket is read for you (`eng_crew/triage.py`). Triage is on by
   default; `ENG_CREW_TRIAGE_ENABLED=false` turns it off. A ticket whose run
   finishes `failed`, whose review comes back `changes_requested` or is
@@ -451,13 +495,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   file (`--settings`, written under `<data dir>/agent-sessions`, so the target
   project receives no files): a **PreToolUse guard** (`eng_crew/hooks.py`) that
   refuses `git push`, a git command that would move `main`/`master` or point at
-  another checkout, an Edit/Write outside the session's working directory, and a
-  write to a `.env` — each with a reason the agent reads, while leaving a run's
+  another checkout, an Edit/Write outside the session's working directory, a
+  write to a `.env`, and any call that names eng-crew's live data directory or
+  its tracking.db (written out, relative, `~`- or Git Bash-spelled) — each with
+  a reason the agent reads, while leaving a run's
   ordinary work, the conflict resolver's merges inside its worktree included,
   alone; and a **SessionStart `compact` hook** that puts the ticket's title,
   acceptance criteria and base branch back after a compaction, which is exactly
   when an agent forgets what it was asked for. A session with no ticket gets no
-  such hook. The hooks are the standard library and this interpreter — no
+  such hook. Every session, and the verification gate's checks, also run with
+  `ENG_CREW_DATA_DIR` (and `ENG_CREW_HOME`) pointed at a scratch directory for
+  that run's worktree (`hooks.session_env`, under the system temp directory),
+  so eng-crew run from inside a build — its own test suite included, when the
+  target is eng-crew itself — opens a throwaway tracker, never the live one.
+  The hooks are the standard library and this interpreter — no
   bash-only syntax, so they work on Windows — and the guard fails *closed* (a
   guard that cannot decide refuses) while the compaction hook fails open with a
   warning.
@@ -713,5 +764,11 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   401 reads the same. Neither the JWT nor the keys are logged. It is stateless
   with JSON replies, and the SDK's DNS rebinding check is off so a tunnel's
   public Host header is accepted — the credentials are what protect it. No
-  other route needs them.
+  other route needs them. A connector can act as well as read: `run_task`
+  files and builds a ticket over `/mcp` as over stdio, and `set_autopilot
+  (project_path, state)` turns a registered project's autopilot on or off
+  through `autopilot.set_enabled` — the CLI's and Discord's `/autopilot` path —
+  in a person's name (`user`, never one of `tickets.ROBOTS`), replying with the
+  new state and today's spend against the cap. An unregistered path is refused
+  with a reason, not registered.
 - Supports multiple LLM providers: Anthropic Claude CLI, OpenRouter, Gemini

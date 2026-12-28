@@ -18,9 +18,11 @@ mcp_server = pytest.importorskip(
 EXPECTED_TOOLS = {
     "list_projects",
     "list_tickets",
+    "new_project",
     "resume_run",
     "run_task",
     "services_status",
+    "set_autopilot",
     "show_roadmap",
     "show_ticket",
     "start_services",

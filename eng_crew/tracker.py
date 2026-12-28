@@ -861,6 +861,26 @@ def update_run_status(run_id: int, status: str) -> None:
         print(f"[tracker] update_run_status error: {e}", file=sys.stderr)
 
 
+def mark_run_resumed(run_id: int, new_run_id: int) -> None:
+    """Take a paused run off "paused" once ``new_run_id`` continues its work.
+
+    Only a run a usage limit paused changes. Its cost and finish time stay.
+    """
+    from .usage_limit import RESUMED_STATUS, RUN_STATUS
+
+    try:
+        with _lock:
+            with _connect() as conn:
+                conn.execute(
+                    "UPDATE runs SET status=?, final_summary="
+                    " COALESCE(final_summary || char(10) || char(10), '') || ?"
+                    " WHERE id=? AND status=?",
+                    (RESUMED_STATUS, f"Continued as run {new_run_id}.", run_id, RUN_STATUS),
+                )
+    except Exception as e:
+        print(f"[tracker] mark_run_resumed error: {e}", file=sys.stderr)
+
+
 def update_run_current_subtask(run_id: int, subtask_idx: int, description: str) -> None:
     """Update the current subtask index and description for a run."""
     try:
@@ -1976,6 +1996,16 @@ def get_ticket_runs(ticket_id: int) -> list[dict]:
         return []
 
 
+def get_running_ticket_run(ticket_id: int) -> dict[str, Any] | None:
+    """The run of this ticket still in status ``running``, newest first, if any."""
+    con = _connect()
+    row = con.execute(
+        "SELECT * FROM runs WHERE ticket_id=? AND status='running' ORDER BY id DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def get_ticket_run(ticket_id: int) -> dict | None:
     """The most recent run that attempted this ticket."""
     con = _connect()
@@ -2793,7 +2823,7 @@ def add_partial_memory(
         print(f"[tracker] add_partial_memory error: {e}", file=sys.stderr)
 
 
-def get_partial_memories(run_id: int) -> list[dict]:
+def get_partial_memories(run_id: int) -> list[dict[str, Any]]:
     """Return all incremental subtask records for a given run."""
     try:
         with _connect() as con:
