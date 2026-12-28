@@ -1705,7 +1705,7 @@ async def cmd_status(interaction: discord.Interaction):
         for r in recent:
             icon = {
                 "completed": "✅", "unverified": "⚠️", "failed": "❌",
-                "usage_limit": "⏸️",
+                "usage_limit": "⏸️", "resumed": "↪️",
             }.get(r.get("status"), "•")
             lines.append(f"  {icon} #{r['id']} · {run_line(r)}")
     first, *rest = _chunks("\n".join(lines) or "No runs yet.", 1900)

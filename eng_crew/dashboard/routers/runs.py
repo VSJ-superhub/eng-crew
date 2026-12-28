@@ -208,9 +208,15 @@ async def api_run_clarify(run_id: int, payload: ClarifyPayload):
     resolve_subtask_clarification(run_id, subtask_id, payload.answer)
     
     # Resume the run — it will load the state, see the answer in subtask, and continue
-    if not resume_run(run_id, clarification_answer=payload.answer):
-        return JSONResponse({"error": "State lost or could not resume"}, status_code=409)
-        
+    return _resume_response(
+        resume_run(run_id, clarification_answer=payload.answer, detach=True)
+    )
+
+
+def _resume_response(result: Any) -> JSONResponse:
+    if not result:
+        detail = getattr(result, "detail", "") or "State lost or could not resume"
+        return JSONResponse({"error": detail}, status_code=409)
     return JSONResponse({"ok": True})
 
 # ── Launch & HITL ─────────────────────────────────────────────────────────────
@@ -386,8 +392,7 @@ async def api_run_resume(run_id: int):
     if is_pause_requested(run_id):
         set_pause_requested(run_id, False)
         return JSONResponse({"ok": True, "unpaused": True})
-    if not resume_run(run_id): return JSONResponse({"error": "State lost"}, status_code=409)
-    return JSONResponse({"ok": True})
+    return _resume_response(resume_run(run_id, detach=True))
 
 @router.post("/runs/{run_id}/cancel")
 async def api_run_cancel(run_id: int):

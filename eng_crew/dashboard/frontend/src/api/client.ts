@@ -190,7 +190,7 @@ export function respondClarification(run_id: number, answer: string): Promise<{ 
 export function retryRun(id: number): Promise<{ ok: boolean }> { return post('/api/runs/' + id + '/retry', {}) }
 export function cancelRun(id: number): Promise<{ ok: boolean }> { return post('/api/runs/' + id + '/cancel', {}) }
 export function pauseRun(id: number): Promise<{ ok: boolean }> { return post('/api/runs/' + id + '/pause', {}) }
-export function resumeRun(id: number): Promise<{ ok: boolean }> { return post('/api/runs/' + id + '/resume', {}) }
+export function resumeRun(id: number): Promise<{ ok: boolean; unpaused?: boolean }> { return post('/api/runs/' + id + '/resume', {}) }
 export function getBacklog(status?: string, project?: string): Promise<BacklogItem[]> {
   const p = new URLSearchParams()
   if (status && status !== 'all') p.set('status', status)

@@ -7,7 +7,7 @@ Launch:  python -m eng_crew.mcp_server
 Tools:
   run_task(project_path, task)   — file a task as a ticket and build it (background)
   list_projects()                — registered projects and their paths
-  resume_run(run_id)             — resume an interrupted run from its last checkpoint
+  resume_run(run_id)             — resume an interrupted run (a ticket's run builds its ticket)
   start_services(project_path?)  — start dashboard (+ discord bot if token set)
   stop_services(service?)        — stop managed services
   services_status()              — what is running + ports
@@ -301,31 +301,22 @@ def list_projects() -> str:
 @mcp.tool()
 def resume_run(run_id: int) -> str:
     """
-    Resume an interrupted run from its last checkpoint.
+    Resume an interrupted run. A run of a ticket builds that ticket again, under
+    its WIP limit and budget, with review and QA. A run a usage limit paused
+    continues in its worktree.
 
     Args:
         run_id: The run ID shown in the dashboard or returned by run_task().
     """
-    env = {**_base_env, "PYTHONIOENCODING": "utf-8", "ENG_CREW_REQUIRE_APPROVAL": "false"}
-    log_file = _DATA_DIR / "logs" / f"resume_{run_id}_{int(time.time())}.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    from eng_crew.run import resume_run as _resume
+
     try:
-        log = open(log_file, "w")
-        proc = subprocess.Popen(
-            [_PYTHON, "-u", "-m", "eng_crew", "resume", str(run_id)],
-            cwd=str(_ENG_CREW_ROOT),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
-        )
-        return (
-            f"Resume dispatched for run #{run_id} (pid={proc.pid})\n"
-            f"  Log : {log_file}"
-        )
+        result = _resume(run_id, actor="mcp", detach=True)
     except Exception as e:
         return f"Failed to resume run #{run_id}: {e}"
+    if not result:
+        return f"Resume refused for run #{run_id}: {result.detail}"
+    return f"Resume dispatched for run #{run_id}\n  {result.detail}"
 
 
 @mcp.tool()
