@@ -532,7 +532,7 @@ def _pull(path: str, cfg: Any) -> Pull:
 
         # `queue` passes over a ticket whose prerequisites are unfinished, so
         # the head of this list is the first ticket that can actually start.
-        waiting = tickets.queue(path, limit=1)
+        waiting = tickets.queue(path, limit=1, check_shipped=False)
         if not waiting:
             return Pull(path, detail="no unblocked ticket is ready")
         ticket_id = int(waiting[0]["id"])
@@ -637,7 +637,14 @@ def on_ticket_event(ticket_id: int, kind: str, reason: str = "", *,
 # the cheap insurance — it reads the same switch and does the same pull.
 
 def sweep(settings: Any = None) -> list[Pull]:
-    """Pull once for every project whose autopilot is on."""
+    """Pull once for every project whose autopilot is on.
+
+    Each project's hand-merged tickets are shipped first, so one of them cannot
+    hold the WIP slot the pull is looking for. It is done here and not in
+    :func:`pull`, which runs no git command.
+    """
+    from . import shipping
+
     results: list[Pull] = []
     try:
         projects = tracker.list_autopilot_projects()
@@ -648,6 +655,7 @@ def sweep(settings: Any = None) -> list[Pull]:
         path = project.get("project_path") or ""
         if not path:
             continue
+        shipping.sweep(path, settings=settings)
         results.append(pull(path, settings=settings))
     return results
 

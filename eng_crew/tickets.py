@@ -625,7 +625,13 @@ def _tracker() -> Any:
 
 
 def wip(project_path: str, settings: Any = None) -> dict:
-    """WIP accounting for one project: the limit, what is in flight, free slots."""
+    """WIP accounting for one project: the limit, what is in flight, free slots.
+
+    Counting only. The tickets whose work somebody merged by hand are shipped
+    where a project's tickets are *listed* (:func:`board`, :func:`queue`,
+    :func:`roadmap`, and the dashboard's queue endpoint), not here: this is
+    also read while a build is being launched, which must not wait on git.
+    """
     limit = wip_limit(settings)
     in_flight = _tracker().count_tickets_in_flight(project_path)
     return {
@@ -637,15 +643,20 @@ def wip(project_path: str, settings: Any = None) -> dict:
 
 
 def queue(project_path: str, limit: int | None = None,
-          *, include_blocked: bool = False) -> list[dict]:
+          *, include_blocked: bool = False, check_shipped: bool = True) -> list[dict]:
     """The continuous queue: tickets in ``ready``, highest priority first.
 
     A ticket whose prerequisites are unfinished is passed over rather than left
     at the head of the queue blocking everything behind it — pulling it would
     be refused every time, and the tickets below it would never be reached.
     ``include_blocked`` is for a surface that is *showing* the queue rather
-    than pulling from it.
+    than pulling from it. ``check_shipped=False`` is for a caller that must
+    not run git, which the shipped check does.
     """
+    from . import shipping
+    if check_shipped:
+        shipping.sweep(project_path)    # hand-merged tickets hold no slot
+
     rows = _tracker().list_ready_tickets(project_path)
     if not include_blocked:
         rows = [t for t in rows if not is_blocked(t)]
@@ -653,8 +664,16 @@ def queue(project_path: str, limit: int | None = None,
 
 
 def move(ticket_id: int, to_status: str, actor: str, note: str = "",
-         *, settings: Any = None) -> dict:
+         *, settings: Any = None, human_act: bool = False) -> dict:
     """Move a ticket, recording who did it. Raises TransitionRefused if illegal.
+
+    ``human_act`` says this move only *records* something a person already
+    did outside eng-crew — merging a run's work into the project's default
+    branch (:mod:`eng_crew.shipping`). Shipping is still a human action; the
+    robot refusal below exists so no agent can decide a ticket is live, not to
+    stop eng-crew from noticing that somebody made it live. Nobody is pushed
+    about such a move either: the person it would reach is the person who did
+    it.
 
     Returns the updated ticket.
     """
@@ -674,7 +693,8 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
             f"a ticket in {from_status} can only move to {allowed}, not {to_status}"
         )
 
-    if to_status == SHIPPED and (actor or "system").strip().lower() in ROBOTS:
+    if (to_status == SHIPPED and not human_act
+            and (actor or "system").strip().lower() in ROBOTS):
         raise TransitionRefused(
             f"only a person can ship ticket {ticket_id} — {actor!r} is eng-crew itself"
         )
@@ -726,9 +746,10 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
     # that is done, failed or rejected is a ticket needing a person, and this
     # is the one place every surface that moves one passes through. It never
     # raises (:func:`eng_crew.notify.ticket_event`) — the move already landed.
-    from . import notify as notify_mod
-    notify_mod.on_transition(ticket_id, from_status, to_status, note,
-                             settings=settings)
+    if not human_act:
+        from . import notify as notify_mod
+        notify_mod.on_transition(ticket_id, from_status, to_status, note,
+                                 settings=settings)
 
     # And, last, the queue: a move that freed a WIP slot is the moment the next
     # ticket could start. Autopilot is off for every project by default, and it
@@ -837,6 +858,12 @@ def board(project_path: str, status: str | None = None, limit: int = 20) -> dict
     """
     from . import budget as budget_mod
     from . import review as review_mod
+    from . import shipping
+
+    # Listing a project's tickets is where eng-crew notices that somebody
+    # merged a run by hand: rate-limited, so showing the board costs at most
+    # one git check a minute.
+    shipping.sweep(project_path)
 
     rows = _tracker().list_project_tickets(project_path)
     counts = summarize(rows)
@@ -974,6 +1001,9 @@ def roadmap(project_path: str, limit: int | None = None) -> dict:
     a message (Discord's /roadmap does); the overflow count says how many were
     left out, since a truncation nobody can see is a lie about the roadmap.
     """
+    from . import shipping
+    shipping.sweep(project_path)        # same check the board runs
+
     rows = _tracker().list_project_tickets(project_path)
     cards = [roadmap_card(t) for t in _in_build_order(rows)]
 

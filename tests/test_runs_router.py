@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from typing import Any
 
 import pytest
 
@@ -62,15 +63,25 @@ def no_real_launches(monkeypatch):
     """Stub the subprocess launcher. Records calls; never starts anything."""
     calls: list = []
 
+    real_popen = subprocess.Popen
+
     class FakePopen:
-        def __init__(self, cmd, **kwargs):
+        def __init__(self, cmd: Any, **kwargs: Any) -> None:
             calls.append({"cmd": cmd, "kwargs": kwargs})
             self.pid = 4242
 
-        def poll(self):
+        def poll(self) -> None:
             return None
 
-    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    def launcher(cmd: Any, **kwargs: Any) -> Any:
+        # Listing a project's tickets asks git whether any of them have been
+        # merged by hand (eng_crew/shipping.py). A read-only query is not a
+        # run being started, which is what these tests watch for.
+        if cmd and str(cmd[0]).lower().replace(".exe", "").endswith("git"):
+            return real_popen(cmd, **kwargs)
+        return FakePopen(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launcher)
     return calls
 
 

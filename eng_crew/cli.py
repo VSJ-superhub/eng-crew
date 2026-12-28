@@ -307,6 +307,46 @@ def queue(
 
 
 @app.command()
+def shipped(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Ship the tickets whose work is already on the project's main branch.
+
+    The same check the ticket listings run by themselves, without waiting for
+    its rate limit: for a ticket somebody merged by hand, this is what frees
+    the WIP slot it is holding.
+    """
+    cfg = load_settings(env_file)
+    from eng_crew import shipping
+
+    path = str(project_path)
+    shipping.forget(path)
+    landed = shipping.sweep(path, force=True, settings=cfg)
+    if not landed:
+        console.print(
+            "[dim]No ticket's work has reached the main branch since the last "
+            "check.[/dim]"
+        )
+        return
+
+    table = Table(title=f"Shipped: {project_path.name}")
+    table.add_column("ID", style="bold cyan")
+    table.add_column("Title")
+    table.add_column("Merged into")
+    table.add_column("Commit")
+    for item in landed:
+        table.add_row(str(item["ticket_id"]), str(item["title"])[:60],
+                      item["branch"], item["commit"][:12])
+    console.print(table)
+    console.print(
+        f"[green]{len(landed)} ticket(s) shipped[/green] — their WIP slots are free."
+    )
+
+
+@app.command()
 def roadmap(
     project_path: Path = typer.Argument(
         ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
