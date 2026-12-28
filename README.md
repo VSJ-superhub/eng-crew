@@ -518,7 +518,24 @@ Visit http://localhost:9000, find the pending run, and click Approve — or reru
 ```bash
 eng-crew resume <run-id>
 ```
-Run IDs are shown in the dashboard and in terminal output.
+Run IDs are shown in the dashboard and in terminal output. The dashboard's
+**Resume** button and the MCP `resume_run` tool follow the same rules.
+
+A resumed run of a ticket is a build of that ticket. The WIP limit and the
+ticket's budget apply, the cost is charged to the ticket, and the ticket goes
+through the usual stages, with review and QA. A run that a Claude usage limit
+paused continues in its worktree and on its branch, if they still exist. The
+paused run then shows as resumed. A run with no ticket can also be resumed.
+
+eng-crew refuses a resume, says why and starts nothing when:
+
+- the ticket is building, in review, in QA, done or shipped;
+- a newer run of the ticket replaced the run;
+- the WIP limit or the ticket's budget does not permit a build, or another run
+  of the project is active;
+- the ticket waits on unfinished tickets, or has no acceptance criteria;
+- the run is still recorded as running. If its process is gone, cancel the run
+  first.
 
 ## eng-crew's own MCP server: stdio and HTTP
 

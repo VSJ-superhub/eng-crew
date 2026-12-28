@@ -13,6 +13,7 @@ const STATUS_COLORS: Record<string, string> = {
   pending: 'bg-gray-700/50 text-gray-300',
   awaiting_approval: 'bg-amber-900/50 text-amber-300',
   usage_limit: 'bg-amber-900/50 text-amber-300',
+  resumed: 'bg-gray-700/50 text-gray-300',
 }
 
 // Statuses whose raw name does not read as a sentence.
@@ -53,6 +54,7 @@ export default function RunsTable({ active, recent }: Props) {
           <option value='unverified'>Unverified</option>
           <option value='failed'>Failed</option>
           <option value='usage_limit'>Paused by usage limit</option>
+          <option value='resumed'>Resumed</option>
           <option value='pending'>Pending</option>
           <option value='awaiting_approval'>Awaiting Approval</option>
         </select>

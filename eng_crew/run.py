@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -58,7 +63,8 @@ def run_project(
 
 
 def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = None,
-               base_branch: str | None = None, settings=None) -> TeamState | None:
+               base_branch: str | None = None, settings=None,
+               resume_of: int | None = None) -> TeamState | None:
     """Build one ticket. Blocking.
 
     The task handed to the pipeline is the ticket itself — title, description,
@@ -80,6 +86,10 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     is recorded as paused, the ticket goes back to ``ready`` and autopilot waits
     for the reset time (:func:`_pause_for_usage_limit`). The next build of the
     ticket continues in the worktree that run left, on the same branch.
+
+    ``resume_of`` is the run :func:`resume_run` is resuming. That caller never
+    holds a claim, so the move to in_progress is always made, and a ticket that
+    is building by now refuses it.
     """
     from . import basing, tickets, tracker, usage_limit
 
@@ -122,12 +132,16 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
         basing.record_conflict(exc)
         raise
 
-    if ticket["status"] != tickets.IN_PROGRESS:
+    if resume_of is not None or ticket["status"] != tickets.IN_PROGRESS:
         tickets.move(ticket_id, tickets.IN_PROGRESS, actor, "build started", settings=cfg)
 
     task = tickets.task_text(ticket)
     project_path = ticket["project_path"]
+    previous = tracker.get_ticket_run(ticket_id)
     run_id = tracker.create_run(task, project_path, log_path=log_path, ticket_id=ticket_id)
+    if previous:
+        # A paused run this build carries on from is not paused any more.
+        tracker.mark_run_resumed(previous["id"], run_id)
     tracker.update_backlog_item(ticket_id, run_id=run_id)
     tracker.update_run_base(run_id, base.ref or "HEAD", base.reason)
     log.info("ticket %s builds on %s (%s)", ticket_id, base.ref or "HEAD", base.reason)
@@ -146,6 +160,7 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
         if limit:
             _pause_for_usage_limit(ticket_id, run_id, actor, limit, exc, cfg)
             return None
+        _close_open_run(run_id, exc)
         _settle_ticket(ticket_id, tickets.REJECTED, actor, f"run {run_id} raised")
         raise
 
@@ -243,16 +258,206 @@ def _settle_ticket(ticket_id: int, to_status: str, actor: str, note: str) -> Non
         log.warning("ticket %s stayed put after its run: %s", ticket_id, exc)
 
 
-def resume_run(run_id: int, clarification_answer: str = "") -> bool:
-    """Resume a previously interrupted run. Returns True if resumed, False if state not found."""
+def _close_open_run(run_id: int, exc: BaseException) -> None:
+    """Record a run that raised before the pipeline could, as failed."""
     from . import tracker
+
+    run = tracker.get_run_detail(run_id) or {}
+    if not run.get("finished_at"):
+        tracker.finish_run(run_id, status="failed", final_summary=str(exc))
+
+
+# ── Resume ────────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Resume:
+    """What a resume did. False when it was refused or failed; ``detail`` says why."""
+
+    ok: bool
+    detail: str
+    run_id: int | None = None   # the run that continues the work
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def resume_refusal(run_id: int, *, settings: Any = None) -> str:
+    """Why this run cannot be resumed now, or "". Starts nothing."""
+    from . import basing, budget, tickets, tracker, usage_limit
+
+    cfg = settings or load_settings()
     run = tracker.get_run_detail(run_id)
     if not run:
-        return False
-    cfg = load_settings()
+        return f"run {run_id} not found"
+    status = run.get("status") or ""
+
+    ticket = None
+    if run.get("ticket_id"):
+        ticket_id = int(run["ticket_id"])
+        ticket = tracker.get_backlog_item(ticket_id)
+        if not ticket:
+            return f"run {run_id} belongs to ticket {ticket_id}, which does not exist"
+        current = ticket.get("status") or tickets.BACKLOG
+        if current == tickets.IN_PROGRESS:
+            return f"ticket {ticket_id} is already building"
+        if current in (tickets.DONE, tickets.SHIPPED):
+            return f"ticket {ticket_id} is already {current}"
+        if current in tickets.IN_FLIGHT:
+            return (f"ticket {ticket_id} is {tickets.status_label(current).lower()} — "
+                    f"its build is over")
+        latest = tracker.get_ticket_run(ticket_id) or {}
+        if latest.get("id") != run_id:
+            return (f"run {latest.get('id')} of ticket {ticket_id} replaced run "
+                    f"{run_id} — resume run {latest.get('id')} instead")
+
+    if status == usage_limit.RESUMED_STATUS and not ticket:
+        return f"run {run_id} was already resumed — resume the run that continued it"
+    if (status in ("running", "awaiting_approval")
+            or (status == "paused" and tracker.is_pause_requested(run_id))):
+        return (f"run {run_id} is still {status.replace('_', ' ')} — cancel it first "
+                f"if its process is gone")
+    if not ticket:
+        return ""
+
+    # What a build of the ticket would refuse, asked before anything changes.
+    ticket_id = int(ticket["id"])
+    unmet = tickets.unmet_prerequisites(ticket)
+    if unmet:
+        return (f"ticket {ticket_id} is blocked by "
+                f"{tickets.describe_prerequisites(unmet)} — finish them first")
+    if not (ticket.get("acceptance_criteria") or "").strip():
+        return f"ticket {ticket_id} has no acceptance criteria — it cannot be built"
+    spend = budget.status(ticket_id, cfg)
+    if spend and spend.get("exhausted"):
+        return (f"ticket {ticket_id} has spent ${spend['spent_usd']:.2f} of its "
+                f"${spend['budget_usd']:.2f} budget — raise it "
+                f"(`eng-crew budget {ticket_id} <amount>`) and resume again")
+    wip = tickets.wip(ticket.get("project_path") or "", cfg)
+    if wip["slots"] <= 0:
+        return (f"WIP limit reached ({wip['in_flight']}/{wip['limit']} in flight) — "
+                f"finish something before resuming ticket {ticket_id}")
+    # One build per project at a time: runs share the project's checkout.
+    active = tracker.get_active_runs_for_project(ticket.get("project_path") or "")
+    if any(other["id"] != run_id for other in active):
+        return "a run is already active for this project"
+    if status != usage_limit.RUN_STATUS:
+        try:
+            basing.ensure_buildable(ticket)
+        except basing.ConflictingPrerequisites as exc:
+            return str(exc)
+    return ""
+
+
+def resume_run(run_id: int, clarification_answer: str = "", *, actor: str = "user",
+               settings: Any = None, log_path: str | None = None, detach: bool = False) -> Resume:
+    """Resume an earlier run. The one function behind the CLI, MCP and dashboard.
+
+    A resumed run of a ticket is a build of that ticket (:func:`run_ticket`): the
+    same claim, WIP limit, budget, lifecycle, review and QA. A run a usage limit
+    paused continues in the worktree it left. A refusal starts nothing and says
+    why. Blocking, unless ``detach``: then the refusals are checked here and the
+    resume runs in a process of its own.
+    """
+    cfg = settings or load_settings()
+    reason = resume_refusal(run_id, settings=cfg)
+    if reason:
+        return Resume(False, f"{reason}; nothing was started")
+    if detach:
+        return _launch_resume(run_id)
+
+    from . import tracker
+
+    run = tracker.get_run_detail(run_id) or {}
+    if run.get("ticket_id"):
+        return _resume_ticket(int(run["ticket_id"]), run_id, actor, log_path, cfg)
+    return _resume_plain(run, log_path, cfg)
+
+
+def _resume_ticket(ticket_id: int, run_id: int, actor: str,
+                   log_path: str | None, cfg: Any) -> Resume:
+    from . import basing, tickets, tracker
+
+    ticket = tracker.get_backlog_item(ticket_id) or {}
     try:
-        run_pipeline(task=run["task_text"], project_path=run["project_path"], settings=cfg)
-        return True
+        if ticket.get("status") in (tickets.BACKLOG, tickets.REJECTED):
+            tickets.move(ticket_id, tickets.READY, actor,
+                         f"approved to resume run {run_id}", settings=cfg)
+        run_ticket(ticket_id, actor=actor, log_path=log_path, settings=cfg,
+                   resume_of=run_id)
+    except (tickets.TransitionRefused, basing.ConflictingPrerequisites) as exc:
+        return Resume(False, f"{exc}; nothing was started")
     except Exception as exc:
         log.error("resume_run(%s) failed: %s", run_id, exc)
-        return False
+        new = tracker.get_ticket_run(ticket_id) or {}
+        return Resume(False, f"resumed run {new.get('id')} failed: {exc}", new.get("id"))
+    return _outcome(int((tracker.get_ticket_run(ticket_id) or {})["id"]))
+
+
+def _resume_plain(run: dict[str, Any], log_path: str | None, cfg: Any) -> Resume:
+    """Resume a run nobody filed a ticket for."""
+    from . import autopilot, git_skill, tracker, usage_limit
+
+    run_id = int(run["id"])
+    task, project_path = run["task_text"], run["project_path"]
+    paused = run.get("status") == usage_limit.RUN_STATUS
+    base = (run.get("base_branch") or "").strip()
+    if base in ("", "HEAD") or not git_skill.branch_exists(project_path, base):
+        base = ""
+
+    new_id = tracker.create_run(task, project_path, log_path)
+    if paused:
+        tracker.update_run_base(new_id, base or "HEAD", f"continues run {run_id}")
+        tracker.mark_run_resumed(run_id, new_id)
+    try:
+        run_pipeline(
+            task=task, project_path=project_path, settings=cfg, run_id=new_id,
+            base_branch=base or None,
+            resume_branch=(run.get("git_branch") or None) if paused else None,
+        )
+    except Exception as exc:
+        limit = usage_limit.find(exc)
+        if not limit:
+            log.error("resume_run(%s) failed: %s", run_id, exc)
+            _close_open_run(new_id, exc)
+            return Resume(False, f"resumed run {new_id} failed: {exc}", new_id)
+        if (tracker.get_run_detail(new_id) or {}).get("status") != usage_limit.RUN_STATUS:
+            tracker.finish_run(new_id, status=usage_limit.RUN_STATUS,
+                               final_summary=f"Paused by a Claude usage limit: {limit}")
+        autopilot.pause_for_usage_limit(limit, settings=cfg)
+    return _outcome(new_id)
+
+
+def _outcome(run_id: int) -> Resume:
+    from . import tracker, usage_limit
+
+    status = (tracker.get_run_detail(run_id) or {}).get("status") or "unknown"
+    if status == usage_limit.RUN_STATUS:
+        return Resume(True, f"run {run_id} was paused again by a Claude usage limit", run_id)
+    return Resume(True, f"run {run_id} finished as {status}", run_id)
+
+
+def _launch_resume(run_id: int) -> Resume:
+    """Run ``eng-crew resume`` in its own process, which outlives its caller."""
+    from .config import DATA_DIR
+    from .dispatch import _python_exe
+
+    log_file = DATA_DIR / "logs" / f"resume_{run_id}_{int(time.time())}.log"
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_file, "w") as out:
+            proc = subprocess.Popen(
+                [_python_exe(), "-u", "-m", "eng_crew", "resume", str(run_id),
+                 "--log-path", str(log_file)],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                     "ENG_CREW_REQUIRE_APPROVAL": "false"},
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=out,
+                creationflags=(
+                    subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+                ),
+            )
+    except Exception as exc:
+        return Resume(False, f"run {run_id} could not be launched: {exc}")
+    return Resume(True, f"resume of run {run_id} dispatched (pid={proc.pid}), log: {log_file}")

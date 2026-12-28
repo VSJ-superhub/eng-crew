@@ -340,7 +340,7 @@ def test_resume_reports_a_conflict_when_state_is_gone(client, project, monkeypat
     run_id = tracker.create_run("t", project["path"])
     import eng_crew.run as run_mod
 
-    monkeypatch.setattr(run_mod, "resume_run", lambda rid: False)
+    monkeypatch.setattr(run_mod, "resume_run", lambda rid, **kw: False)
     resp = client.post(f"/api/runs/{run_id}/resume")
     assert resp.status_code == 409
     assert "State lost" in resp.json()["error"]
@@ -350,7 +350,7 @@ def test_resume_succeeds_when_the_run_can_be_resumed(client, project, monkeypatc
     run_id = tracker.create_run("t", project["path"])
     import eng_crew.run as run_mod
 
-    monkeypatch.setattr(run_mod, "resume_run", lambda rid: True)
+    monkeypatch.setattr(run_mod, "resume_run", lambda rid, **kw: True)
     assert client.post(f"/api/runs/{run_id}/resume").status_code == 200
 
 
@@ -402,7 +402,7 @@ def test_resume_releases_a_live_paused_run_without_relaunching(client, project, 
     relaunched: list = []
     import eng_crew.run as run_mod
 
-    monkeypatch.setattr(run_mod, "resume_run", lambda rid: relaunched.append(rid) or True)
+    monkeypatch.setattr(run_mod, "resume_run", lambda rid, **kw: relaunched.append(rid) or True)
 
     resp = client.post(f"/api/runs/{run_id}/resume")
     assert resp.status_code == 200

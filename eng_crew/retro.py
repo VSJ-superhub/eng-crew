@@ -97,7 +97,7 @@ def history(ticket_id: int, settings: Any = None) -> dict | None:
     # A run a Claude usage limit paused is not an attempt at the ticket: it
     # neither failed nor counts as a build (eng_crew/usage_limit.py).
     runs = [r for r in tracker.get_ticket_runs(ticket_id)
-            if (r.get("status") or "") != usage_limit.RUN_STATUS]
+            if (r.get("status") or "") not in usage_limit.NOT_A_BUILD]
     events = tickets.events(ticket_id)
 
     verdicts: list[tuple[str, str]] = []

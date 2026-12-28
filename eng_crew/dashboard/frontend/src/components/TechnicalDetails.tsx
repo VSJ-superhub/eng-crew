@@ -8,6 +8,7 @@ const RUN_STATUS: Record<string, { label: string; tone: string }> = {
   failed:                 { label: 'Failed',                tone: 'text-red-300' },
   running:                { label: 'Running',               tone: 'text-blue-300' },
   usage_limit:            { label: 'Paused at usage limit', tone: 'text-amber-300' },
+  resumed:                { label: 'Resumed',               tone: 'text-gray-300' },
   unverified:             { label: 'Not verified',          tone: 'text-amber-300' },
   awaiting_clarification: { label: 'Waiting for an answer', tone: 'text-amber-300' },
 }

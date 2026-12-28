@@ -392,6 +392,21 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   continues in one day (`autopilot.MAX_LIMIT_CONTINUES_PER_DAY`), the next
   limit switches autopilot off for every project and posts once, asking a
   person.
+- A resumed run of a ticket is a build of that ticket (`run.resume_run`, the
+  one function behind `eng-crew resume`, the MCP `resume_run` tool and the
+  dashboard's Resume button; the last two pass `detach=True`, which checks the
+  refusals and then starts `eng-crew resume` in its own process). It goes
+  through `run.run_ticket`, so the claim, WIP limit, budget, spend, lifecycle,
+  review and QA are a build's, and a second usage limit pauses it again. A
+  `backlog` or `rejected` ticket is approved to `ready` first, credited to the
+  person. A paused run whose ticket builds again, by a resume or any other
+  build, becomes run status `resumed` (`usage_limit.RESUMED_STATUS`); like
+  `usage_limit` it is not a failure or a build. A run with no ticket resumes as
+  a new run, and continues in its worktree if a usage limit paused it.
+  `run.resume_refusal` refuses, before anything changes: a ticket that is
+  building, in flight, done or shipped; a run a newer run of the ticket
+  replaced; anything a build would refuse (WIP, budget, prerequisites, another
+  active run of the project); and a run still recorded as running.
 - A failing ticket is read for you (`eng_crew/triage.py`). Triage is on by
   default; `ENG_CREW_TRIAGE_ENABLED=false` turns it off. A ticket whose run
   finishes `failed`, whose review comes back `changes_requested` or is

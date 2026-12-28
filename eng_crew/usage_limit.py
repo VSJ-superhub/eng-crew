@@ -26,6 +26,11 @@ log = logging.getLogger(__name__)
 #: The status of a run a usage limit stopped. Terminal for that run, and not a
 #: failure: it is left out of a ticket's failure history and its build count.
 RUN_STATUS = "usage_limit"
+#: A paused run whose work a later run continued. It is not paused any more, and
+#: like the pause itself it is neither a failure nor a build.
+RESUMED_STATUS = "resumed"
+#: The statuses of a run the limit stopped, continued since or not.
+NOT_A_BUILD = (RUN_STATUS, RESUMED_STATUS)
 
 #: Every ticket note about a usage limit starts here, so a history is greppable.
 NOTE_PREFIX = "usage limit:"

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { getRunDetail, runSeconds, retrySubtask, retryRun, cancelRun, pauseRun, resumeRun, respondClarification } from '../api/client'
+import { getRunDetail, runSeconds, retrySubtask, retryRun, cancelRun, pauseRun, resumeRun, respondClarification, ApiError } from '../api/client'
 import type { RunDetail, RunEvent, SubtaskPlan, CostByAgentEntry, RunDetailResponse, ToolCallEvent, NarrationEvent, StageEvent } from '../api/client'
 import OutputViewer from '../components/OutputViewer'
 import { count, counted, dateTime, decimal, duration, money, prose } from '../format'
@@ -8,7 +8,18 @@ import { count, counted, dateTime, decimal, duration, money, prose } from '../fo
 // A run is over when it reaches one of these. "unverified" belongs here or the
 // page keeps an SSE stream open against a run that will never emit again. So
 // does "usage_limit": that run is over, and the ticket's next build continues it.
-const TERMINAL_STATUSES = ['completed', 'unverified', 'failed', 'rejected', 'usage_limit']
+// "resumed" is a paused run whose work a later run continued.
+const TERMINAL_STATUSES = ['completed', 'unverified', 'failed', 'rejected', 'usage_limit', 'resumed']
+
+/** The reason inside an API refusal, as a sentence. */
+function refusalReason(e: unknown): string {
+  let reason = ''
+  if (e instanceof ApiError) {
+    try { reason = String(JSON.parse(e.body).error ?? '') } catch { reason = '' }
+  }
+  if (!reason) return 'The run could not be resumed. Check that the dashboard is running, then try again.'
+  return reason.charAt(0).toUpperCase() + reason.slice(1)
+}
 
 const AGENT_COLORS: Record<string, string> = {
   frontend: 'bg-blue-500/20 text-blue-300 border-blue-500/30',
@@ -36,6 +47,7 @@ function StatusBadge({ status }: { status: string }) {
     paused: 'bg-amber-500/20 text-amber-300',
     awaiting_clarification: 'bg-amber-500/20 text-amber-300 animate-pulse',
     usage_limit: 'bg-amber-500/20 text-amber-300',
+    resumed: 'bg-gray-500/20 text-gray-300',
   }
   const labels: Record<string, string> = { usage_limit: 'paused · usage limit' }
   const cls = map[status] || map.pending
@@ -385,6 +397,7 @@ export default function RunDetail() {
   const [cancelling, setCancelling] = useState(false)
   const [pausing, setPausing] = useState(false)
   const [resuming, setResuming] = useState(false)
+  const [resumeNotice, setResumeNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [connected, setConnected] = useState(false)
   const [viewMode, setViewMode] = useState<'business' | 'engineering' | 'logs'>('business')
   const [clarificationAnswer, setClarificationAnswer] = useState('')
@@ -418,6 +431,7 @@ export default function RunDetail() {
   }
 
   useEffect(() => {
+    setResumeNotice(null)
     if (!id) return
     let es: EventSource | null = null
     let iv: ReturnType<typeof setInterval> | null = null
@@ -495,11 +509,15 @@ export default function RunDetail() {
   const handleResume = async () => {
     if (!id) return
     setResuming(true)
+    setResumeNotice(null)
     try {
-      await resumeRun(parseInt(id))
+      const reply = await resumeRun(parseInt(id))
+      if (!reply.unpaused) {
+        setResumeNotice({ ok: true, text: 'Resume started. The work shows as a new run on the Activity page.' })
+      }
       await load()
     } catch (e: unknown) {
-      alert(e instanceof Error ? e.message : 'Resume failed — process may have restarted. Use Retry instead.')
+      setResumeNotice({ ok: false, text: refusalReason(e) })
     } finally {
       setResuming(false)
     }
@@ -559,7 +577,7 @@ export default function RunDetail() {
 
   return (
     <div className='p-6 space-y-6 max-w-5xl mx-auto'>
-      <div className='flex items-center justify-between'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex items-center gap-3'>
           <Link to='/' className='text-gray-500 hover:text-white text-sm'>Dashboard</Link>
           <span className='text-gray-700'>/</span>
@@ -567,7 +585,7 @@ export default function RunDetail() {
           <div className={`w-2 h-2 rounded-full ${connected ? 'bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.6)]' : isTerminal ? 'bg-gray-600' : 'bg-red-500'}`} />
         </div>
         
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
           {run.status === 'failed' && (
              <button
                onClick={handleRestart}
@@ -577,11 +595,11 @@ export default function RunDetail() {
              </button>
           )}
 
-          {(run.status === 'paused' || run.status === 'failed') && (
+          {(run.status === 'paused' || run.status === 'failed' || run.status === 'usage_limit') && (
             <button
               onClick={handleResume}
-              disabled={resuming}
-              className='px-3 py-1 text-xs font-medium rounded bg-green-700/40 hover:bg-green-700/60 text-green-300 border border-green-700/40 transition-colors disabled:opacity-50'
+              disabled={resuming || resumeNotice?.ok}
+              className='px-3 py-1 text-xs font-medium rounded bg-green-700/40 hover:bg-green-700/60 active:bg-green-700/80 text-green-300 border border-green-700/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-300 disabled:opacity-50 disabled:cursor-not-allowed'
             >
               {resuming ? 'Resuming...' : 'Resume'}
             </button>
@@ -627,6 +645,17 @@ export default function RunDetail() {
           </div>
         </div>
       </div>
+
+      {resumeNotice && (
+        <p
+          role={resumeNotice.ok ? 'status' : 'alert'}
+          className={'rounded-lg border px-4 py-3 text-sm break-words ' + (resumeNotice.ok
+            ? 'border-green-500/30 bg-green-500/10 text-green-200'
+            : 'border-red-500/30 bg-red-500/10 text-red-200')}
+        >
+          {resumeNotice.text}
+        </p>
+      )}
 
       <div className='bg-[#161927] rounded-xl p-6 border border-white/5'>
         <div className='flex justify-between items-start gap-4 mb-4'>
