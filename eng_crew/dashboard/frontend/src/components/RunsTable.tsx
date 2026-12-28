@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Run, runSeconds } from '../api/client'
+import { count, duration, money } from '../format'
 
 interface Props { active: Run[]; recent: Run[] }
 
@@ -23,17 +24,6 @@ function statusBadge(status: string) {
   const cls = STATUS_COLORS[status] ?? STATUS_COLORS.pending
   const label = STATUS_LABELS[status] ?? status.replace(/_/g, ' ')
   return <span className={'px-2 py-0.5 rounded text-xs font-medium ' + cls}>{label}</span>
-}
-
-export function fmtDuration(secs?: number): string {
-  if (!secs) return 'n/a'
-  const whole = Math.round(secs)
-  return whole < 60 ? whole + 's' : Math.floor(whole / 60) + 'm ' + (whole % 60) + 's'
-}
-
-function fmtCost(cost?: number | null): string {
-  if (cost == null || cost === 0) return 'n/a'
-  return '$' + Number(cost).toFixed(4)
 }
 
 function projectName(path?: string): string {
@@ -69,7 +59,7 @@ export default function RunsTable({ active, recent }: Props) {
       </div>
       {active.length > 0 && (
         <section>
-          <h2 className='text-sm font-semibold text-[#94a3b8] uppercase tracking-wide mb-3'>Active ({active.length})</h2>
+          <h2 className='text-sm font-semibold text-[#94a3b8] uppercase tracking-wide mb-3'>Active ({count(active.length)})</h2>
           <div className='space-y-3'>
             {active.map(r => {
               const total = r.total_subtasks ?? 0
@@ -84,7 +74,7 @@ export default function RunsTable({ active, recent }: Props) {
                     </div>
                     <div className='text-right shrink-0 space-y-1'>
                       {statusBadge(r.status)}
-                      <div className='text-xs text-[#94a3b8]'>{fmtCost(r.running_cost ?? r.total_cost_usd)}</div>
+                      <div className='text-xs text-[#94a3b8] tabular-nums'>{money(r.running_cost ?? r.total_cost_usd)}</div>
                     </div>
                   </div>
                   <div className='mt-3 flex items-center gap-3'>
@@ -92,7 +82,7 @@ export default function RunsTable({ active, recent }: Props) {
                       <div className='h-full bg-blue-500 rounded-full transition-all duration-500'
                         style={{ width: total > 0 ? pct + '%' : '0%' }} />
                     </div>
-                    <span className='text-xs text-[#94a3b8] shrink-0'>{done}/{total}</span>
+                    <span className='text-xs text-[#94a3b8] shrink-0 tabular-nums'>{count(done)}/{count(total)}</span>
                   </div>
                   {r.current_agent && (
                     <div className='mt-1.5 text-xs text-[#94a3b8]'>
@@ -114,7 +104,7 @@ export default function RunsTable({ active, recent }: Props) {
           <table className='w-full text-sm'>
             <thead>
               <tr className='text-[#94a3b8] text-left border-b border-[#2d3748]'>
-                <th className='pb-2 pr-3 w-12'>#</th>
+                <th className='pb-2 pr-3 w-12 text-right'>#</th>
                 <th className='pb-2 pr-3'>Status</th>
                 <th className='pb-2 pr-3'>Task</th>
                 <th className='pb-2 pr-3'>Project</th>
@@ -125,7 +115,7 @@ export default function RunsTable({ active, recent }: Props) {
             <tbody>
               {filteredRecent.map(r => (
                 <tr key={r.id} className='border-b border-[#2d3748]/50 hover:bg-[#161927]'>
-                  <td className='py-2.5 pr-3 text-[#94a3b8]'>{r.id}</td>
+                  <td className='py-2.5 pr-3 text-right tabular-nums text-[#94a3b8]'>{r.id}</td>
                   <td className='py-2.5 pr-3'>{statusBadge(r.status)}</td>
                   <td className='py-2.5 pr-3 max-w-xs'>
                     <Link to={'/run/' + r.id} className='text-[#a78bfa] hover:underline truncate block' title={r.task_text}>
@@ -133,8 +123,8 @@ export default function RunsTable({ active, recent }: Props) {
                     </Link>
                   </td>
                   <td className='py-2.5 pr-3 text-[#94a3b8] text-xs'>{projectName(r.project_path)}</td>
-                  <td className='py-2.5 pr-3 text-right text-[#94a3b8] text-xs'>{fmtDuration(runSeconds(r))}</td>
-                  <td className='py-2.5 text-right text-[#94a3b8] text-xs'>{fmtCost(r.total_cost_usd)}</td>
+                  <td className='py-2.5 pr-3 text-right tabular-nums whitespace-nowrap text-[#94a3b8] text-xs'>{duration(runSeconds(r))}</td>
+                  <td className='py-2.5 text-right tabular-nums whitespace-nowrap text-[#94a3b8] text-xs'>{money(r.total_cost_usd)}</td>
                 </tr>
               ))}
             </tbody>

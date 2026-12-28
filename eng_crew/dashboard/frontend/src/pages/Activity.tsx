@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getStatus, getEntrolyStatus, Run } from '../api/client'
 import RunsTable from '../components/RunsTable'
+import { count, money } from '../format'
 
 interface CostRow {
   provider: string
@@ -37,7 +38,7 @@ export default function Activity() {
       setCosts(raw as CostRow[])
     } else if (raw && typeof raw === 'object') {
       setCosts(Object.entries(raw as Record<string, number>).map(([model, total_cost_usd]) => ({
-        provider: '', model, total_cost_usd: Number(total_cost_usd),
+        provider: '', model, total_cost_usd,
         total_input_tokens: 0, total_output_tokens: 0, call_count: 0,
       })))
     }
@@ -125,7 +126,7 @@ export default function Activity() {
                 </div>
                 <div className='bg-[#0f1117] border border-[#2d3748] rounded px-3 py-2'>
                   <div className='text-xs text-[#94a3b8]'>Token Budget</div>
-                  <div className='text-sm font-mono text-[#a78bfa]'>{entroly.token_budget.toLocaleString()}</div>
+                  <div className='text-sm font-mono text-[#a78bfa]'>{count(entroly.token_budget)}</div>
                 </div>
                 <div className='text-xs text-[#94a3b8] self-center'>
                   {entroly.available
@@ -156,12 +157,12 @@ export default function Activity() {
             {[...costs].sort((a, b) => Number(b.total_cost_usd) - Number(a.total_cost_usd)).map((row) => (
               <div key={row.provider + '/' + row.model} className='bg-[#0f1117] border border-[#2d3748] rounded px-3 py-2'>
                 <div className='text-xs text-[#94a3b8] truncate max-w-[200px]'>{row.provider}/{row.model}</div>
-                <div className='text-sm font-mono text-[#a78bfa]'>${Number(row.total_cost_usd).toFixed(4)}</div>
+                <div className='text-sm font-mono tabular-nums text-[#a78bfa]'>{money(row.total_cost_usd)}</div>
               </div>
             ))}
             <div className='bg-[#0f1117] border border-[#a78bfa]/30 rounded px-3 py-2'>
               <div className='text-xs text-[#94a3b8]'>Total</div>
-              <div className='text-sm font-mono text-[#a78bfa] font-bold'>${totalCost.toFixed(4)}</div>
+              <div className='text-sm font-mono tabular-nums text-[#a78bfa] font-bold'>{money(totalCost)}</div>
             </div>
           </div>
         </div>

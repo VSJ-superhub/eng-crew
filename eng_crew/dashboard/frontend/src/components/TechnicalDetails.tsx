@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { getTicketTechnical, type TicketTechnical } from '../api/client';
+import { dateTime, money } from '../format';
 
 const RUN_STATUS: Record<string, { label: string; tone: string }> = {
   completed:              { label: 'Completed',             tone: 'text-green-300' },
@@ -12,16 +13,6 @@ const RUN_STATUS: Record<string, { label: string; tone: string }> = {
 }
 
 const FOCUS = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'
-
-function money(n: number): string {
-  return '$' + n.toFixed(2)
-}
-
-function when(iso: string | null): string {
-  return iso
-    ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-    : 'Not started'
-}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -128,7 +119,7 @@ export default function TechnicalDetails({ ticketId, defaultOpen, version, budge
                             <span className={'text-[11px] font-medium ' + status.tone}>{status.label}</span>
                           </div>
                           <p className='text-[11px] text-gray-500'>
-                            {when(run.started_at)} · <span className='font-mono'>{money(run.cost_usd)}</span>
+                            {dateTime(run.started_at, 'Not started')} · <span className='font-mono tabular-nums'>{money(run.cost_usd)}</span>
                           </p>
                           <p className='text-[11px] text-gray-500 break-words'>
                             {run.models.length > 0

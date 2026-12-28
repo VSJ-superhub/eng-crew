@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getProjects } from '../api/client'
 import type { Project } from '../api/client'
+import { count, counted, dateTime, duration, money, prose } from '../format'
 
 // ── Types — the Console API (eng_crew/dashboard/routers/console.py) ──────────
 
@@ -86,19 +87,6 @@ interface LogEntry {
 
 // ── Formatting — people read labels, not enum values ───────────────────────────
 
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const money = (n: number | undefined) => {
-  const v = n ?? 0
-  return v > 0 && v < 0.01 ? '<$0.01' : usd.format(v)
-}
-const clock = (iso: string) => {
-  const d = new Date(iso)
-  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-const dateTime = (iso: string) => {
-  const d = new Date(iso)
-  return isNaN(d.getTime()) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-}
 const modelLabel = (id: string) => {
   const m = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/i.exec(id || '')
   return m ? `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : (id || 'Claude')
@@ -180,16 +168,14 @@ function DiffView({ diff }: { diff: string }) {
 }
 
 function Countdown({ at, seconds }: { at: string; seconds: number }) {
-  const deadline = useMemo(() => new Date(at).getTime() + seconds * 1000, [at, seconds])
+  const deadline = useMemo(() => Date.parse(at) + seconds * 1000, [at, seconds])
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const iv = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(iv)
   }, [])
   const left = Math.max(0, Math.round((deadline - now) / 1000))
-  const mm = Math.floor(left / 60)
-  const ss = String(left % 60).padStart(2, '0')
-  return <span>Denied automatically in {mm}:{ss} if you do not answer.</span>
+  return <span>Denied automatically in <span className='tabular-nums'>{duration(left)}</span> if you do not answer.</span>
 }
 
 // ── Permission card ─────────────────────────────────────────────────────────────
@@ -224,7 +210,7 @@ function PermissionCard({ event, decision, onDecide }: {
           <p className='text-[11px] font-semibold uppercase tracking-wider text-amber-300/90'>Permission needed · {tool}</p>
           <h3 className='text-sm font-semibold text-white mt-0.5'>{toolHeadline(tool, p)}</h3>
         </div>
-        <time className='text-xs text-gray-500' dateTime={event.at}>{clock(event.at)}</time>
+        <time className='text-xs text-gray-500' dateTime={event.at}>{dateTime(event.at)}</time>
       </header>
 
       {p.command !== undefined && (
@@ -254,7 +240,7 @@ function PermissionCard({ event, decision, onDecide }: {
               ))}
             </dl>
           )}
-          {p.note && <p className='text-xs text-gray-300 leading-relaxed'>{p.note}</p>}
+          {p.note && <p className='text-xs text-gray-300 leading-relaxed'>{prose(p.note)}</p>}
         </div>
       )}
       {(p.url || p.query) && (
@@ -293,7 +279,7 @@ function PermissionCard({ event, decision, onDecide }: {
               ? (decision!.folder ? `Allowed in ${decision!.folder} for the rest of this session` : 'Allowed for the rest of this session')
               : 'Allowed once')
             : 'Denied'}
-          <span className='text-gray-500 font-normal'> · {BY_LABEL[decision!.by ?? ''] ?? 'Unknown'} · {clock(decision!.at)}</span>
+          <span className='text-gray-500 font-normal'> · {BY_LABEL[decision!.by ?? ''] ?? 'Unknown'} · {dateTime(decision!.at)}</span>
           {decision!.reason && decision!.by !== 'session_rule' && <span className='block text-gray-400 font-normal mt-1'>“{decision!.reason}”</span>}
         </p>
       )}
@@ -431,7 +417,7 @@ function PermissionLog() {
       <div className='flex justify-end'><button onClick={load} className={btnQuiet}>Refresh</button></div>
       <ul className='divide-y divide-white/5 rounded-xl bg-[#161927] border border-white/5 shadow-sm shadow-black/20'>
         {entries.map((e, i) => (
-          <li key={i} className='px-4 py-3 grid gap-1 sm:grid-cols-[8rem_1fr_auto] sm:gap-4 sm:items-start'>
+          <li key={i} className='px-4 py-3 grid gap-1 sm:grid-cols-[9.5rem_1fr_auto] sm:gap-4 sm:items-start'>
             <div className='text-xs text-gray-400'>
               <time dateTime={e.at}>{dateTime(e.at)}</time>
               <p className='text-gray-500 truncate'>{e.project}</p>
@@ -688,7 +674,7 @@ export default function Console() {
                     <span aria-hidden='true' className={'h-1.5 w-1.5 rounded-full ' + (running ? 'bg-sky-400 animate-pulse' : 'bg-gray-500')} />
                     {running ? 'Working' : 'Waiting for you'}
                   </span>
-                  <span>· {session.turns === 1 ? '1 turn' : `${session.turns} turns`}</span>
+                  <span>· {counted(session.turns, 'turn')}</span>
                   {settings && <span>· {modelLabel(settings.model)}, {EFFORT_LABEL[settings.effort] ?? settings.effort} effort</span>}
                   {!connected && <span className='text-amber-300'>· Reconnecting…</span>}
                 </p>
@@ -733,7 +719,7 @@ export default function Console() {
           )}
           {pendingCount > 0 && (
             <p role='status' className='rounded-lg bg-amber-500/10 border border-amber-400/30 px-4 py-2 text-sm text-amber-200 mb-3'>
-              Claude is waiting for your answer on {pendingCount === 1 ? 'a tool request' : `${pendingCount} tool requests`} below.
+              Claude is waiting for your answer on {pendingCount === 1 ? 'a tool request' : `${count(pendingCount)} tool requests`} below.
             </p>
           )}
 

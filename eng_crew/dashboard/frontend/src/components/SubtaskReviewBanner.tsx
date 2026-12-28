@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getAwaitingSubtaskReview, resolveSubtaskReview, SubtaskReview } from '../api/client'
+import { count } from '../format'
 
 const AGCOLORS: Record<string, string> = {
   frontend: 'bg-blue-900/50 text-blue-300',
@@ -121,7 +122,7 @@ export default function SubtaskReviewBanner() {
           <span>Subtask #{current.subtask_id} complete — review before next runs</span>
           {reviews.length > 1 && (
             <span className='ml-2 bg-violet-700/60 text-violet-100 text-xs px-2 py-0.5 rounded-full'>
-              {reviews.length} pending
+              {count(reviews.length)} pending
             </span>
           )}
         </div>

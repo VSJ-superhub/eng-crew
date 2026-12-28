@@ -3,6 +3,7 @@ import { NavLink, Outlet } from 'react-router-dom'
 import ApprovalBanner from './ApprovalBanner'
 import SubtaskReviewBanner from './SubtaskReviewBanner'
 import { getStacks, getAwaitingApproval, getAwaitingSubtaskReview, getBacklog } from '../api/client'
+import { count } from '../format'
 
 const NAV = [
   { to: '/', label: 'Dashboard', exact: true },
@@ -91,7 +92,7 @@ export default function Layout() {
               {label}
               {badgeFor(label) > 0 && (
                 <span className="ml-1.5 bg-amber-500 text-black text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none">
-                  {badgeFor(label)}
+                  {count(badgeFor(label))}
                 </span>
               )}
             </NavLink>
@@ -134,7 +135,7 @@ export default function Layout() {
             >
               {badgeFor(label) > 0 && (
                 <span className="absolute top-0.5 right-0.5 bg-amber-500 text-black text-[9px] font-bold w-4 h-4 flex items-center justify-center rounded-full leading-none">
-                  {badgeFor(label)}
+                  {count(badgeFor(label))}
                 </span>
               )}
               {label}

@@ -167,7 +167,7 @@ def test_an_old_ticket_goes_to_the_closed_older_list_newest_first(
     assert [(i["ticket_id"], i["older"]) for i in _overview(client)["waiting"]] == [
         (new, False), (old, True)]
     page = _source("pages/Dashboard.tsx")
-    assert "Older than 7 days ({older.length})" in page
+    assert "Older than 7 days ({count(older.length)})" in page
     assert "Nothing new is waiting on you." in page
 
 

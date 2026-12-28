@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { getOverview } from '../api/client'
 import type { Overview, WaitingItem } from '../api/client'
 import ProjectCard from '../components/ProjectCard'
+import { count, prose } from '../format'
 
 const REFRESH_MS = 5000
 
@@ -36,7 +37,7 @@ function WaitingItems({ items }: { items: WaitingItem[] }) {
                 {item.ticket_id !== null && <><span className='font-mono text-xs font-normal text-[#94a3b8]'>#{item.ticket_id}</span>{' '}</>}
                 {item.name}
               </span>
-              <span className='block break-words text-xs text-[#94a3b8]'>{item.reason}</span>
+              <span className='block break-words text-xs text-[#94a3b8]'>{prose(item.reason)}</span>
             </span>
             <span className='shrink-0 text-xs text-[#94a3b8]'>{item.project_name}</span>
           </Link>
@@ -55,7 +56,7 @@ function WaitingList({ waiting }: { waiting: WaitingItem[] }) {
         Waiting on you
         {recent.length > 0 && (
           <span className='rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-black tabular-nums'>
-            {recent.length}
+            {count(recent.length)}
           </span>
         )}
       </h2>
@@ -67,7 +68,7 @@ function WaitingList({ waiting }: { waiting: WaitingItem[] }) {
       {older.length > 0 && (
         <details>
           <summary className='w-fit cursor-pointer select-none rounded px-1 text-sm font-medium text-[#94a3b8] transition-colors hover:text-white active:text-violet-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
-            Older than 7 days ({older.length})
+            Older than 7 days ({count(older.length)})
           </summary>
           <div className='mt-3'><WaitingItems items={older} /></div>
         </details>
@@ -171,7 +172,7 @@ export default function Dashboard() {
             {quiet.length > 0 && (
               <details className='group pt-2'>
                 <summary className='w-fit cursor-pointer select-none rounded px-1 text-sm font-medium text-[#94a3b8] transition-colors hover:text-white active:text-violet-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
-                  Quiet projects ({quiet.length})
+                  Quiet projects ({count(quiet.length)})
                 </summary>
                 <div className='mt-3 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'>
                   {quiet.map(p => <ProjectCard key={p.id} project={p} />)}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getAwaitingApproval } from '../api/client'
 import ApprovalModal from './ApprovalModal'
+import { count } from '../format'
 
 export default function ApprovalBanner() {
   const [pendingIds, setPendingIds] = useState<number[]>([])
@@ -25,7 +26,7 @@ export default function ApprovalBanner() {
           <span>Run <strong>#{currentId}</strong> awaiting approval</span>
           {pendingIds.length > 1 && (
             <span className='ml-2 bg-amber-700/60 text-amber-100 text-xs px-2 py-0.5 rounded-full'>
-              {pendingIds.length} pending
+              {count(pendingIds.length)} pending
             </span>
           )}
         </div>
@@ -33,7 +34,7 @@ export default function ApprovalBanner() {
           {pendingIds.length > 1 && (
             <>
               <button className='text-amber-300 hover:text-white px-1' onClick={() => setIdx(i => (i - 1 + pendingIds.length) % pendingIds.length)}>prev</button>
-              <span className='text-amber-400 text-xs'>{idx + 1}/{pendingIds.length}</span>
+              <span className='text-amber-400 text-xs'>{count(idx + 1)}/{count(pendingIds.length)}</span>
               <button className='text-amber-300 hover:text-white px-1' onClick={() => setIdx(i => (i + 1) % pendingIds.length)}>next</button>
             </>
           )}

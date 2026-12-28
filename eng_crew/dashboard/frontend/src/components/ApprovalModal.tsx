@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { approveRun, getRunDetail, SubtaskPlan } from '../api/client'
+import { count } from '../format'
 
 const AGCOLORS: Record<string, string> = {
   frontend: 'bg-blue-900/50 text-blue-300',
@@ -161,7 +162,7 @@ export default function ApprovalModal({ runId, onClose, onApproved }: Props) {
               </button>
               <button className='flex-1 py-2.5 rounded-lg bg-[#a78bfa] hover:bg-[#8b5cf6] text-white text-sm font-semibold disabled:opacity-50'
                       onClick={handleApprove} disabled={submitting || loading || selected.size === 0}>
-                {submitting ? 'Approving...' : `Approve${selected.size < plan.length && plan.length > 0 ? ` (${selected.size}/${plan.length})` : ''}`}
+                {submitting ? 'Approving...' : `Approve${selected.size < plan.length && plan.length > 0 ? ` (${count(selected.size)}/${count(plan.length)})` : ''}`}
               </button>
             </div>
           )}
