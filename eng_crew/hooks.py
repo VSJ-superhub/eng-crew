@@ -22,6 +22,11 @@ into eng-crew's data directory — the target project receives no files for this
 * a **PreToolUse guard** (:func:`guard_decision`) that refuses those calls with
   a reason the agent reads, while leaving the ordinary work of a run — commits,
   and the merges the conflict resolver lives on — alone;
+* the same guard refuses a call that names eng-crew's **live data directory**
+  — the tracking.db people are using — and every session runs with
+  ``ENG_CREW_DATA_DIR`` pointed at a scratch directory of its own
+  (:func:`session_env`), so eng-crew run from inside a build, its own test
+  suite included when the target is eng-crew itself, opens a throwaway tracker;
 * a **SessionStart ``compact`` hook** (:func:`compact_context`) that puts the
   ticket's title, acceptance criteria and base branch back after a compaction,
   which is exactly when an agent forgets what it was asked for. A session with
@@ -42,6 +47,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -291,6 +297,107 @@ def _command_reason(command: str, work_dir: str, main_project_path: str) -> str 
     return None
 
 
+#: A character that continues a path name: `.eng-crew` is not `.eng-crew-x`.
+_NAME_CHAR = re.compile(r"[\w.\-]")
+
+#: The path-like words of a command line, for reading a relative path.
+_PATH_WORD = re.compile(r"[^\s'\"`=;&|(),<>]+")
+
+
+def _canon(text: str) -> str:
+    """A command or path spelled one way for a substring search: forward
+    slashes, no doubled ones, and lower case where the file system ignores it."""
+    out = re.sub(r"/{2,}", "/", str(text).replace("\\", "/"))
+    return out.lower() if os.path.normcase("A") == "a" else out
+
+
+def _spellings(path: str) -> set[str]:
+    """The ways a command can write ``path``: as is, resolved, the Git Bash
+    form (``/c/...``) and relative to the home directory (``~/...``)."""
+    home = _canon(os.path.expanduser("~")).rstrip("/")
+    found: set[str] = set()
+    for variant in {os.path.abspath(path), os.path.realpath(path)}:
+        spelled = _canon(variant).rstrip("/")
+        found.add(spelled)
+        if len(spelled) > 1 and spelled[1] == ":":
+            found.add("/" + spelled[0] + spelled[2:])
+        if home and spelled.startswith(home + "/"):
+            rest = spelled[len(home):]
+            found.update(_canon(prefix + rest) for prefix in
+                         ("~", "$HOME", "${HOME}", "$env:USERPROFILE", "%USERPROFILE%"))
+    return {s for s in found if s}
+
+
+def _live_reason(named: str, session: dict[str, Any]) -> str:
+    live = (session.get("live_data") or [named])[0]
+    scratch = session.get("scratch_data_dir") or "its own scratch directory"
+    return (
+        f"blocked by eng-crew: this call names {named}, in eng-crew's live data "
+        f"directory ({live}) — the tracker (tracking.db) that people are using. "
+        f"A build must not read or change it. This session's own data directory "
+        f"is {scratch} (ENG_CREW_DATA_DIR); eng-crew run from here, and its "
+        f"tests, already use that."
+    )
+
+
+def _live_hit(session: dict[str, Any], work_dir: str) -> tuple[list[str], list[str]]:
+    """The live paths a call must not name, and the paths inside them it may."""
+    live = [str(p) for p in session.get("live_data") or [] if p]
+    allowed = [str(session["scratch_data_dir"])] if session.get("scratch_data_dir") else []
+    # A session working *inside* the data directory may still name its own files.
+    if work_dir and any(within(p, work_dir) for p in live):
+        allowed.append(work_dir)
+    return live, allowed
+
+
+def _path_names_live(path: str, session: dict[str, Any], work_dir: str) -> str | None:
+    """The live path ``path`` points into, or None."""
+    live, allowed = _live_hit(session, work_dir)
+    if not live or not path:
+        return None
+    try:
+        expanded = os.path.expandvars(os.path.expanduser(path))
+        target = expanded if os.path.isabs(expanded) else os.path.join(work_dir or ".", expanded)
+        if any(within(a, target) for a in allowed):
+            return None
+        return next((p for p in live if within(p, target)), None)
+    except (OSError, ValueError):
+        return None
+
+
+def _command_names_live(command: str, session: dict[str, Any], work_dir: str) -> str | None:
+    """The live path a shell command names, written out or relatively, or None."""
+    live, allowed = _live_hit(session, work_dir)
+    if not live:
+        return None
+    text = _canon(command)
+    allowed_spellings = {s for a in allowed for s in _spellings(a)}
+    for path in live:
+        for spelled in _spellings(path):
+            for match in re.finditer(re.escape(spelled), text):
+                following = text[match.end():match.end() + 1]
+                if following and _NAME_CHAR.match(following):
+                    continue
+                if any(text.startswith(a, match.start()) for a in allowed_spellings):
+                    continue
+                return path
+    # A relative path: read against the working directory and every directory
+    # the command changes into on the way.
+    bases = [work_dir or "."]
+    for segment in _SEGMENT_SPLIT.split(command):
+        words = _tokens(segment)
+        if len(words) > 1 and words[0].lower() in _CD_VERBS:
+            bases.append(os.path.join(bases[-1], words[1]))
+    for word in _PATH_WORD.findall(command):
+        if word.startswith("-") or not re.search(r"[/\\~$%]", word):
+            continue
+        for base in bases:
+            hit = _path_names_live(word, session, base)
+            if hit:
+                return hit
+    return None
+
+
 def guard_decision(
     payload: dict[str, Any], session: dict[str, Any] | None = None
 ) -> str | None:
@@ -308,6 +415,17 @@ def guard_decision(
         return None
     work_dir = str(session.get("work_dir") or payload.get("cwd") or "")
     main_project_path = str(session.get("main_project_path") or "")
+
+    # The live tracker first: when eng-crew builds itself in its own checkout,
+    # the live data directory is inside the working directory.
+    for key in ("file_path", "notebook_path", "path"):
+        named = str(tool_input.get(key) or "")
+        if named and _path_names_live(named, session, work_dir):
+            return _live_reason(named, session)
+    if tool in _SHELL_TOOLS:
+        live = _command_names_live(str(tool_input.get("command") or ""), session, work_dir)
+        if live:
+            return _live_reason(live, session)
 
     if tool in _WRITING_TOOLS:
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
@@ -397,6 +515,48 @@ def _sessions_dir() -> Path:
     return path
 
 
+#: Where each session's scratch data directory is made: the system temp
+#: directory, so it is never inside the live data directory it stands in for.
+SCRATCH_DIRNAME = "eng-crew-scratch"
+
+#: The variables that say where eng-crew keeps its data and reads its `.env`.
+DATA_DIR_VAR = "ENG_CREW_DATA_DIR"
+HOME_VAR = "ENG_CREW_HOME"
+
+
+def scratch_data_dir(work_dir: str) -> Path:
+    """The data directory a session in ``work_dir`` runs with: one per working
+    directory, which is one per run, since every run has its own worktree."""
+    resolved = os.path.normcase(str(Path(work_dir or ".").expanduser().resolve()))
+    key = hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / SCRATCH_DIRNAME / f"run-{key}"
+
+
+def session_env(work_dir: str) -> dict[str, str]:
+    """What a session's environment must say so that eng-crew run from inside
+    it — a builder's command, the project's tests when the project is eng-crew
+    — opens a scratch tracker rather than the live one. Set even when the
+    directory cannot be made: eng-crew makes it itself on first use."""
+    scratch = scratch_data_dir(work_dir)
+    home = scratch / "home"
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"[hooks] could not make the scratch data directory {scratch}: {exc}",
+              file=sys.stderr)
+    return {DATA_DIR_VAR: str(scratch), HOME_VAR: str(home)}
+
+
+def live_data_paths() -> list[str]:
+    """eng-crew's live data directory and tracker, the first one first."""
+    from . import config  # read live: a test (or ENG_CREW_DATA_DIR) re-points it
+
+    data_dir = Path(config.DATA_DIR).expanduser().resolve()
+    paths = [str(data_dir), str(data_dir / "tracking.db")]
+    db = str(Path(config.DB_PATH).expanduser().resolve())
+    return paths if db in paths else [*paths, db]
+
+
 def _fingerprint(document: dict[str, Any]) -> str:
     blob = json.dumps(document, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha1(blob).hexdigest()[:12]
@@ -454,6 +614,9 @@ def settings_file(
         session["main_project_path"] = str(Path(main_project_path).expanduser().resolve())
     if ticket:
         session["ticket"] = ticket
+    # What the guard keeps the session away from, and what it uses instead.
+    session["live_data"] = live_data_paths()
+    session["scratch_data_dir"] = str(scratch_data_dir(session["work_dir"]))
     session_path = write_session(session)
     document = settings_document(session_path, with_compact=bool(ticket))
     path = _sessions_dir() / f"settings-{_fingerprint(document)}.json"

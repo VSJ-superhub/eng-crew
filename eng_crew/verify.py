@@ -25,6 +25,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import hooks
+
 log = logging.getLogger(__name__)
 
 # Marker written by providers.claude_cli when a CLI call exhausts its turn
@@ -401,10 +403,16 @@ def _launch_failure(printable: str, exc: OSError) -> str:
 
 
 def _launch(cmd: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
-    """Run a detected check command. Never with a shell."""
+    """Run a detected check command. Never with a shell.
+
+    With eng-crew's data directory pointed at the run's scratch one, as the
+    builder's own session is: the project's tests — eng-crew's, when it builds
+    itself — must not open the live tracker (see eng_crew.hooks.session_env).
+    """
     return subprocess.run(
         resolved_cmd(cmd),
         cwd=cwd,
+        env={**os.environ, **hooks.session_env(str(cwd))},
         capture_output=True,
         text=True,
         encoding="utf-8",

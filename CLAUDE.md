@@ -451,13 +451,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   file (`--settings`, written under `<data dir>/agent-sessions`, so the target
   project receives no files): a **PreToolUse guard** (`eng_crew/hooks.py`) that
   refuses `git push`, a git command that would move `main`/`master` or point at
-  another checkout, an Edit/Write outside the session's working directory, and a
-  write to a `.env` — each with a reason the agent reads, while leaving a run's
+  another checkout, an Edit/Write outside the session's working directory, a
+  write to a `.env`, and any call that names eng-crew's live data directory or
+  its tracking.db (written out, relative, `~`- or Git Bash-spelled) — each with
+  a reason the agent reads, while leaving a run's
   ordinary work, the conflict resolver's merges inside its worktree included,
   alone; and a **SessionStart `compact` hook** that puts the ticket's title,
   acceptance criteria and base branch back after a compaction, which is exactly
   when an agent forgets what it was asked for. A session with no ticket gets no
-  such hook. The hooks are the standard library and this interpreter — no
+  such hook. Every session, and the verification gate's checks, also run with
+  `ENG_CREW_DATA_DIR` (and `ENG_CREW_HOME`) pointed at a scratch directory for
+  that run's worktree (`hooks.session_env`, under the system temp directory),
+  so eng-crew run from inside a build — its own test suite included, when the
+  target is eng-crew itself — opens a throwaway tracker, never the live one.
+  The hooks are the standard library and this interpreter — no
   bash-only syntax, so they work on Windows — and the guard fails *closed* (a
   guard that cannot decide refuses) while the compaction hook fails open with a
   warning.
