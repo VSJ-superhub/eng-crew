@@ -609,7 +609,7 @@ def claude_builder(request: BuildRequest, settings: Any = None) -> BuildOutcome:
         "single-agent-implement",
         task=request.task,
         test_first_block=agent._test_first_block(request.task),
-        ui_quality_block=agent._ui_quality_block(str(request.worktree)),
+        ui_quality_block=agent._ui_quality_block(str(request.worktree), request.task),
         context_block="",
         lessons_block="",
     )

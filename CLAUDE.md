@@ -500,15 +500,24 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   limit, which is still the build writing its own tests. The test files that
   pass changed, and any a warn-mode lock let through, are named to the ticket
   reviewer, who is told to check they were not weakened.
-- When the project has a web frontend — a package.json depending on a UI
-  framework, or HTML pages/templates of its own, found by a shallow scan that
-  skips dependencies and build output (`agents/single_agent.has_web_frontend`)
+- When the project has a web frontend (`agents/single_agent.has_web_frontend`)
+  — a package.json depending on a UI framework, HTML pages/templates of its own,
+  or a full HTML page inside its Python source (a doctype or `<html>` tag and a
+  closing `</html>` or `</body>` in one file) — or when the task or its criteria
+  ask for a web page, a dashboard or a user interface
+  (`agents/single_agent.task_asks_for_ui`, so a project's first screen gets it;
+  a UI the task rules out or only scrapes does not count)
   — the builder's prompt carries a UI quality bar (`.claude/skills/ui-quality`):
   a type scale, neutrals with brand colours as accents, elevation and
   interaction states, designed fallbacks for images, empty, loading and error
   states, human labels instead of raw enum values, phone-width layout and
   accessibility, building on the project's own tokens and shared components
-  rather than inventing new ones. A project with no UI is not handed it.
+  rather than inventing new ones. A project with no UI, on a task that asks
+  for none, is not handed it. The scan is shallow and skips dependencies and
+  build output; HTML files and Python pages in tests or documents (`tests/`,
+  `docs/`, `test_*.py`) do not count. It reads at most
+  `_MAX_PYTHON_READS` Python files and `_MAX_PACKAGE_READS` package.json files,
+  `_MAX_READ_BYTES` of each, and passes over a file it cannot read.
 - The **Entroly** context optimizer (`eng_crew/entroly_integration.py`) is an
   optional extra, off by default (`ENTROLY_ENABLED`, with `ENTROLY_QUALITY` and
   `ENTROLY_TOKEN_BUDGET`). Enabled and installed, a run refreshes the project's

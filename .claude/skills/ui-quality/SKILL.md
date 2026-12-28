@@ -1,10 +1,10 @@
 ---
 name: ui-quality
-description: The visual and content quality bar for user-facing UI, injected into a builder's prompt when the project has a web frontend. Used by SingleAgentEngineer.
+description: The visual and content quality bar for user-facing UI, injected into a builder's prompt when the project has a web frontend or the task asks for one. Used by SingleAgentEngineer.
 ---
 === UI QUALITY BAR ===
-This project has a web frontend. Any screen you create or change goes to real
-users and must look like a finished product, not a prototype. Working is not
+This work has a web UI. Any screen you create or change goes to real users and
+must look like a finished product, not a prototype. Working is not
 enough: a page that functions but looks like browser defaults is not done.
 
 Build from what the project already has. If it has design tokens, a theme, a
