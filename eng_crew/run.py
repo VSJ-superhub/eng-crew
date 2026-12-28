@@ -89,7 +89,12 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
         log.warning("run_ticket: no ticket %s", ticket_id)
         return None
 
-    # Unfinished prerequisites first: that refusal is the lifecycle's, and
+    # A ticket another run is still building is not built twice: the CLI used
+    # to find it in_progress, keep it there and race a second worktree beside
+    # the first (#100794). Every surface launches this, so it is refused here.
+    tickets.refuse_second_build(ticket_id)
+
+    # Unfinished prerequisites next: that refusal is the lifecycle's, and
     # there is nothing to base on until they are done. Then the base itself —
     # before the claim, so a ticket whose prerequisites cannot be combined
     # stays exactly where it is, with the conflict named.
