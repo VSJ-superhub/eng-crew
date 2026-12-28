@@ -899,31 +899,42 @@ def worktrees(
 @app.command()
 def prune_worktrees(
     project_path: Path = typer.Argument(Path("."), help="Project to prune."),
-    keep_last: int = typer.Option(5, "--keep", help="Always keep this many newest."),
-    days: float = typer.Option(7.0, "--days", help="Only remove worktrees older than this."),
+    keep_last: int | None = typer.Option(
+        None, "--keep", help="Prune by age instead: always keep this many newest (5)."),
+    days: float | None = typer.Option(
+        None, "--days", help="Prune by age instead: only worktrees older than this (7)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be removed."),
 ) -> None:
-    """Remove old worktrees that are clean and fully merged.
+    """Remove the spent build worktrees that the daily job removes.
 
-    Worktrees with uncommitted changes or unmerged commits are never removed —
-    on the single-agent tier nothing commits, so those changes are the output of
-    a run. Remove one of those yourself once you have dealt with it.
+    Use --dry-run to list them with the reason and remove nothing. Use --keep or
+    --days to prune by age instead.
+
+    The command never removes a worktree that an active run uses, or one with
+    uncommitted files. Those files can be the only copy of the work of a run.
     """
-    from eng_crew import git_skill
+    from eng_crew import git_skill, worktree_cleanup
 
     if not git_skill.is_git_repo(project_path):
         console.print("[red]Not a git repository.[/red]")
         raise typer.Exit(1)
 
-    handled = git_skill.prune_worktrees(
-        project_path, keep_last=keep_last, max_age_days=days, dry_run=dry_run
-    )
+    verb = "Would remove" if dry_run else "Removed"
+    if keep_last is None and days is None:
+        spent = worktree_cleanup.cleanup_project(project_path, dry_run=dry_run)
+        handled = [f"{s.path} — {s.reason}" for s in spent]
+    else:
+        handled = git_skill.prune_worktrees(
+            project_path,
+            keep_last=5 if keep_last is None else keep_last,
+            max_age_days=7.0 if days is None else days,
+            dry_run=dry_run,
+        )
     if not handled:
         console.print("Nothing to prune.")
         return
-    verb = "Would remove" if dry_run else "Removed"
-    for path in handled:
-        console.print(f"{verb}: {path}")
+    for line in handled:
+        console.print(f"{verb}: {line}", markup=False, soft_wrap=True)
     console.print(f"[green]{verb} {len(handled)} worktree(s).[/green]")
 
 

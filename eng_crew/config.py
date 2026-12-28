@@ -164,10 +164,12 @@ class Settings(BaseSettings):
     worktree_auto_prune: bool = True
     worktree_keep_last: int = 5
     worktree_retention_days: float = 7.0
-    # Once a run finishes, sweep worktrees that are clean and fully merged
-    # regardless of age — including this run's own, when it produced nothing
-    # worth keeping. Age-based retention alone lets a week of runs pile up.
-    worktree_prune_on_finish: bool = True
+    # The dashboard removes spent build worktrees once in this many hours, across
+    # all registered projects (eng_crew/worktree_cleanup.py). 0 is off.
+    worktree_cleanup_interval_hours: float = 24.0
+    # Also sweep clean, merged worktrees whenever a run finishes, whatever their
+    # age. Off: the daily job does this work.
+    worktree_prune_on_finish: bool = False
 
     # --- Builder turn budget ---
     # How many agent turns the single-agent builder gets before it is cut off.

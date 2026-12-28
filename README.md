@@ -128,6 +128,8 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
 | `ENG_CREW_AUTOPILOT_POLL_SECONDS` | `300` | How often autopilot's periodic check sweeps
+| `ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS` | `24` | Hours between two runs of the job that removes spent build worktrees (`0` = off). See [Build worktree cleanup](#build-worktree-cleanup) |
+| `ENG_CREW_WORKTREE_PRUNE_ON_FINISH` | `false` | Also remove clean, merged worktrees when a run finishes |
 | `ENG_CREW_TIMEZONE` | the limit message's zone, else the machine's | Your IANA time zone, for when a Claude usage limit resets |
 | `ENG_CREW_SHIPPED_CHECK_INTERVAL_SECONDS` | `60` | How often a ticket listing may check git for work merged by hand |
 | `ENG_CREW_CODER_PARALLELISM` | `2` | Number of parallel coder agents (1–8) |
@@ -147,6 +149,30 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
 | `ENG_CREW_CALIBRATION_SPEND_CAP_USD` | `25.00` | `eng-crew calibrate run` stops before the next replay that would pass this (`--cap` overrides) |
 | `ENG_CREW_CALIBRATION_REPLAY_ESTIMATE_USD` | `2.00` | Estimated cost of one replay on Sonnet at medium effort; the pre-approval estimate scales it per model and effort |
+
+## Build worktree cleanup
+
+Each build uses its own git worktree. The dashboard runs one daily job that
+removes the spent worktrees of all registered projects. If the dashboard was off
+when the job was due, the job runs after the next start.
+
+The job removes a worktree only if all of these are true:
+
+- eng-crew made it.
+- No active, starting or paused run uses it.
+- It has no uncommitted files.
+- It is more than 24 hours old.
+- Its work is in the default branch, or its run finished with no changes.
+
+The job keeps a worktree if it cannot check a condition. It never removes a
+project checkout or a git branch. The file
+`<data dir>/logs/worktree_cleanup.log` names each removal and its reason.
+
+To see what the job will remove from a project, run this command:
+
+```bash
+eng-crew prune-worktrees /path/to/project --dry-run
+```
 
 ## Tickets
 

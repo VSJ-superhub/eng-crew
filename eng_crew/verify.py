@@ -563,7 +563,7 @@ def _findings_at_base(
     root = Path(project_path).expanduser().resolve()
     worktree = None
     try:
-        worktree = git_skill.create_detached_worktree(root, base)
+        worktree = git_skill.create_detached_worktree(root, base, claim=True)
         git_skill.link_into_worktree(root, worktree, _LINK_DIRS)
         existing = [p for p in relevant if (worktree / p).is_file()]
         if check.accepts_paths and not existing:
@@ -1002,7 +1002,7 @@ def _replay_at(
 
     name = "red phase"
     try:
-        worktree = git_skill.create_detached_worktree(project_path, ref)
+        worktree = git_skill.create_detached_worktree(project_path, ref, claim=True)
     except Exception as exc:
         # A scratch checkout is a convenience, not a guarantee. Never fail a
         # run because we could not build one.

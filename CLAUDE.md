@@ -472,11 +472,38 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   be interrupted mid-flight); resume releases the same run rather than restarting it.
 - A run commits its output in the worktree after verification, so the result is a
   reviewable diff on a branch rather than loose uncommitted files.
-- Old worktrees are pruned at the start of a run, and every clean, fully merged
-  worktree (this run's own included) is swept once a run finishes — only ones
-  that are clean and fully merged, since an uncommitted worktree is a run's
-  output. `eng-crew worktrees` lists them; `eng-crew prune-worktrees --dry-run`
-  shows what would go.
+- One daily job removes spent build worktrees for all registered projects
+  (`eng_crew/worktree_cleanup.py`). The dashboard runs it on its own thread.
+  `ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS` (24) sets the interval, and 0 sets
+  the job to off. One `app_state` row, claimed atomically, gives one run for
+  each interval across processes and restarts. A dashboard that was off runs a
+  due job at its next start. The job removes a worktree only if all of these are
+  true: eng-crew made it (its folder and name), no active, starting or paused
+  run uses it, it has no uncommitted files, it is more than 24 hours old, and
+  its work is in the default branch (`shipping.default_refs`; a squash merge
+  counts) or its run finished with no commit. A condition that the job cannot
+  check keeps the worktree. It never removes a project checkout or a branch.
+  "Active or starting" is the `worktree_claims` check. A usage-limit pause holds
+  its worktree until the ticket builds on a different branch.
+  `<data dir>/logs/worktree_cleanup.log` names each removal, its reason and each
+  failure. A failure in one project does not stop the others.
+- A finished run removes no worktrees unless
+  `ENG_CREW_WORKTREE_PRUNE_ON_FINISH=true` (default false). The start of a run
+  still prunes clean, fully merged worktrees that are older than 7 days, but
+  keeps the newest 5. `eng-crew worktrees` lists worktrees.
+  `eng-crew prune-worktrees` applies the daily job's rules to one project, and
+  `--dry-run` only lists them with the reason. `--keep` or `--days` prunes by
+  age instead.
+- A worktree in use is never deleted, however clean it is
+  (`eng_crew/worktree_claims.py`). Whoever works in one — a run, from before
+  `git worktree add` until it ends; a conflict resolution, a calibration replay,
+  a merge or the gate's scratch checkout — holds an OS file lock under the
+  repository's git directory. Every delete path takes that lock first: the
+  prune at the start and end of a run, the daily job, `prune-worktrees`,
+  leftover-directory cleanup and the clearing of an earlier resolution. The OS drops the lock when
+  a process dies, so a crashed run's worktree goes under the usual rules. A lock
+  that cannot be taken or checked keeps the worktree. Code that makes a worktree
+  to work in passes `claim=True` to `create_worktree`.
 - A run's branch forks from the project checkout's HEAD by default. Pass a base
   (`eng-crew run --base <branch>`, or `base_branch` to `run_task`) to stack the
   run on an earlier run's branch instead.
