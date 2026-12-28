@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # enter in_progress while this many are already in_progress/in_review/in_qa
     # for the project.
     wip_limit: int = 3
+    # A ticket whose work somebody merged into the project's main branch is
+    # shipped by eng-crew itself, so it stops holding a WIP slot for ever. The
+    # check runs from the ticket listings, so it is held to one git check per
+    # project per this many seconds: a dashboard poll must not run git.
+    shipped_check_interval_seconds: float = 60.0
 
     # --- Autopilot (per project, off by default) ---
     # Whether a project's queue pulls its own next ready ticket is stored per
