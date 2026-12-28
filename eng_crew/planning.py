@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import prompts, tickets, tracker
@@ -18,6 +19,9 @@ from .project_context import load_project_context
 
 _MAX_CONTEXT_CHARS = 6000
 _MAX_TICKETS = 40
+#: A plan with neither a result nor a ticket after this long has lost its planner.
+_PLAN_STALE_AFTER = timedelta(minutes=30)
+_FAILED_PREFIX = "planning failed: "
 
 
 class PlanningFailed(RuntimeError):
@@ -194,6 +198,54 @@ def _save_dependencies(
             print(f"[planning] dependency dropped: {exc}")
 
 
+def record_failure(plan_id: int, reason: str) -> None:
+    """Put why planning failed on the plan, where every surface reads it."""
+    tracker.update_project_plan(plan_id, review_result=f"{_FAILED_PREFIX}{reason}")
+
+
+def plan_state(project_id: int) -> tuple[str, str]:
+    """Where a project's latest plan stands: (state, failure reason).
+
+    The state is "none", "running", "planned" or "failed".
+    """
+    plan = tracker.get_active_plan(project_id)
+    if not plan:
+        return "none", ""
+    result = plan.get("review_result") or ""
+    if result.startswith(_FAILED_PREFIX):
+        return "failed", result[len(_FAILED_PREFIX):]
+    if result or tracker.list_plan_tickets(plan["id"]):
+        return "planned", ""
+    try:
+        created = datetime.fromisoformat(str(plan["created_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return "running", ""
+    if created.tzinfo is None:  # SQLite's CURRENT_TIMESTAMP is UTC, unmarked
+        created = created.replace(tzinfo=UTC)
+    if datetime.now(UTC) - created > _PLAN_STALE_AFTER:
+        return "failed", "the planner did not finish"
+    return "running", ""
+
+
+def has_planned_tickets(project_id: int) -> bool:
+    """Did the project's latest plan file tickets? Planning again would repeat them."""
+    plan = tracker.get_active_plan(project_id)
+    return bool(plan and tracker.list_plan_tickets(plan["id"]))
+
+
+def plan_note(project_path: str) -> str:
+    """One line for a ticket list when planning is under way or failed, else ""."""
+    project = tracker.get_project_by_path(project_path)
+    if not project:
+        return ""
+    state, reason = plan_state(project["id"])
+    if state == "running":
+        return "⏳ Planning in progress — the tickets show here when the planner finishes."
+    if state == "failed":
+        return f"⚠️ Planning failed: {reason}"
+    return ""
+
+
 def plan_project(
     goal: str,
     project_id: int,
@@ -217,7 +269,7 @@ def plan_project(
             settings=settings, actor=actor, claude_md_path=claude_md_path,
         )
     except Exception as exc:
-        tracker.update_project_plan(plan_id, review_result=f"planning failed: {exc}")
+        record_failure(plan_id, str(exc))
         raise
     tracker.update_project_plan(
         plan_id, review_result=f"planned {len(created)} ticket(s)"

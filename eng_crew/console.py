@@ -365,6 +365,13 @@ OWN_READ_ONLY_TOOLS = frozenset({
 
 #: What each eng-crew tool does, for the permission card: (action, note).
 _OWN_TOOLS: dict[str, tuple[str, str]] = {
+    "new_project": (
+        "Set up a new project",
+        "This prepares the project folder and its git repository, registers the "
+        "project and starts the planner, which files backlog tickets. It starts no "
+        "build. The planner's model call is not counted in this Console session's "
+        "spend cap.",
+    ),
     "run_task": (
         "File a ticket and build it",
         "This files an ordinary eng-crew ticket and starts its build. The build has "
@@ -394,9 +401,12 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
     "show_ticket": ("Show one ticket in full", "Read-only. The same view as Discord's /ticket."),
     "show_roadmap": ("Show a project's roadmap", "Read-only. The same view as Discord's /roadmap."),
 }
-_OWN_FIELD_ORDER = ("task", "service", "run_id", "project_path", "state", "acceptance_criteria",
+_OWN_FIELD_ORDER = ("name", "goal", "users", "tech_stack", "constraints", "task",
+                    "service", "run_id", "project_path", "state", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
+    "name": "Name", "goal": "Goal", "users": "Users", "tech_stack": "Tech stack",
+    "constraints": "Constraints",
     "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
     "project_path": "Project", "state": "Autopilot",
     "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",

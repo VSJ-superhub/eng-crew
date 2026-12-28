@@ -189,6 +189,26 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   a build of the goal text. Running queued work builds the actual tickets — the
   task handed to the pipeline is the ticket's title, description, and acceptance
   criteria.
+- The MCP tool `new_project` (`eng_crew/project_intake.py`) takes a name, an
+  absolute project path and a brief (goal; optional users, tech stack,
+  constraints). The calling Claude does the interview: the docstring lists the
+  questions, and a call with no name, path or goal changes nothing and returns
+  them. A relative path, a drive root, or a folder that holds the home folder is
+  refused. It writes `CLAUDE.md` from the brief, runs `git init` with an initial
+  commit, registers the project and starts the planner in its own process
+  (`python -m eng_crew.project_intake <plan_id>`, log under `<data dir>/logs`),
+  then returns at once. No existing file is changed, and an existing repository
+  (or a folder with files inside one) gets no commit. The initial commit of a
+  folder with files leaves out secrets and dependency folders
+  (`.git/info/exclude`). Its tickets go to `backlog`; it approves nothing and
+  starts no build. A project whose plan is in progress or already filed tickets
+  is not touched again. A planner failure is recorded on the plan, and a plan
+  with no result after 30 minutes counts as failed (`planning.plan_state`);
+  `list_tickets` and Discord `/backlog` show either state
+  (`planning.plan_note`). The planner's model call is not charged to a ticket or
+  to a Console session. Its git calls and its process close stdin and capture
+  output, because the stdio server's pipes carry the protocol. In the Console it
+  is not read-only: Allow once and Deny only.
 - The Manager (`eng_crew/manager.py`) is the product manager: an Ideate
   conversation (dashboard or Discord `/ideate`) ends in a ticket proposal — title,
   description, acceptance criteria — and accepting it files a backlog ticket

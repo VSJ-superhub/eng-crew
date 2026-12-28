@@ -36,6 +36,7 @@ EXPECTED_TOOLS = {
     "services_status",
     "stop_services",
     "list_tickets",
+    "new_project",
     "show_ticket",
     "show_roadmap",
     "set_autopilot",
