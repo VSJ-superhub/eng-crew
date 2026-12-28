@@ -416,10 +416,11 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   )
 }
 
-/** The roadmap's four states. Named in eng_crew/tickets.py; the server decides
+/** The roadmap's five states. Named in eng_crew/tickets.py; the server decides
  *  which one a ticket is in, so this is only how each one looks. */
 const ROADMAP_LABEL: Record<RoadmapState, string> = {
   done: 'done', ready_to_start: 'ready to start', in_flight: 'in flight', blocked: 'blocked',
+  rejected: 'rejected',
 }
 
 const ROADMAP_BADGE: Record<RoadmapState, string> = {
@@ -427,6 +428,7 @@ const ROADMAP_BADGE: Record<RoadmapState, string> = {
   ready_to_start: 'bg-violet-500/20 text-violet-300',
   in_flight:      'bg-blue-500/20 text-blue-300',
   blocked:        'bg-amber-500/20 text-amber-300',
+  rejected:       'bg-red-500/20 text-red-300',
 }
 
 function RoadmapCardView({ card, busy, onArea }: {

@@ -79,10 +79,10 @@ export interface TicketBudget { ticket_id: number; budget_usd: number; spent_usd
 export type Ticket = BacklogItem
 export interface TicketEvent { id: number; ticket_id: number; from_status: string; to_status: string; actor: string; note: string; created_at: string; manual?: number }
 export interface Wip { limit: number; in_flight: number; slots: number; statuses: string[] }
-/** The four things a roadmap card says about a ticket. Computed server-side
+/** The five things a roadmap card says about a ticket. Computed server-side
  *  (eng_crew/tickets.py) so this view and Discord's /roadmap agree. */
-export type RoadmapState = 'done' | 'ready_to_start' | 'in_flight' | 'blocked'
-export const ROADMAP_STATES: RoadmapState[] = ['done', 'ready_to_start', 'in_flight', 'blocked']
+export type RoadmapState = 'done' | 'ready_to_start' | 'in_flight' | 'blocked' | 'rejected'
+export const ROADMAP_STATES: RoadmapState[] = ['done', 'ready_to_start', 'in_flight', 'blocked', 'rejected']
 export interface RoadmapCard { id: number; title: string; status: TicketStatus | string; priority?: number; area: string; state: RoadmapState; depends_on: number[]; unmet_prerequisites: TicketRef[]; blocked: boolean }
 export interface Roadmap { project: Project; areas: string[]; groups: [string, RoadmapCard[]][]; cards: RoadmapCard[]; counts: Record<RoadmapState, number>; wip: Wip; total: number; overflow: number }
 export interface TicketQueue { project: Project; tickets: Ticket[]; ready: Ticket[]; blocked: Ticket[]; counts: Record<string, number>; wip: Wip }

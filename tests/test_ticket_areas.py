@@ -6,8 +6,9 @@ is that: a short per-project label the planner assigns and a person can change.
 
 The roadmap is what the label is for — one column per area, the tickets in an
 order where a prerequisite is always above the ticket that waits on it, and each
-one marked with the only four things worth knowing at a glance: it is done, it
-can be started now, it is in flight, or it is blocked by work that is unfinished.
+one marked with the only five things worth knowing at a glance: it is done, it
+can be started now, it is in flight, it was rejected, or it is blocked by work
+that is unfinished.
 
 These assert the label survives storage and changes (with who changed it
 recorded), that the planner fills it in from a small consistent set, and that
@@ -216,6 +217,7 @@ def test_each_card_says_whether_it_is_done_ready_in_flight_or_blocked(db):
     assert tickets.roadmap("/proj")["counts"] == {
         tickets.ROADMAP_DONE: 1, tickets.ROADMAP_READY: 1,
         tickets.ROADMAP_IN_FLIGHT: 1, tickets.ROADMAP_BLOCKED: 1,
+        tickets.ROADMAP_REJECTED: 0,
     }
 
 

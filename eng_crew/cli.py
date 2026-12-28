@@ -375,6 +375,7 @@ def roadmap(
     colours = {
         tickets.ROADMAP_DONE: "green", tickets.ROADMAP_READY: "cyan",
         tickets.ROADMAP_IN_FLIGHT: "blue", tickets.ROADMAP_BLOCKED: "red",
+        tickets.ROADMAP_REJECTED: "magenta",
     }
     for area, cards in board["groups"]:
         console.print(f"\n[bold]{area}[/]")
