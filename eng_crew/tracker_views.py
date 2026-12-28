@@ -277,6 +277,7 @@ def render_ticket(ticket_id: int,
             note = (event.get("note") or "").strip()
             body.append(
                 f"  • {move} by {event.get('actor', '?')}"
+                + (" (manual change)" if event.get("manual") else "")
                 + (f" — {note[:120]}" if note else "")
             )
 

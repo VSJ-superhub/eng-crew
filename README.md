@@ -199,6 +199,30 @@ backlog -> ready -> in_progress -> in_review -> in_qa -> done -> shipped
   priority; `ENG_CREW_WIP_LIMIT` bounds how many are in flight at once. Nothing
   enters `in_progress` past the limit.
 
+### Change a status by hand
+
+Sometimes the record is wrong. For example, you merged the work of a `rejected`
+ticket by hand. Correct it in one of these places:
+
+- The **Change status** control on the Tickets page or on a ticket card.
+- Discord `/move <ticket_id> <status> [reason]`.
+- The CLI: `eng-crew move 42 done --reason "merged by hand"`.
+
+These rules apply:
+
+- You can select `backlog`, `ready`, `in_review`, `done`, `rejected` or
+  `shipped`. Only a build sets `in_progress`.
+- A step that the lifecycle does not have needs a reason.
+- The ticket history records you, both statuses, the reason and a
+  "manual change" mark.
+- eng-crew itself cannot make a manual change.
+- You cannot change a ticket while its build runs.
+- A ticket with no acceptance criteria cannot become `ready`.
+- A manual change starts no build. If autopilot is on, it can build a ticket
+  that you make `ready`.
+- A manual change to `shipped` writes the retro.
+- The automatic shipped check does not move a status that you set by hand.
+
 Planning a project produces tickets — it does not build the goal text:
 
 ```bash
@@ -258,7 +282,7 @@ eng-crew discord                        # run it in the foreground
 | `/build <ticket_id>` | Build a ticket that already exists. A `backlog` ticket is approved to `ready` in your name first; nothing new is filed |
 | `/retry <ticket_id> [force] [build]` | Put a `rejected` ticket back in `ready`. It first shows the last failure, the spend and the budget, and moves nothing until you press **Retry**. It refuses when the red phase found the new tests pass without the change, when the ticket failed the same way two times in a row, or when a person rejected it; `force:true` overrides that, and the override is recorded on the ticket. It warns when less than 25% of the budget is left. With `build:true` it is built as well, under the WIP limit; without, it waits for `/build` or autopilot. Same check as `eng-crew retry` |
 | `/resume <project>` | Show a Claude usage-limit pause and its reset time. Before the reset it starts nothing; after it, it continues that project's autopilot at once (and switches it on again in your name if the limit switched it off) |
-| `/move <ticket_id> <status>` | Move a ticket to `backlog`, `ready`, `rejected` or `shipped`, in your name. Starts no build |
+| `/move <ticket_id> <status> [reason]` | [Change a status by hand](#change-a-status-by-hand), in your name. Starts no build |
 | `/budget <ticket_id> [amount]` | Show or change a ticket's budget, as `eng-crew budget` does. Starts no build |
 | `/resolve <ticket_id>` | Resolve the merge conflicts that refused a ticket's build: an agent merges its prerequisites onto HEAD on a branch of their own and fixes them there. Charged to the ticket's budget, credited to you, and it starts no build — the next `/build` forks from the resolved branch |
 | `/triage <ticket_id>` | Diagnose why a failing ticket failed: a category (real bug, flaky test, environment, unclear criteria, budget, merge conflict, unknown), what went wrong and one next step. Free on the default local model; moves nothing and starts no build. Same as the dashboard card's **Diagnose failure** button |
@@ -382,6 +406,7 @@ way — asking for it is asking for it.
 eng-crew run      --project PATH  "task description"   Run a task
 eng-crew show     TICKET_ID [--prompt]                 Show one ticket
 eng-crew ticket   TICKET_ID                            Build one ticket
+eng-crew move     TICKET_ID STATUS [--reason TEXT]     Change a ticket's status by hand
 eng-crew queue    PATH                                 Show the ticket queue and WIP
 eng-crew plans    PATH                                 Show run plans for a project
 eng-crew backfill-names [--project PATH] [--yes]       Name old tickets; shows the estimated cost first

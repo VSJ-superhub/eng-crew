@@ -324,6 +324,8 @@ def _init_db() -> None:
                 to_status   TEXT NOT NULL,
                 actor       TEXT NOT NULL DEFAULT 'system',
                 note        TEXT NOT NULL DEFAULT '',
+                -- 1 when a person changed the status by hand.
+                manual      INTEGER NOT NULL DEFAULT 0,
                 created_at  TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
             CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket
@@ -546,6 +548,11 @@ def _init_db() -> None:
                            ORDER BY b.id ASC LIMIT 1
                        ) WHERE ticket_id IS NULL"""
                 )
+            # A status a person set by hand is told apart from a lifecycle step.
+            event_cols = [r[1] for r in _mig.execute("PRAGMA table_info(ticket_events)")]
+            if "manual" not in event_cols:
+                _alter(_mig, "ALTER TABLE ticket_events"
+                             " ADD COLUMN manual INTEGER NOT NULL DEFAULT 0")
             # Whether the queue pulls this project's next ready ticket by
             # itself, and what it may spend doing so in one day. 0 and NULL for
             # every existing project: autopilot is off until somebody asks for
@@ -1659,7 +1666,7 @@ def add_backlog_item(title: str, description: str, project_path: str,
 # live in eng_crew/tickets.py. These are the reads and writes it needs.
 
 def set_ticket_status(ticket_id: int, from_status: str, to_status: str,
-                      actor: str, note: str = "") -> bool:
+                      actor: str, note: str = "", *, manual: bool = False) -> bool:
     """Compare-and-set a ticket's status and record the event. False if the
     ticket moved underneath the caller."""
     with _lock:
@@ -1671,11 +1678,45 @@ def set_ticket_status(ticket_id: int, from_status: str, to_status: str,
             if cur.rowcount == 0:
                 return False
             con.execute(
-                """INSERT INTO ticket_events (ticket_id, from_status, to_status, actor, note)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (ticket_id, from_status, to_status, actor or "system", note or ""),
+                """INSERT INTO ticket_events
+                   (ticket_id, from_status, to_status, actor, note, manual)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (ticket_id, from_status, to_status, actor or "system", note or "",
+                 int(manual)),
             )
             return True
+
+
+def get_live_ticket_run(ticket_id: int) -> dict[str, Any] | None:
+    """The run of this ticket that is going now, if there is one."""
+    con = _connect()
+    row = con.execute(
+        "SELECT * FROM runs WHERE ticket_id=? AND status IN"
+        " ('running', 'awaiting_approval', 'paused', 'awaiting_clarification')"
+        " ORDER BY id DESC LIMIT 1",
+        (ticket_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def ticket_build_starting(ticket_id: int) -> bool:
+    """True when a build claimed this ticket and has not created its run yet.
+
+    A claim older than the orphan grace with no run is abandoned, not starting.
+    """
+    claimed = """COALESCE((SELECT MAX(e.created_at) FROM ticket_events e
+                  WHERE e.ticket_id = b.id AND e.to_status = 'in_progress'
+                    AND e.from_status != 'in_progress'), '')"""
+    con = _connect()
+    row = con.execute(
+        f"""SELECT 1 FROM backlog_items b
+            WHERE b.id=? AND b.status='in_progress'
+              AND NOT EXISTS (SELECT 1 FROM runs r
+                              WHERE r.ticket_id = b.id AND r.started_at >= {claimed})
+              AND {claimed} >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)""",
+        (ticket_id, f"-{ORPHAN_CLAIM_GRACE_MINUTES} minutes"),
+    ).fetchone()
+    return row is not None
 
 
 def set_ticket_dependencies(ticket_id: int, depends_on) -> bool:

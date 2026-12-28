@@ -5,6 +5,7 @@ import {
   moveTicket, runTicket, updateBacklogItem,
 } from '../api/client';
 import type { BacklogItem, Project, TicketStatus } from '../api/client';
+import ChangeStatus from '../components/ChangeStatus';
 import WaitingOnYou from '../components/WaitingOnYou';
 import { prose } from '../format';
 
@@ -184,8 +185,8 @@ export default function Backlog() {
           const criteria = (item.acceptance_criteria ?? '').trim()
           return (
             <div key={item.id} className='p-4 bg-[#161927] rounded-xl border border-white/5'>
-              <div className='flex items-center gap-3'>
-                <div className='flex-1 min-w-0'>
+              <div className='flex flex-wrap items-center gap-3'>
+                <div className='flex-1 min-w-[12rem]'>
                   <div className='flex items-center gap-2 flex-wrap'>
                     <span className={'px-1.5 py-0.5 rounded text-[10px] font-medium ' + typeMeta.cls}>
                       {typeMeta.label}
@@ -256,6 +257,8 @@ export default function Backlog() {
                   {error}
                 </p>
               )}
+
+              <ChangeStatus ticketId={item.id} status={item.status} onChanged={load} className='mt-3' />
 
               {/* Acceptance criteria — the gate on becoming ready, so it is editable here. */}
               <div className='mt-3 pt-3 border-t border-white/5'>

@@ -77,7 +77,7 @@ export interface TicketRef { id: number; title: string; status: string }
 /** A ticket's spend authority and what it has spent against it. */
 export interface TicketBudget { ticket_id: number; budget_usd: number; spent_usd: number; remaining_usd: number; exhausted: boolean }
 export type Ticket = BacklogItem
-export interface TicketEvent { id: number; ticket_id: number; from_status: string; to_status: string; actor: string; note: string; created_at: string }
+export interface TicketEvent { id: number; ticket_id: number; from_status: string; to_status: string; actor: string; note: string; created_at: string; manual?: number }
 export interface Wip { limit: number; in_flight: number; slots: number; statuses: string[] }
 /** The four things a roadmap card says about a ticket. Computed server-side
  *  (eng_crew/tickets.py) so this view and Discord's /roadmap agree. */
@@ -223,6 +223,13 @@ export function reviewTicket(id: number): Promise<{ ok: boolean; started: boolea
  *  pass the verification gate. */
 export function approveTicket(id: number, note = '', actor = 'user'): Promise<{ ok: boolean; ticket: Ticket }> {
   return post('/api/tickets/' + id + '/approve', { actor, note })
+}
+export interface StatusChoice { status: TicketStatus; label: string; needs_reason: boolean }
+/** What a person may set a ticket to by hand (eng_crew/tickets.py manual_choices). */
+export interface StatusChoices { current: { status: TicketStatus; label: string }; options: StatusChoice[]; autopilot: boolean; refusal: string }
+export function getStatusChoices(id: number): Promise<StatusChoices> { return api('/api/tickets/' + id + '/manual-status') }
+export function changeTicketStatus(id: number, status: TicketStatus, reason: string, actor = 'user'): Promise<{ ok: boolean; ticket: Ticket }> {
+  return post('/api/tickets/' + id + '/manual-status', { status, reason, actor })
 }
 export function getTicketEvents(id: number): Promise<{ events: TicketEvent[] }> { return api('/api/tickets/' + id + '/events') }
 export function runTicket(id: number): Promise<{ ok: boolean }> { return post('/api/tickets/' + id + '/run', {}) }

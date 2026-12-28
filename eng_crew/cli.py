@@ -415,6 +415,35 @@ def area(
     )
 
 
+@app.command()
+def move(
+    ticket_id: int = typer.Argument(..., help="Ticket ID (see `eng-crew queue`)."),
+    status: str = typer.Argument(
+        ..., help="backlog, ready, in_review, done, rejected or shipped."),
+    reason: str = typer.Option(
+        "", "--reason",
+        help="Why. Needed for a step the normal lifecycle does not have."),
+    actor: str = typer.Option("cli", "--actor", help="Who is making the change."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Change a ticket's status by hand. Starts no build."""
+    cfg = load_settings(env_file)
+    from eng_crew import autopilot, tickets
+
+    _say_ticket(ticket_id)
+    try:
+        ticket = tickets.change_status(ticket_id, status, actor, reason, settings=cfg)
+    except tickets.TransitionRefused as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1)
+    console.print(
+        f"ticket {ticket_id} is now [bold]{tickets.status_label(ticket['status'])}[/]"
+    )
+    if (ticket["status"] == tickets.READY
+            and autopilot.enabled(ticket.get("project_path") or "")):
+        console.print("[yellow]Autopilot is on for this project and can build it.[/yellow]")
+
+
 @app.command("backfill-names")
 def backfill_names(
     project: Path | None = typer.Option(

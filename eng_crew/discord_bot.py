@@ -48,8 +48,11 @@ Thin, single-agent-first bot:
                                       With build:true, build it as well.
   /resume project:<alias>             Show a Claude usage-limit pause and its
                                       reset time; past it, continue autopilot.
-  /move ticket_id:<id> status:<s>     Move a ticket to backlog, ready,
-                                      rejected or shipped (shipping is yours).
+  /move ticket_id:<id> status:<s> [reason:<text>]
+                                      Change a ticket's status by hand: backlog,
+                                      ready, in review, done, rejected or
+                                      shipped. A step the lifecycle does not
+                                      have needs a reason.
   /budget ticket_id:<id> amount:<usd> Show or change a ticket's budget.
   /resolve ticket_id:<id>             Resolve the merge conflicts that refused a
                                       ticket's build: an agent merges its
@@ -106,6 +109,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import tickets as tickets_mod
 from .config import load_env_into_environ
 from .tracker_views import (  # noqa: F401  (re-exported: /backlog, /ticket, /roadmap)
     ROADMAP_ICONS,
@@ -588,27 +592,30 @@ def resume_reply(cfg: dict[str, Any], actor: str, settings: Any = None) -> str:
     return "\n".join(lines)
 
 
-#: Where a person may move a ticket from Discord. In-flight statuses belong to a
-#: build, and `done` to the review; neither is a person's move to make here.
-MOVE_STATUSES = ("backlog", "ready", "rejected", "shipped")
+#: Where a person may move a ticket from Discord: every status a person may set.
+MOVE_STATUSES = tickets_mod.MANUAL_STATUSES
 
 
-def move_reply(ticket_id: int, status: str, actor: str, settings: Any = None) -> str:
-    """Move a ticket, credited to the person. Starts no build."""
-    from . import tickets, tracker
+def move_reply(ticket_id: int, status: str, actor: str, reason: str = "",
+               settings: Any = None) -> str:
+    """Change a ticket's status by hand, credited to the person. Starts no build."""
+    from . import autopilot, tickets, tracker
 
-    wanted = (status or "").strip().lower()
-    if wanted not in MOVE_STATUSES:
-        return f"❓ `{status}` is not one of: " + ", ".join(f"`{s}`" for s in MOVE_STATUSES)
     ticket = tracker.get_backlog_item(ticket_id)
     if not ticket:
         return f"❌ No ticket #{ticket_id}."
     before = ticket.get("status") or tickets.BACKLOG
     try:
-        tickets.move(ticket_id, wanted, actor, "moved from Discord", settings=settings)
+        moved = tickets.change_status(ticket_id, status, actor, reason,
+                                      settings=settings)
     except tickets.TransitionRefused as exc:
         return f"❌ {exc}"
-    return f"✅ #{ticket_id}: {before.replace('_', ' ')} → **{wanted}**. Nothing was built."
+    reply = (f"✅ #{ticket_id}: {tickets.status_label(before)} → "
+             f"**{tickets.status_label(moved['status'])}**. Nothing was built.")
+    if (moved["status"] == tickets.READY
+            and autopilot.enabled(moved.get("project_path") or "")):
+        reply += " Autopilot is on for this project and can build it."
+    return reply
 
 
 def budget_reply(ticket_id: int, amount: float | None, actor: str,
@@ -1541,15 +1548,20 @@ async def cmd_resume(interaction: discord.Interaction, project: str) -> None:
     await interaction.followup.send(message[:2000])
 
 
-@bot.tree.command(name="move", description="Move a ticket to backlog, ready, rejected or shipped")
-@app_commands.describe(ticket_id="Ticket ID (see /backlog)", status="Where it goes")
-@app_commands.choices(status=[app_commands.Choice(name=s, value=s) for s in MOVE_STATUSES])
-async def cmd_move(interaction: discord.Interaction, ticket_id: int, status: str) -> None:
+@bot.tree.command(name="move", description="Change a ticket's status by hand")
+@app_commands.describe(ticket_id="Ticket ID (see /backlog)", status="Where it goes",
+                       reason="Why. Needed for a step the normal lifecycle does not have.")
+@app_commands.choices(status=[
+    app_commands.Choice(name=tickets_mod.status_label(s), value=s) for s in MOVE_STATUSES
+])
+async def cmd_move(interaction: discord.Interaction, ticket_id: int, status: str,
+                   reason: str = "") -> None:
     loop = asyncio.get_running_loop()
     await interaction.response.defer()
     actor = str(getattr(interaction.user, "name", None) or interaction.user)
     try:
-        message = await loop.run_in_executor(bot.executor, move_reply, ticket_id, status, actor)
+        message = await loop.run_in_executor(
+            bot.executor, move_reply, ticket_id, status, actor, reason)
     except Exception as e:
         await interaction.followup.send(f"❌ {e}")
         return

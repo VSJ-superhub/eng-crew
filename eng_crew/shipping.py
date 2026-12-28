@@ -210,6 +210,9 @@ def check_project(project_path: str, *, settings: Any = None) -> list[dict[str, 
         candidates = [
             t for t in tracker.list_project_tickets(path)
             if (t.get("status") or tickets.BACKLOG) in SHIPPABLE
+            # A person's correction stands: it is not undone because an old
+            # commit is still on the trunk.
+            and not tickets.set_by_hand(int(t["id"]))
         ]
         # The runs of every candidate, asked about in one git search: a
         # dashboard request is waiting on this, and a search of the trunk per

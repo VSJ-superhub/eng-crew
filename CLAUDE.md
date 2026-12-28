@@ -22,6 +22,22 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   reach `ready` without acceptance criteria, every status change is recorded in
   `ticket_events` with the actor who made it, and each run links back to the
   ticket it attempts.
+- A person can correct a ticket's status by hand (`tickets.change_status`). One
+  function serves the **Change status** control on the Tickets page and on the
+  project page's ticket card (`components/ChangeStatus.tsx`), Discord
+  `/move <id> <status> [reason]` and `eng-crew move <id> <status> --reason
+  <text>`. The statuses are backlog, ready, in review, done, rejected and
+  shipped (`tickets.MANUAL_STATUSES`); only a build sets in_progress. A step
+  that the lifecycle does not have needs a reason. It refuses an eng-crew robot
+  (`tickets.ROBOTS`), a ticket whose build runs or starts, and `ready` without
+  acceptance criteria. The event has `manual=1`, the person, both statuses and
+  the reason. A manual change starts no build, pulls nothing from the queue and
+  posts no message; the control warns that autopilot can build a ticket made
+  `ready`. A manual change to `shipped` writes the retro. The shipped check
+  does not move a ticket whose present status a person set
+  (`tickets.set_by_hand`), no review starts for a manual `in_review`, and a
+  manual rejection counts as a person's rejection. `tickets.move` keeps its
+  rules for every other caller.
 - A ticket has a **name** (6 words maximum) and a **summary** (one sentence)
   for people (`tickets.normalize_name`, `normalize_summary`; a longer value is
   refused). Its `description` is the agent prompt. A ticket filed from one

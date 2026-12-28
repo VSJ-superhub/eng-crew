@@ -95,8 +95,9 @@ COMMANDS_TEXT = "\n".join([
     "- /retry ticket_id:<id> build:true — put a rejected ticket back in ready, "
     "and build it with build:true",
     "- /build ticket_id:<id> — build a ticket that already exists",
-    "- /move ticket_id:<id> status:<backlog|ready|rejected|shipped> — move a ticket; "
-    "status:shipped ships it",
+    "- /move ticket_id:<id> status:<backlog|ready|in_review|done|rejected|shipped> "
+    "reason:<text> — change a ticket's status by hand; status:shipped ships it "
+    "(CLI: eng-crew move <id> <status> --reason <text>)",
     "- /resolve ticket_id:<id> — resolve the merge conflicts that refused a build "
     "(CLI: eng-crew resolve <id>)",
     "- /triage ticket_id:<id> — diagnose why a ticket failed (CLI: eng-crew triage <id>)",
@@ -267,7 +268,7 @@ _CONDITION_RE = re.compile(
     re.IGNORECASE,
 )
 _TICKET_NO = r"(?:ticket\s*#?\s*|#)(\d+)\b"
-_STATUSES = r"(backlog|ready|rejected|shipped)"
+_STATUSES = r"(backlog|ready|in[_ ]review|done|rejected|shipped)"
 
 _AUTOPILOT_RE = re.compile(
     r"^(?:switch|turn|toggle|enable|disable|put|set)\b[^.\n]{0,60}?\bautopilot\b"
@@ -349,7 +350,8 @@ def operation_command(text: str) -> ManagerReply | None:
     if m:
         verb, ticket, status = m.group(1).lower(), m.group(2), m.group(3)
         status = status or {"approve": "ready", "reject": "rejected"}.get(verb, "<status>")
-        return _command_reply("move", f"/move ticket_id:{ticket} status:{status.lower()}")
+        status = status.lower().replace(" ", "_")
+        return _command_reply("move", f"/move ticket_id:{ticket} status:{status}")
     return None
 
 
