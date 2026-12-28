@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -28,15 +29,52 @@ _FRONTEND_DEPS = frozenset({
 _SKIP_DIRS = frozenset({
     "node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build",
     "out", ".next", ".nuxt", "coverage", "htmlcov", ".eng-crew-worktrees",
-    ".eng-crew", "site-packages",
+    ".eng-crew", "site-packages", "vendor", "target", ".tox", ".nox",
 })
+# HTML in tests and documents is data or examples, not the project's UI.
+_NOT_UI_DIRS = frozenset({"tests", "test", "__tests__", "docs", "doc"})
 _FRONTEND_SCAN_DEPTH = 3
+# The most the scan reads: this many files of each kind, this much of each.
+_MAX_PACKAGE_READS = 100
+_MAX_PYTHON_READS = 400
+_MAX_READ_BYTES = 256 * 1024
+
+# A full page in source: it opens a document and closes one. Code that only
+# looks for a tag, or builds a fragment, has one half at most.
+_PAGE_OPEN = re.compile(rb"<!doctype\s+html|<html[\s>]", re.IGNORECASE)
+_PAGE_CLOSE = re.compile(rb"</(?:html|body)\s*>", re.IGNORECASE)
+
+# What a task calls a web UI. "UI" only in capitals: "ui.py" is a file name.
+_UI_NOUN = (
+    r"(?:web[- ]?(?:pages?|sites?|apps?|ui|interfaces?)|html\s+pages?"
+    r"|landing\s+pages?|front[- ]?ends?|dashboards?"
+    r"|(?<!command[- ]line )user[- ]interfaces?|(?-i:UI))\b"
+)
+_UI_ASK = re.compile(rf"\b{_UI_NOUN}", re.IGNORECASE)
+_DETERMINER = r"(?:(?:a|an|the|any|each|every|new)\s+)*"
+# Mentions that ask for no UI: one that is ruled out, or one that is only read.
+_UI_NOT_ASKED = re.compile(
+    rf"\b(?:no|without)\s+{_DETERMINER}{_UI_NOUN}"
+    rf"(?:\s*(?:,|or|and)\s*{_DETERMINER}{_UI_NOUN})*"
+    rf"|\b(?:scrap|crawl|fetch|download|pars)\w*\s+"
+    rf"(?:(?:[\w'’]+\s+){{0,3}}?from\s+)?{_DETERMINER}(?:[\w'’]+\s+)?{_UI_NOUN}",
+    re.IGNORECASE,
+)
+
+
+def _read(path: Path) -> bytes:
+    """The start of a file, or nothing when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(_MAX_READ_BYTES)
+    except OSError:
+        return b""
 
 
 def _is_frontend_package(path: Path) -> bool:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(_read(path))
+    except ValueError:
         return False
     if not isinstance(data, dict):
         return False
@@ -48,28 +86,63 @@ def _is_frontend_package(path: Path) -> bool:
     return bool(deps & _FRONTEND_DEPS)
 
 
+def _holds_a_page(path: Path) -> bool:
+    source = _read(path)
+    return bool(_PAGE_OPEN.search(source) and _PAGE_CLOSE.search(source))
+
+
+def _is_test_module(name: str) -> bool:
+    return name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
+
+
 def has_web_frontend(project_path: str | os.PathLike) -> bool:
     """Whether the project ships a user-facing web UI.
 
     Read from the files in the repo: a package.json depending on a frontend
-    framework, or HTML pages/templates of its own. The scan is shallow and
-    skips dependencies and build output, so it costs a directory walk, not a
-    read of the project.
+    framework, HTML pages/templates of its own, or a full HTML page written
+    inside its Python source. The scan is shallow, skips dependencies and
+    build output, and reads a bounded number of bounded files. Python source is
+    read only when nothing cheaper has answered.
     """
     root = Path(project_path)
     if not root.is_dir():
         return False
     base_depth = len(root.parts)
+    packages_read = 0
+    sources: list[tuple[int, Path]] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        depth = len(Path(dirpath).parts) - base_depth
+        here = Path(dirpath)
+        depth = len(here.parts) - base_depth
+        # A virtualenv can have any name; its marker file gives it away.
+        if depth and "pyvenv.cfg" in filenames:
+            dirnames[:] = []
+            continue
         dirnames[:] = [] if depth >= _FRONTEND_SCAN_DEPTH else [
             d for d in dirnames if d not in _SKIP_DIRS
         ]
+        if "package.json" in filenames and packages_read < _MAX_PACKAGE_READS:
+            packages_read += 1
+            if _is_frontend_package(here / "package.json"):
+                return True
+        if _NOT_UI_DIRS.intersection(here.parts[base_depth:]):
+            continue
         if any(name.endswith((".html", ".htm")) for name in filenames):
             return True
-        if "package.json" in filenames and _is_frontend_package(Path(dirpath) / "package.json"):
-            return True
-    return False
+        sources.extend(
+            (depth, here / name) for name in filenames
+            if name.endswith(".py") and not _is_test_module(name)
+        )
+    # Shallowest first, so the limit is spent on the project's main modules.
+    sources.sort()
+    return any(_holds_a_page(path) for _, path in sources[:_MAX_PYTHON_READS])
+
+
+def task_asks_for_ui(task: str) -> bool:
+    """Whether the task or its criteria ask for a web page or other web UI.
+
+    This is how a project with no UI yet gets the bar for its first screen.
+    """
+    return bool(_UI_ASK.search(_UI_NOT_ASKED.sub(" ", str(task or ""))))
 
 
 def _progress_reporter(run_id: int, label: str):
@@ -114,17 +187,21 @@ class SingleAgentEngineer(BaseAgent):
         print("[single_agent] acceptance criteria present — test-first mode", file=sys.stderr)
         return "\n" + prompts.render("test-first", criteria=criteria) + "\n"
 
-    def _ui_quality_block(self, project_path: str) -> str:
-        """The UI quality bar, when the project has a web frontend.
+    def _ui_quality_block(self, project_path: str, task: str = "") -> str:
+        """The UI quality bar, when there is web UI in the project or the task.
 
         Left to its defaults a builder ships UI that works and looks
         unfinished: the system font, flat bordered boxes, raw enum values,
         blank image slots. The bar is what it is held to instead. A project
-        with no UI is not handed it.
+        with no UI, on a task that asks for none, is not handed it.
         """
-        if not has_web_frontend(project_path):
+        if has_web_frontend(project_path):
+            reason = "web frontend detected"
+        elif task_asks_for_ui(task):
+            reason = "task asks for a web UI"
+        else:
             return ""
-        print("[single_agent] web frontend detected — UI quality bar attached", file=sys.stderr)
+        print(f"[single_agent] {reason} — UI quality bar attached", file=sys.stderr)
         return "\n" + prompts.render("ui-quality") + "\n"
 
     def _lessons_block(self, state: TeamState) -> str:
@@ -183,7 +260,7 @@ class SingleAgentEngineer(BaseAgent):
             "single-agent-implement",
             task=task,
             test_first_block=test_first_block,
-            ui_quality_block=self._ui_quality_block(project_path),
+            ui_quality_block=self._ui_quality_block(project_path, task),
             context_block=context_block,
             lessons_block=self._lessons_block(state),
         )
