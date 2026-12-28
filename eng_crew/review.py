@@ -514,6 +514,9 @@ REVIEW_START_GRACE_S = 300
 #: Why a review is missing when nothing recorded a stop and the grace is up.
 NEVER_RAN = "no review has run since the build landed"
 
+#: Why, for a ticket a person put in review: nothing starts one by itself.
+MOVED_BY_HAND = "a person set this ticket to In review by hand, so no review started"
+
 
 def why_unreviewed(ticket_id: int, now: datetime | None = None) -> str | None:
     """Why the review a ticket is waiting on has not happened, or None.
@@ -537,6 +540,8 @@ def why_unreviewed(ticket_id: int, now: datetime | None = None) -> str | None:
             reason = note
     if reason:
         return reason
+    if (arrival or {}).get("manual"):
+        return MOVED_BY_HAND
     try:
         landed = datetime.fromisoformat((arrival or {}).get("created_at", "").replace("Z", "+00:00"))
     except ValueError:

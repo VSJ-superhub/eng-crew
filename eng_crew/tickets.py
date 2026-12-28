@@ -74,6 +74,17 @@ LEGACY_STATUS = {
 }
 
 
+#: The statuses a person may set by hand (:func:`change_status`). ``in_progress``
+#: is a build's claim and ``in_qa`` a step of the review.
+MANUAL_STATUSES: tuple[str, ...] = (BACKLOG, READY, IN_REVIEW, DONE, REJECTED, SHIPPED)
+
+#: How each status reads to a person.
+STATUS_LABELS: dict[str, str] = {
+    BACKLOG: "Backlog", READY: "Ready", IN_PROGRESS: "In progress",
+    IN_REVIEW: "In review", IN_QA: "In QA", DONE: "Done",
+    REJECTED: "Rejected", SHIPPED: "Shipped",
+}
+
 #: Actors that are eng-crew itself rather than a person. They may move a ticket
 #: anywhere the lifecycle allows except into `shipped`: shipping is the one step
 #: that says "this is live for users", and no agent gets to decide that.
@@ -761,6 +772,115 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
                                 settings=settings)
 
     return tracker.get_backlog_item(ticket_id) or ticket
+
+
+def status_label(status: str) -> str:
+    return STATUS_LABELS.get(status, status)
+
+
+def build_refusal(ticket_id: int) -> str:
+    """Why a build of this ticket stops a change by hand now, or ""."""
+    tracker = _tracker()
+    run = tracker.get_live_ticket_run(ticket_id)
+    if run:
+        return (f"a build of ticket {ticket_id} is running (run {run['id']}) — "
+                f"change its status when the build is over")
+    if tracker.ticket_build_starting(ticket_id):
+        return (f"a build of ticket {ticket_id} is starting — "
+                f"change its status when the build is over")
+    return ""
+
+
+def set_by_hand(ticket_id: int) -> bool:
+    """True when a person set the ticket's present status by hand."""
+    for event in reversed(events(ticket_id)):
+        if event.get("from_status") != event.get("to_status"):
+            return bool(event.get("manual"))
+    return False
+
+
+def manual_choices(ticket_id: int) -> dict[str, Any]:
+    """What a Change status control offers for one ticket."""
+    from . import autopilot
+
+    ticket = _tracker().get_backlog_item(ticket_id)
+    if not ticket:
+        raise TransitionRefused(f"no ticket {ticket_id}")
+    current = ticket.get("status") or BACKLOG
+    return {
+        "current": {"status": current, "label": status_label(current)},
+        "options": [
+            {"status": s, "label": status_label(s),
+             "needs_reason": s not in allowed_transitions(current)}
+            for s in MANUAL_STATUSES if s != current
+        ],
+        "autopilot": autopilot.enabled(ticket.get("project_path") or ""),
+        "refusal": build_refusal(ticket_id),
+    }
+
+
+def change_status(ticket_id: int, to_status: str, actor: str, reason: str = "",
+                  *, settings: Any = None) -> dict[str, Any]:
+    """A person correcting a ticket's status by hand. Returns the ticket.
+
+    The one function behind the dashboard's Change status control, Discord's
+    ``/move`` and ``eng-crew move``. Unlike :func:`move` it takes a step the
+    lifecycle does not have, given a reason. It is a correction of the record:
+    it starts no build, pulls nothing from the queue and pushes no message.
+    Raises TransitionRefused with the reason when it cannot be made.
+    """
+    tracker = _tracker()
+    ticket = tracker.get_backlog_item(ticket_id)
+    if not ticket:
+        raise TransitionRefused(f"no ticket {ticket_id}")
+
+    who = (actor or "").strip()
+    if not who or who.lower() in ROBOTS:
+        raise TransitionRefused(
+            f"only a person can change a status by hand — {actor!r} is not a person"
+        )
+
+    wanted = "_".join(str(to_status or "").lower().replace("-", " ").split())
+    if wanted not in STATUSES:
+        raise TransitionRefused(f"{to_status!r} is not a ticket status")
+    if wanted == IN_PROGRESS:
+        raise TransitionRefused("only a build sets a ticket to In progress")
+    if wanted not in MANUAL_STATUSES:
+        raise TransitionRefused(f"{status_label(wanted)} cannot be selected by hand")
+
+    from_status = ticket.get("status") or BACKLOG
+    if wanted == from_status:
+        raise TransitionRefused(
+            f"ticket {ticket_id} is already {status_label(wanted)}"
+        )
+    running = build_refusal(ticket_id)
+    if running:
+        raise TransitionRefused(running)
+    if wanted == READY and not criteria_of(ticket):
+        raise TransitionRefused(
+            f"ticket {ticket_id} has no acceptance criteria — it cannot be ready"
+        )
+
+    why = (reason or "").strip()
+    if not why and wanted not in allowed_transitions(from_status):
+        raise TransitionRefused(
+            f"give a reason — the normal lifecycle has no step from "
+            f"{status_label(from_status)} to {status_label(wanted)}"
+        )
+
+    if not tracker.set_ticket_status(ticket_id, from_status, wanted, who, why,
+                                     manual=True):
+        raise TransitionRefused(
+            f"ticket {ticket_id} changed status underneath us; "
+            f"it is no longer {status_label(from_status)}"
+        )
+
+    if wanted == SHIPPED:
+        from . import retro
+        retro.on_shipped(ticket_id, settings)
+
+    changed: dict[str, Any] = tracker.get_backlog_item(ticket_id) or ticket
+    return changed
 
 
 def note(ticket_id: int, actor: str, text: str) -> bool:

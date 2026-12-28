@@ -135,6 +135,8 @@ def _by_a_person(event: dict[str, Any] | None) -> bool:
 
     if not event:
         return False
+    if event.get("manual"):
+        return True
     actor = (event.get("actor") or "system").strip().lower()
     if actor in tickets.ROBOTS:
         return False

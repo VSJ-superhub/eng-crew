@@ -244,6 +244,34 @@ async def api_ticket_status(ticket_id: int, payload: TicketStatusIn):
         return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse({"ok": True, "ticket": ticket})
 
+class ManualStatusIn(BaseModel):
+    """A person correcting a ticket's status, and why."""
+    status: str
+    reason: str = ""
+    actor: str = "user"
+
+
+@router.get("/tickets/{ticket_id}/manual-status")
+async def api_ticket_manual_choices(ticket_id: int) -> JSONResponse:
+    """What the Change status control offers: read when it is opened."""
+    if not get_backlog_item(ticket_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return JSONResponse(tickets.manual_choices(ticket_id))
+
+
+@router.post("/tickets/{ticket_id}/manual-status")
+async def api_ticket_manual_status(ticket_id: int, payload: ManualStatusIn) -> JSONResponse:
+    """Change a ticket's status by hand (:func:`eng_crew.tickets.change_status`)."""
+    if not get_backlog_item(ticket_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        ticket = tickets.change_status(ticket_id, payload.status, payload.actor,
+                                       payload.reason)
+    except tickets.TransitionRefused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True, "ticket": ticket})
+
+
 class TicketApproveIn(BaseModel):
     """A person approving a ticket in review straight to done."""
     actor: str = "user"

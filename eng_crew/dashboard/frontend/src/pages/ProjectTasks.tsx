@@ -6,6 +6,7 @@ import {
   setTicketBudget,
   ROADMAP_STATES,
 } from '../api/client';
+import ChangeStatus from '../components/ChangeStatus';
 import TechnicalDetails from '../components/TechnicalDetails';
 import WaitingOnYou from '../components/WaitingOnYou';
 import type {
@@ -42,18 +43,6 @@ const LANE_LABEL: Record<string, string> = {
   backlog: 'Backlog', ready: 'Ready', in_progress: 'In progress',
   in_review: 'In review', in_qa: 'In QA', done: 'Done',
   rejected: 'Rejected', shipped: 'Shipped',
-}
-
-/** Mirrors eng_crew/tickets.py. The server refuses anything else, and says why. */
-const NEXT: Record<string, TicketStatus[]> = {
-  backlog:     ['ready'],
-  ready:       ['in_progress', 'backlog'],
-  in_progress: ['in_review', 'rejected', 'backlog'],
-  in_review:   ['in_qa', 'in_progress', 'rejected'],
-  in_qa:       ['done', 'rejected'],
-  done:        ['shipped'],
-  rejected:    ['ready', 'backlog'],
-  shipped:     [],
 }
 
 /** The API reports a refusal — an illegal transition, a missing acceptance
@@ -114,6 +103,9 @@ function TicketHistory({ ticketId, status }: { ticketId: number; status: string 
               : `Created (${LANE_LABEL[e.to_status] ?? e.to_status})`}
           </span>
           <span className='text-violet-400'>{e.actor}</span>
+          {!!e.manual && e.from_status !== e.to_status && (
+            <span className='px-1 rounded bg-white/5 text-gray-400'>manual change</span>
+          )}
           {e.note && <span className='text-gray-600 min-w-0 break-words'>— {prose(e.note)}</span>}
         </li>
       ))}
@@ -181,7 +173,7 @@ function budgetProblem(value: string): string {
   return ''
 }
 
-function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove }: {
+function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove, onChanged }: {
   ticket: Ticket
   busy: boolean
   focus?: boolean
@@ -194,6 +186,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   onResolve: (id: number) => void
   onDiagnose: (id: number) => void
   onApprove: (id: number) => void
+  onChanged: () => void
 }) {
   const [open, setOpen] = useState(focus)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -205,8 +198,6 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   const checks = criteria.split('\n')
     .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/^\[[ xX]?\]\s*/, '').trim())
     .filter(Boolean)
-  // The notice below carries the approval, so it is not offered twice.
-  const nexts = (NEXT[ticket.status] ?? []).filter(n => !(ticket.needs_approval && n === 'ready'))
   const limit = ticket.budget_usd
   const overBudget = ticket.budget_exhausted === true
   // Every refusal for prerequisite conflicts says this (eng_crew.basing.REFUSED).
@@ -406,17 +397,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             </div>
           )}
 
-          {nexts.length > 0 && (
-            <div className='flex flex-wrap gap-1.5'>
-              {nexts.map(next => (
-                <button key={next} disabled={busy}
-                  onClick={() => onMove(ticket.id, next)}
-                  className='text-[11px] px-2 py-1 rounded bg-white/5 text-gray-300 hover:bg-white/10 disabled:opacity-40'>
-                  → {LANE_LABEL[next] ?? next}
-                </button>
-              ))}
-            </div>
-          )}
+          <ChangeStatus ticketId={ticket.id} status={ticket.status} onChanged={onChanged} />
 
         </div>
       )}
@@ -745,7 +726,8 @@ export default function ProjectTasks() {
                       onReview={tid => act(tid, () => reviewTicket(tid))}
                       onResolve={tid => act(tid, () => resolveConflicts(tid))}
                       onDiagnose={tid => act(tid, () => diagnoseTicket(tid))}
-                      onApprove={tid => act(tid, () => approveTicket(tid, 'approved from the project board'))} />
+                      onApprove={tid => act(tid, () => approveTicket(tid, 'approved from the project board'))}
+                      onChanged={load} />
                   ))}
             </div>
           ))}
