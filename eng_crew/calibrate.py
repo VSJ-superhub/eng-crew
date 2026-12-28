@@ -502,7 +502,8 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
 
     wt: Path | None = None
     try:
-        wt = git_skill.create_worktree(project_path, branch, worktree_dir=worktree_dir, base=base)
+        wt = git_skill.create_worktree(project_path, branch, worktree_dir=worktree_dir,
+                                       base=base, claim=True)
         names = [n.strip() for n in cfg.worktree_link_dirs.split(",") if n.strip()]
         git_skill.link_into_worktree(git_skill.repo_root(project_path), wt, names)
 
