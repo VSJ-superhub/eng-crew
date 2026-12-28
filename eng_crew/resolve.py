@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import basing, budget, git_skill, models, prompts, tickets, tracker
+from . import basing, budget, git_skill, models, prompts, tickets, tracker, worktree_claims
 from . import verify as verify_mod
 
 log = logging.getLogger(__name__)
@@ -208,6 +208,7 @@ def _resolve(ticket_id: int, settings: Any, credit: str = ACTOR) -> Resolution:
             log.info("deleted a leftover %s worktree directory from an earlier attempt", branch)
         wt = git_skill.create_worktree(
             project_path, branch, worktree_dir=settings.worktree_dir or None, base="HEAD",
+            claim=True,
         )
         names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
         git_skill.link_into_worktree(git_skill.repo_root(project_path), wt, names)
@@ -332,10 +333,22 @@ def _with_markers(wt: Path, paths: list[str]) -> list[str]:
 
 
 def _clear(project_path: str, branch: str) -> None:
-    """Drop an earlier resolution: it was made against a HEAD that has moved."""
+    """Drop an earlier resolution: it was made against a HEAD that has moved.
+
+    Refused while its worktree is in use: that is a resolution still running in
+    another process, not an earlier one.
+    """
     for entry in git_skill.list_worktrees(project_path):
-        if entry.get("branch") == branch:
+        if entry.get("branch") != branch:
+            continue
+        taken = worktree_claims.claim(project_path, entry["path"])
+        if taken is None:
+            raise ResolveRefused(f"{entry['path']} is in use — the conflicts may "
+                                 f"already be being resolved")
+        try:
             _remove(project_path, Path(entry["path"]))
+        finally:
+            taken.release()
     if git_skill.branch_exists(project_path, branch):
         git_skill.delete_branch(project_path, branch)
 

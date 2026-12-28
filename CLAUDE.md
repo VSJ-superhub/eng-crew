@@ -477,6 +477,16 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   that are clean and fully merged, since an uncommitted worktree is a run's
   output. `eng-crew worktrees` lists them; `eng-crew prune-worktrees --dry-run`
   shows what would go.
+- A worktree in use is never deleted, however clean it is
+  (`eng_crew/worktree_claims.py`). Whoever works in one — a run, from before
+  `git worktree add` until it ends; a conflict resolution, a calibration replay,
+  a merge or the gate's scratch checkout — holds an OS file lock under the
+  repository's git directory. Every delete path takes that lock first: the
+  prune at the start and end of a run, `prune-worktrees`, leftover-directory
+  cleanup and the clearing of an earlier resolution. The OS drops the lock when
+  a process dies, so a crashed run's worktree goes under the usual rules. A lock
+  that cannot be taken or checked keeps the worktree. Code that makes a worktree
+  to work in passes `claim=True` to `create_worktree`.
 - A run's branch forks from the project checkout's HEAD by default. Pass a base
   (`eng-crew run --base <branch>`, or `base_branch` to `run_task`) to stack the
   run on an earlier run's branch instead.
