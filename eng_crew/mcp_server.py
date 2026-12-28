@@ -14,6 +14,7 @@ Tools:
   list_tickets(project_path, status?, limit?) — a project's tickets (Discord /backlog)
   show_ticket(ticket_id)         — one ticket in full (Discord /ticket)
   show_roadmap(project_path)     — tickets by area, prerequisites first (/roadmap)
+  set_autopilot(project_path, state) — turn a project's autopilot on/off (/autopilot)
 
 Design notes:
   - A dispatched task is a ticket (see eng_crew/dispatch.py), so its build gets
@@ -575,6 +576,64 @@ def show_roadmap(project_path: str, limit: int = 30) -> str:
         ))
     except Exception as e:
         return f"Error reading the roadmap: {e}"
+
+
+# ── Autopilot ────────────────────────────────────────────────────────────────────
+# The switch `eng-crew autopilot <path> on|off` and Discord's /autopilot flip, so a
+# remote connector can turn a project's queue on or off from a phone. It calls
+# autopilot.set_enabled, the same function they call. The caller of an MCP tool
+# is a person — the same person run_task credits — never one of tickets.ROBOTS.
+_MCP_ACTOR = "user"
+
+
+@mcp.tool()
+def set_autopilot(project_path: str, state: str) -> str:
+    """
+    Turn a project's autopilot on or off, as `eng-crew autopilot` and Discord's /autopilot do.
+
+    On, the project's queue starts its first unblocked `ready` ticket whenever a
+    WIP slot frees, under the same WIP limit, ticket budgets and daily autopilot
+    cap. It never approves a backlog ticket, never merges, never pushes and never
+    ships, and any failure switches it off again. Turning it on starts nothing
+    by itself. Returns the new state and today's spend against the cap.
+
+    Args:
+        project_path: Absolute path of a registered project (see list_projects).
+        state:        "on" or "off".
+    """
+    from eng_crew import autopilot, tracker
+
+    path = tracker.normalize_project_path(str(project_path or "").strip())
+    wanted = str(state or "").strip().lower()
+    if wanted not in ("on", "off"):
+        return f"Error: {state!r} is not 'on' or 'off'."
+    if not path:
+        return "Error: a project path is needed."
+    try:
+        if not tracker.get_project_by_path(path):
+            # set_enabled registers a path it does not know; a remote caller's
+            # typo must not become a project, so refuse before calling it.
+            return (f"Error: eng-crew has no project at {path} — list_projects "
+                    f"shows the registered ones.")
+        now = autopilot.set_enabled(path, wanted == "on", _MCP_ACTOR)
+    except Exception as e:
+        return f"Error setting autopilot: {e}"
+
+    name = now.get("name") or Path(path).name or path
+    lines = [
+        f"Autopilot is {'on' if now['enabled'] else 'off'} for {name} — "
+        f"${now['spent_usd']:.2f} of today's ${now['cap_usd']:.2f} cap spent.",
+        f"  Project : {now['project_path']}",
+    ]
+    if now["enabled"]:
+        lines.append("  It starts the first unblocked ready ticket whenever a WIP slot "
+                     "frees. It approves nothing and switches off on any failure.")
+        if now["at_cap"]:
+            lines.append("  The daily cap is reached — the next pull switches it off.")
+    if now.get("paused_until_text"):
+        lines.append(f"  Paused by a Claude usage limit — it continues by itself at "
+                     f"{now['paused_until_text']}.")
+    return "\n".join(lines)
 
 
 @mcp.tool()
