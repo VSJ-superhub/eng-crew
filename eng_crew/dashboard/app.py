@@ -15,11 +15,12 @@ os.environ["_DASHBOARD_PROCESS"] = "1"
 from . import mcp_http
 from .routers import console, intake, manager, projects, runs, system
 
-# ── Autopilot's periodic check ────────────────────────────────────────────────
+# ── Periodic checks ───────────────────────────────────────────────────────────
 #
 # The dashboard is the process that is usually up, so the sweep that catches a
 # lost freed-slot signal runs here. Every project's autopilot is off by default,
-# so this costs nothing until somebody switches one on.
+# so this costs nothing until somebody switches one on. The daily removal of
+# spent build worktrees runs here too, on a thread of its own.
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -31,6 +32,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         print(f"[dashboard] autopilot poller not started: {exc}",
               file=sys.stderr)
     try:
+        from .. import worktree_cleanup
+
+        worktree_cleanup.start_poller()
+    except Exception as exc:                                   # pragma: no cover
+        print(f"[dashboard] worktree cleanup not started: {exc}",
+              file=sys.stderr)
+    try:
         # /mcp's session manager lives as long as the app does.
         async with mcp_http.endpoint.lifespan():
             yield
@@ -39,6 +47,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             from .. import autopilot
 
             autopilot.stop_poller()
+        except Exception:                                      # pragma: no cover
+            pass
+        try:
+            from .. import worktree_cleanup
+
+            worktree_cleanup.stop_poller()
         except Exception:                                      # pragma: no cover
             pass
 

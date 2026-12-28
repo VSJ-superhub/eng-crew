@@ -46,6 +46,19 @@ def no_real_discord_posts(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def worktree_cleanup_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that starts the dashboard must not remove real build worktrees.
+
+    The daily cleanup deletes directories, across every registered project. A
+    test that wants it switches it back on against its own database.
+    """
+    from eng_crew import config
+
+    monkeypatch.setenv("ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS", "0")
+    monkeypatch.setattr(config.settings, "worktree_cleanup_interval_hours", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def triage_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Automatic failure triage is on by default; the suite pins it off.
 

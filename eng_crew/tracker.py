@@ -770,6 +770,21 @@ def update_run_branch(run_id: int, branch: str) -> None:
         print(f"[tracker] update_run_branch error: {e}", file=sys.stderr)
 
 
+def get_branch_runs(branch: str) -> list[dict[str, Any]]:
+    """The newest run on ``branch`` in each project that has one.
+
+    Raises on a database error: the caller decides whether to delete a worktree,
+    and "no runs" must not be what a failed read looks like.
+    """
+    rows = _connect().execute(
+        """SELECT id, status, finished_at, ticket_id, git_branch FROM runs
+           WHERE id IN (SELECT MAX(id) FROM runs WHERE git_branch=?
+                        GROUP BY project_path)""",
+        (branch,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def update_run_base(run_id: int, base_branch: str, base_reason: str = "") -> None:
     """Record what a run forked from and why, so its diff can be read in context.
 

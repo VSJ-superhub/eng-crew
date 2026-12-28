@@ -115,6 +115,45 @@ def merges_cleanly(project_path: str | Path, ours: str, theirs: str) -> bool | N
     return None
 
 
+def adds_nothing(project_path: str | Path, ref: str, container: str) -> bool:
+    """True when merging ``ref`` into ``container`` would change no file.
+
+    How a squash merge or a cherry-pick is recognised: the commits are not there,
+    the work is. False too when git cannot say (a conflict, or a git older than
+    ``merge-tree --write-tree``).
+    """
+    root = Path(project_path).expanduser().resolve()
+    result = subprocess.run(
+        ["git", "merge-tree", "--write-tree", container, ref],
+        cwd=root, capture_output=True, encoding="utf-8", errors="replace",
+    )
+    if result.returncode != 0:
+        return False
+    try:
+        tree = _git(["rev-parse", f"{container}^{{tree}}"], cwd=root)
+    except GitError:
+        return False
+    return result.stdout.split("\n", 1)[0].strip() == tree
+
+
+def never_committed(project_path: str | Path, branch: str) -> bool:
+    """True when ``branch`` still points where it was created.
+
+    Read from its reflog; False when the reflog no longer reaches back that far.
+    """
+    root = Path(project_path).expanduser().resolve()
+    try:
+        entries = _git(["log", "-g", "--format=%H %gs", f"refs/heads/{branch}", "--"],
+                       cwd=root).splitlines()
+        tip = _git(["rev-parse", f"refs/heads/{branch}"], cwd=root)
+    except GitError:
+        return False
+    if not entries:
+        return False
+    created, _, subject = entries[-1].partition(" ")    # newest first
+    return created == tip and subject.startswith("branch: Created from")
+
+
 def merge_branches(
     project_path: str | Path,
     branch: str,
@@ -706,7 +745,9 @@ def worktree_status(project_path: str | Path, worktree_path: str | Path) -> dict
 
     try:
         info["branch"] = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=wt)
-        info["dirty"] = _has_real_changes(wt, _git(["status", "--porcelain"], cwd=wt))
+        # Said outright: a status.showUntrackedFiles=no config would hide new files.
+        porcelain = _git(["status", "--porcelain", "--untracked-files=normal"], cwd=wt)
+        info["dirty"] = _has_real_changes(wt, porcelain)
         # Commits on this branch that exist on no other branch. Ask by branch
         # name, not HEAD — this runs in the main checkout, where HEAD is its own
         # branch, and would always report zero.
