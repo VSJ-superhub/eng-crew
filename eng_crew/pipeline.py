@@ -8,7 +8,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from eng_crew import git_skill, hitl as hitl_mod, tracker
+from eng_crew import git_skill, hitl as hitl_mod, tracker, worktree_claims
 from eng_crew.agents.architect import ArchitectAgent
 from eng_crew.agents.complexity_classifier import ComplexityClassifierAgent
 from eng_crew.agents.dispatcher import DispatcherAgent
@@ -245,6 +245,26 @@ def _worktree_of_branch(project_path: str, branch: str | None) -> str | None:
     return None
 
 
+#: A prune in another process holds a worktree's claim for a moment while it
+#: looks at it (or removes it); a resumed run waits that long for its own.
+_RECLAIM_WAIT_SECONDS = 5.0
+
+
+def _reclaim_worktree(project_path: str, branch: str | None) -> str | None:
+    """Claim the worktree an earlier run left on ``branch``, if it is free."""
+    found = _worktree_of_branch(project_path, branch)
+    if not found:
+        return None
+    path = str(Path(found))
+    if not worktree_claims.hold(project_path, path, wait=_RECLAIM_WAIT_SECONDS):
+        log.warning("worktree %s is in use — starting a fresh one", path)
+        return None
+    if not Path(path).is_dir():
+        worktree_claims.release(path)
+        return None
+    return path
+
+
 def _prune_spent_worktrees(
     project_path: str, settings: Settings, *, keep: list[str | None] | None = None
 ) -> list[str]:
@@ -274,13 +294,17 @@ def _new_worktree(
 
     Isolation is a safety improvement, not a precondition: if the worktree
     cannot be made, the run falls back to an in-place branch rather than failing.
+
+    The worktree comes back claimed; the caller releases it.
     """
+    wt = None
     try:
         branch = git_skill.make_branch_name(settings.branch_prefix, task[:48])
         wt = git_skill.create_worktree(
             project_path, branch,
             worktree_dir=settings.worktree_dir or None,
             base=base_branch or "HEAD",
+            claim=True,
         )
         names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
         linked = git_skill.link_into_worktree(
@@ -292,6 +316,7 @@ def _new_worktree(
         )
         return branch, str(wt), str(wt)
     except Exception as exc:
+        worktree_claims.release(wt)     # made but unusable: nobody's now
         log.warning("worktree creation failed (%s) — falling back to in-place branch", exc)
         return None, None, project_path
 
@@ -321,7 +346,34 @@ def run_pipeline(
     the one a run stopped by a Claude usage limit left — instead of creating a
     new one, so the work that run finished is still there. With no such
     worktree left (it held nothing and was pruned), a fresh one is made.
+
+    The run's worktree is claimed from the moment it is made until this returns
+    or raises, so no other build's prune can delete it.
     """
+    claimed: list[str] = []
+    try:
+        return _run_claimed(
+            task, project_path, settings, claimed, run_id=run_id, log_path=log_path,
+            base_branch=base_branch, ticket_area=ticket_area, resume_branch=resume_branch,
+        )
+    finally:
+        for path in claimed:
+            worktree_claims.release(path)
+
+
+def _run_claimed(
+    task: str,
+    project_path: str,
+    settings: Settings,
+    claimed: list[str],
+    *,
+    run_id: int | None,
+    log_path: str | None,
+    base_branch: str | None,
+    ticket_area: str | None,
+    resume_branch: str | None,
+) -> TeamState:
+    """:func:`run_pipeline`, listing in ``claimed`` the worktrees it holds."""
     # Callers (CLI/typer with resolve_path, dashboard) may pass a Path object.
     # Coerce once at the boundary so tracker binds, state, and git all see a str.
     project_path = str(project_path)
@@ -355,12 +407,10 @@ def run_pipeline(
     # is a private checkout; without it, the project itself.
     work_path = project_path
 
-    reused = _worktree_of_branch(project_path, (resume_branch or "").strip() or None)
-    reused = str(Path(reused)) if reused else None
-    if reused and not Path(reused).is_dir():
-        reused = None
-
     if settings.worktree_isolation and git_skill.is_git_repo(project_path):
+        reused = _reclaim_worktree(project_path, (resume_branch or "").strip() or None)
+        if reused:
+            claimed.append(reused)
         if settings.worktree_auto_prune:
             # Prune before creating this run's worktree, never after — the run's
             # own output must not be a pruning candidate.
@@ -383,6 +433,8 @@ def run_pipeline(
             branch, worktree_path, work_path = _new_worktree(
                 project_path, task, base_branch, settings
             )
+            if worktree_path:
+                claimed.append(worktree_path)
 
     if branch is None:
         try:
@@ -499,7 +551,9 @@ def run_pipeline(
         # Prune after the commit, not before: until the run's output is
         # committed the worktree reads as dirty, and a dirty worktree is held
         # back. This run's own worktree is a candidate — if it holds nothing
-        # another branch does not already hold, there is nothing to review.
+        # another branch does not already hold, there is nothing to review — so
+        # its claim is dropped first. Other active runs keep theirs.
+        worktree_claims.release(worktree_path)
         _prune_spent_worktrees(main_project_path, settings, keep=[base_worktree])
         pruned_on_finish = True
 

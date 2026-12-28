@@ -876,7 +876,8 @@ def prune_worktrees(
 ) -> None:
     """Remove old worktrees that are clean and fully merged.
 
-    Worktrees with uncommitted changes or unmerged commits are never removed —
+    A worktree an active run works in is never removed. Worktrees with
+    uncommitted changes or unmerged commits are never removed either —
     on the single-agent tier nothing commits, so those changes are the output of
     a run. Remove one of those yourself once you have dealt with it.
     """

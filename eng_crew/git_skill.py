@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from . import worktree_claims
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ def merge_branches(
     the worktree.
     """
     root = repo_root(project_path)
-    wt = create_worktree(root, branch, base=base)
+    wt = create_worktree(root, branch, base=base, claim=True)
     merged: list[str] = []
     try:
         for ref in refs:
@@ -378,8 +379,14 @@ def create_worktree(
     *,
     worktree_dir: str | Path | None = None,
     base: str = "HEAD",
+    claim: bool = False,
 ) -> Path:
-    """Create a worktree on a new branch. Returns its path."""
+    """Create a worktree on a new branch. Returns its path.
+
+    ``claim`` says the caller is going to work in it: no prune or cleanup, in
+    any process, touches it until ``worktree_claims.release(path)``,
+    ``remove_worktree`` or the end of this process.
+    """
     root = repo_root(project_path)
     parent = Path(worktree_dir).expanduser().resolve() if worktree_dir else default_worktree_dir(root)
     parent.mkdir(parents=True, exist_ok=True)
@@ -388,8 +395,20 @@ def create_worktree(
     if target.exists():
         raise GitError(f"worktree path already exists: {target}")
 
-    _git(["worktree", "add", "-b", branch, str(target), base], cwd=root)
+    _add_worktree(root, target, ["-b", branch, str(target), base], claim=claim)
     return target
+
+
+def _add_worktree(root: Path, target: Path, args: list[str], *, claim: bool) -> None:
+    """``git worktree add``, claimed before the directory exists if asked."""
+    if claim and not worktree_claims.hold(root, target):
+        raise GitError(f"could not claim the worktree path: {target}")
+    try:
+        _git(["worktree", "add", *args], cwd=root)
+    except BaseException:
+        if claim:
+            worktree_claims.release(target)
+        raise
 
 
 def discard_stale_worktree_path(
@@ -404,7 +423,8 @@ def discard_stale_worktree_path(
     by a test process) can leave the directory behind with git no longer
     tracking it, and create_worktree then refuses that path forever. A directory
     git still lists as a worktree is left alone — that is a live checkout, not
-    debris. Returns True when something was deleted.
+    debris — and so is one somebody has claimed. Returns True when something
+    was deleted.
     """
     root = repo_root(project_path)
     parent = Path(worktree_dir).expanduser().resolve() if worktree_dir else default_worktree_dir(root)
@@ -419,8 +439,14 @@ def discard_stale_worktree_path(
     if target.resolve() in registered:
         return False
 
-    unlink_dependency_links(target)   # never follow a junction into the main checkout
-    _rmtree(target)
+    taken = worktree_claims.claim(root, target)
+    if taken is None:
+        return False
+    try:
+        unlink_dependency_links(target)   # never follow a junction into the main checkout
+        _rmtree(target)
+    finally:
+        taken.release()
     return True
 
 
@@ -492,9 +518,20 @@ def unlink_dependency_links(worktree: str | Path) -> list[str]:
 
 
 def remove_worktree(project_path: str | Path, worktree_path: str | Path, *, force: bool = False) -> None:
-    """Remove a worktree. force discards uncommitted changes inside it."""
+    """Remove a worktree. force discards uncommitted changes inside it.
+
+    Does not ask whether the worktree is in use: this is for its own user, and
+    for a caller that has claimed it. Drops the claim this process holds on it.
+    """
     root = repo_root(project_path)
     target = Path(worktree_path).expanduser().resolve()
+    try:
+        _remove_worktree(root, target, force=force)
+    finally:
+        worktree_claims.release(target)
+
+
+def _remove_worktree(root: Path, target: Path, *, force: bool) -> None:
     unlink_dependency_links(target)
     # core.longpaths: a real pnpm install nests past MAX_PATH, and without it
     # git dies part-way with "Filename too long", leaving the directory behind.
@@ -700,8 +737,9 @@ def prunable_worktrees(
 ) -> list[dict]:
     """Worktrees that are safe to delete, oldest first.
 
-    Safe means: not the main worktree, no uncommitted changes, no commits that
-    exist nowhere else, and older than max_age_days. The newest ``keep_last``
+    Safe means: not the main worktree, nobody working in it (see
+    ``worktree_claims``), no uncommitted changes, no commits that exist nowhere
+    else, and older than max_age_days. The newest ``keep_last``
     are held back regardless of age so recent work stays reviewable. ``exclude``
     spares specific paths — a caller pruning while a run holds a worktree open
     passes that worktree here.
@@ -723,6 +761,7 @@ def prunable_worktrees(
         [
             e for e in candidates
             if not e["dirty"] and e["unmerged"] == 0 and e["age_days"] >= max_age_days
+            and not worktree_claims.in_use(root, e["path"])
         ],
         key=lambda e: -e["age_days"],
     )
@@ -745,11 +784,22 @@ def prune_worktrees(
         if dry_run:
             removed.append(entry["path"])
             continue
+        # Held while deleting, so no run can take it up in between.
+        taken = worktree_claims.claim(root, entry["path"])
+        if taken is None:
+            continue
         try:
+            # Looked at again now nobody can be in it: it may have been worked
+            # in, and let go, since the list was made.
+            now = worktree_status(root, entry["path"])
+            if now["dirty"] or now["unmerged"]:
+                continue
             remove_worktree(root, entry["path"])
             removed.append(entry["path"])
         except GitError as exc:
             print(f"[git_skill] could not remove {entry['path']}: {exc}", file=sys.stderr)
+        finally:
+            taken.release()
 
     if not dry_run:
         try:
@@ -771,8 +821,8 @@ def prune_spent_worktrees(
     Run this when a run finishes. Age is the wrong guard at that moment: a
     worktree whose branch holds nothing another branch does not already hold has
     no output left to review, so keeping it for a week only makes them pile up.
-    The safety checks are the same ones prune_worktrees uses — anything dirty or
-    unmerged (which is what a run's output looks like) is still kept.
+    The safety checks are the same ones prune_worktrees uses — anything in use,
+    dirty or unmerged (which is what a run's output looks like) is still kept.
     """
     return prune_worktrees(
         project_path,
@@ -928,19 +978,20 @@ def create_detached_worktree(
     *,
     worktree_dir: str | Path | None = None,
     name: str = "redphase",
+    claim: bool = False,
 ) -> Path:
     """Add a throwaway detached worktree at ``base``. Returns its path.
 
     Detached rather than on a branch: this is a scratch checkout used to
     replay tests against pre-change code, and it must not leave a branch
-    behind when it is torn down.
+    behind when it is torn down. ``claim`` is as for :func:`create_worktree`.
     """
     root = repo_root(project_path)
     parent = Path(worktree_dir).expanduser().resolve() if worktree_dir else default_worktree_dir(root)
     parent.mkdir(parents=True, exist_ok=True)
     target = parent / f"{name}-{int(time.time() * 1000)}"
 
-    _git(["worktree", "add", "--detach", str(target), base], cwd=root)
+    _add_worktree(root, target, ["--detach", str(target), base], claim=claim)
     return target
 
 
