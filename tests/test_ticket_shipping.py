@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from eng_crew import autopilot, git_skill, shipping, tickets, tracker
+from eng_crew import autopilot, git_skill, run_marker, shipping, tickets, tracker
 from eng_crew.config import Settings
 
 
@@ -62,6 +62,12 @@ def ticket_in_review(project: str, *, title: str = "land the thing") -> int:
     return int(ticket_id)
 
 
+def run_line(run_id: int) -> str:
+    """The commit line the pipeline writes for this run."""
+    marker = (tracker.get_run_detail(run_id) or {}).get("commit_marker") or ""
+    return run_marker.commit_line(run_id, "verified", marker)
+
+
 def run_on_branch(repo: Path, ticket_id: int, *, body: str) -> tuple[int, str]:
     """A run of ``ticket_id`` with its own branch and commit. Returns id, branch."""
     run_id = tracker.create_run("build the thing", str(repo), ticket_id=ticket_id)
@@ -69,7 +75,7 @@ def run_on_branch(repo: Path, ticket_id: int, *, body: str) -> tuple[int, str]:
     git(repo, "checkout", "-b", branch)
     (repo / f"feature-{ticket_id}.txt").write_text(body, encoding="utf-8")
     git(repo, "add", "-A")
-    git(repo, "commit", "-m", f"eng-crew: do the thing\n\nRun {run_id} - verified.")
+    git(repo, "commit", "-m", f"eng-crew: do the thing\n\n{run_line(run_id)}")
     git(repo, "checkout", "main")
     tracker.update_run_branch(run_id, branch)
     return int(run_id), branch
@@ -130,7 +136,7 @@ def test_a_squashed_merge_is_recognised_by_its_run_line(db: Path, repo: Path) ->
     # on main that keeps the run's trailer, the way a squash merge does.
     (repo / "squashed.txt").write_text("squashed\n", encoding="utf-8")
     git(repo, "add", "-A")
-    git(repo, "commit", "-m", f"squash: do the thing\n\nRun {run_id} - verified.")
+    git(repo, "commit", "-m", f"squash: do the thing\n\n{run_line(run_id)}")
     landed = git(repo, "rev-parse", "HEAD")
     assert not git_skill.is_contained_in(repo, branch, "main")
 
@@ -172,6 +178,9 @@ def test_a_merged_ticket_does_not_block_autopilot(
 def test_a_longer_run_id_is_not_mistaken_for_this_one(db: Path, repo: Path) -> None:
     ticket_id = ticket_in_review(str(repo))
     run_id, _ = run_on_branch(repo, ticket_id, body="not mine\n")
+    # Only a run from before markers is found by its number.
+    with tracker._connect() as conn:
+        conn.execute("UPDATE runs SET commit_marker='' WHERE id=?", (run_id,))
     (repo / "other.txt").write_text("other\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-m", f"other work\n\nRun {run_id}7 - verified.")

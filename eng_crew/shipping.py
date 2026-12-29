@@ -13,8 +13,10 @@ lands:
 
   - the run's commit is reachable from the default branch (a merge, fast
     forward or not), or
-  - a commit on the default branch carries the run's ``Run <id>`` line, which
-    is what survives a squash merge or a cherry-pick.
+  - a commit on the default branch carries the run's commit line
+    (:mod:`eng_crew.run_marker`), which is what survives a squash merge or a
+    cherry-pick. The run's random marker identifies it, so another computer's
+    run with the same number is not mistaken for it.
 
 Either way the ticket is walked up the lifecycle to ``shipped`` through
 :func:`eng_crew.tickets.move`, so the retro, the history and every other rule
@@ -32,12 +34,11 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
-from collections.abc import Iterable
+from collections.abc import Mapping
 from typing import Any
 
-from . import git_skill, tickets
+from . import git_skill, run_marker, tickets
 
 log = logging.getLogger(__name__)
 
@@ -113,45 +114,31 @@ def default_refs(project_path: str) -> list[str]:
     return []
 
 
-def _run_line(run_id: int) -> str:
-    """The extended regex that finds the commit a run wrote.
-
-    Every commit eng-crew makes for a run carries ``Run <id> - <outcome>``
-    (:func:`eng_crew.pipeline._commit_run_output`), which is what identifies
-    the run's work after it has been merged, and the only part of it that
-    survives a squash merge or a cherry-pick. ``Run 7`` must not match
-    ``Run 77``, so the id is followed by a non-digit or by the end of the
-    message.
-    """
-    return rf"Run {int(run_id)}([^0-9]|$)"
-
-
-def _matches_run(message: str, run_id: int) -> bool:
-    return re.search(_run_line(run_id), message or "", re.MULTILINE) is not None
-
-
 def landed_runs(project_path: str, branch_ref: str,
-                run_ids: Iterable[int]) -> dict[int, str]:
+                runs: Mapping[int, str]) -> dict[int, str]:
     """Which of these runs have a commit on ``branch_ref``, and which commit.
 
-    One git search for the whole sweep, not one per ticket: a dashboard poll
-    is waiting on this. The run's commit is identified by its ``Run <id>``
-    line rather than by its branch's tip, which also settles the awkward
+    ``runs`` maps each run id to its stored marker, "" for a run recorded
+    before markers. One git search for the whole sweep, not one per ticket: a
+    dashboard poll is waiting on this. The run's commit is identified by its
+    commit line rather than by its branch's tip, which also settles the awkward
     case of a run that made a branch and committed nothing — its branch tip
     *is* a trunk commit, and asking about reachability alone would read that
     as merged.
     """
-    ids = [int(i) for i in run_ids if int(i or 0) > 0]
-    if not ids:
+    wanted = {int(i): str(marker or "")
+              for i, marker in runs.items() if int(i or 0) > 0}
+    if not wanted:
         return {}
     found: dict[int, str] = {}
+    patterns = [run_marker.search_pattern(i, m) for i, m in wanted.items()]
     for sha, message in git_skill.search_commits(
-            project_path, branch_ref, [_run_line(i) for i in ids]):
-        for run_id in ids:
+            project_path, branch_ref, patterns):
+        for run_id, marker in wanted.items():
             # Newest first, so the first commit matching a run is the one that
             # landed it; a later cherry-pick of the same work does not displace
             # it in the record.
-            if run_id not in found and _matches_run(message, run_id):
+            if run_id not in found and run_marker.matches(message, run_id, marker):
                 found[run_id] = sha
     return found
 
@@ -217,15 +204,16 @@ def check_project(project_path: str, *, settings: Any = None) -> list[dict[str, 
         # The runs of every candidate, asked about in one git search: a
         # dashboard request is waiting on this, and a search of the trunk per
         # ticket would be a process per card.
-        runs_of = {
-            int(t["id"]): [int(r.get("id") or 0)
-                           for r in tracker.get_ticket_runs(int(t["id"]))]
-            for t in candidates
-        }
-        run_ids = [i for ids in runs_of.values() for i in ids]
+        runs_of: dict[int, list[int]] = {}
+        markers: dict[int, str] = {}
+        for t in candidates:
+            runs = tracker.get_ticket_runs(int(t["id"]))
+            runs_of[int(t["id"])] = [int(r.get("id") or 0) for r in runs]
+            markers.update({int(r.get("id") or 0):
+                            str(r.get("commit_marker") or "") for r in runs})
         landed: dict[int, tuple[str, str]] = {}
         for ref in refs:
-            for run_id, sha in landed_runs(path, ref, run_ids).items():
+            for run_id, sha in landed_runs(path, ref, markers).items():
                 landed.setdefault(run_id, (sha, ref))
     except Exception as exc:
         log.warning("shipped check skipped for %s: %s", path, exc)

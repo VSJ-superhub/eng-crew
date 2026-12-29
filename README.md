@@ -221,6 +221,12 @@ backlog -> ready -> in_progress -> in_review -> in_qa -> done -> shipped
   ticket is shipped with a note naming the commit, so it stops holding a WIP
   slot. The ticket listings run that check themselves (rate-limited), and
   `eng-crew shipped /path/to/project` runs it now.
+  Each run writes a random marker into its commit line
+  (`Run 12 - verified [eng-crew:<marker>].`), so on a shared repository another
+  computer's run 12 ships nothing of yours. The marker holds no computer name,
+  user name or path. Keep that line when you squash or cherry-pick. Runs from
+  before the marker are still found by their `Run <id>` line. All computers
+  that share a repository need this version of eng-crew or a newer one.
 - **There are no sprints.** Tickets form one continuous queue ordered by
   priority; `ENG_CREW_WIP_LIMIT` bounds how many are in flight at once. Nothing
   enters `in_progress` past the limit.

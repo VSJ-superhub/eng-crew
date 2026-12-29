@@ -98,8 +98,15 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   (`eng_crew/shipping.py`), so it stops holding a WIP slot for ever. A ticket
   in in_review, in_qa or done ships when its run's commit is reachable from
   the project's default branch (main or master, local or origin), or when a
-  commit on that branch carries the run's `Run <id>` line — which is what
-  survives a squash merge or a cherry-pick. It goes up the lifecycle through
+  commit on that branch carries the run's commit line — which is what survives
+  a squash merge or a cherry-pick. The line is `Run <id> - <outcome>
+  [eng-crew:<marker>].` (`eng_crew/run_marker.py`). Run ids count up per
+  database, so each run also gets a random 96-bit marker (`runs.commit_marker`,
+  set by `tracker.create_run`), and a run with a marker is matched by it alone:
+  another computer's run with the same number, on a shared repository, ships
+  nothing here. A run recorded before markers has none, keeps the
+  `Run <id> - <outcome>.` line, and never matches a line that carries a marker.
+  All of a project's runs are found in one git search. It goes up the lifecycle through
   `tickets.move`, with the actor `system` and a note naming the commit, so the
   retro and the history are the same as a person's ship; nobody is pushed
   about it, because the person it would reach is the one who did the merging.
