@@ -251,6 +251,8 @@ def show(
         say(f"GitHub issue {linked['github']['issue']}: {linked['github']['url']}")
         if linked["github"]["hold"]:
             say(f"Held from autopilot: {linked['github']['hold']}", "yellow")
+    if linked["pull_request"]:
+        say(f"Pull request: {linked['pull_request']['url']}")
     if linked["unmet_prerequisites"]:
         say("Blocked by "
             f"{tickets.describe_prerequisites(linked['unmet_prerequisites'])}", "yellow")
@@ -851,6 +853,59 @@ def sync(
         raise typer.Exit(1)
     for ticket_id in result.imported:
         _say_ticket(ticket_id)
+
+
+@app.command("auto-pr")
+def auto_pr_switch(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    switch: str = typer.Argument("", help="on | off. Omit to show the project's state."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show or set whether a finished ticket gets a pull request by itself.
+
+    Needs the GitHub import (`eng-crew github-sync <path> on`). Off for every
+    project until you turn it on. eng-crew never merges: a different person does.
+    """
+    load_settings(env_file)
+    from eng_crew import pull_requests
+
+    path = _registered(project_path)
+    wanted = (switch or "").strip().lower()
+    if wanted and wanted not in ("on", "off"):
+        console.print(f"[red]{escape(repr(switch))} is not 'on' or 'off'[/red]")
+        raise typer.Exit(1)
+    try:
+        if wanted:
+            pull_requests.configure(path, on=wanted == "on")
+    except pull_requests.Refused as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(1) from None
+    state = "[green]on[/]" if pull_requests.enabled(path) else "[yellow]off[/]"
+    console.print(f"Automatic pull requests are {state} for {escape(project_path.name)}",
+                  soft_wrap=True)
+
+
+@app.command("pr")
+def pull_request(
+    ticket_id: int = typer.Argument(..., help="A done ticket."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Open a done ticket's pull request, or show the one it has."""
+    cfg = load_settings(env_file)
+    from eng_crew import pull_requests
+
+    try:
+        result = pull_requests.open_pull_request(ticket_id, "user", settings=cfg)
+    except pull_requests.Refused as exc:
+        console.print(f"No pull request: {exc}", style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+    console.print(f"{'Opened' if result.created else 'Already open'}: {result.url}",
+                  markup=False, highlight=False, soft_wrap=True)
+    if result.conflicts:
+        console.print("It conflicts with the default branch. Merge that branch into "
+                      "it before it can be merged.", style="yellow", soft_wrap=True)
 
 
 @app.command("wip-limit")

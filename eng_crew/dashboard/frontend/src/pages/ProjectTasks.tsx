@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ApiError, approveTicket, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
+  ApiError, approveTicket, openPullRequest, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
   diagnoseTicket, moveTicket, planFromClaudeMd, resolveConflicts, reviewTicket, runQueue, runTicket, setTicketArea,
   setTicketBudget, updateProject,
   ROADMAP_STATES,
@@ -194,7 +194,7 @@ function budgetProblem(value: string): string {
   return ''
 }
 
-function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove, onChanged }: {
+function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, onBudget, onArea, onReview, onResolve, onDiagnose, onApprove, onPullRequest, onChanged }: {
   ticket: Ticket
   busy: boolean
   focus?: boolean
@@ -207,6 +207,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
   onResolve: (id: number) => void
   onDiagnose: (id: number) => void
   onApprove: (id: number) => void
+  onPullRequest: (id: number) => void
   onChanged: () => void
 }) {
   const [open, setOpen] = useState(focus)
@@ -367,6 +368,33 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             <span className='text-amber-400'> · Autopilot waits: {ticket.github.hold}.</span>
           )}
         </p>
+      )}
+
+      {ticket.pull_request && (
+        <p className='mt-2 text-[11px] text-gray-400'>
+          <a href={ticket.pull_request.url} target='_blank' rel='noreferrer'
+            className='text-violet-300 underline underline-offset-2 hover:text-violet-200 active:text-violet-400 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+            Pull request #{ticket.pull_request.number}
+          </a>
+          {ticket.status === 'done' && ' · waits for a different person to merge it'}
+        </p>
+      )}
+
+      {ticket.pr_opening ? (
+        <p role='status' className='mt-2 text-[11px] text-gray-400 animate-pulse'>Opening the pull request…</p>
+      ) : ticket.can_open_pr && (
+        <div className='mt-2 space-y-1.5'>
+          {ticket.pull_request_failure && (
+            <p className='text-[11px] text-amber-400 break-words'>
+              No pull request: {prose(ticket.pull_request_failure)}
+            </p>
+          )}
+          <button type='button' disabled={busy} onClick={() => onPullRequest(ticket.id)}
+            title='Push this ticket’s branch and open a pull request against the default branch. Nothing is merged.'
+            className='text-[11px] px-2 py-1 rounded bg-violet-600 text-white hover:bg-violet-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 active:brightness-90 disabled:opacity-40'>
+            {busy ? 'Opening…' : 'Open pull request'}
+          </button>
+        </div>
       )}
 
       {ticket.needs_approval && (
@@ -626,7 +654,7 @@ export default function ProjectTasks() {
   // Planning, builds and the review a landed build starts all finish out of
   // band; poll while any of them is live.
   const live = planning || tickets.some(t => t.status === 'in_progress'
-    || (t.awaiting_review && !t.review_stopped) || t.resolving || t.diagnosing)
+    || (t.awaiting_review && !t.review_stopped) || t.resolving || t.diagnosing || t.pr_opening)
   useEffect(() => {
     if (!live) return
     const iv = setInterval(load, 4000)
@@ -796,6 +824,7 @@ export default function ProjectTasks() {
                       onResolve={tid => act(tid, () => resolveConflicts(tid))}
                       onDiagnose={tid => act(tid, () => diagnoseTicket(tid))}
                       onApprove={tid => act(tid, () => approveTicket(tid, 'approved from the project board'))}
+                      onPullRequest={tid => act(tid, () => openPullRequest(tid))}
                       onChanged={load} />
                   ))}
             </div>

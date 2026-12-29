@@ -291,7 +291,7 @@ def with_dependencies(ticket: dict) -> dict:
     same three fields, and none of them should be working the graph out itself.
     ``github`` is the issue an imported ticket came from, else None.
     """
-    from . import github_sync
+    from . import github_sync, pull_requests
 
     unmet = unmet_prerequisites(ticket)
     return {
@@ -302,6 +302,7 @@ def with_dependencies(ticket: dict) -> dict:
         "unmet_prerequisites": unmet,
         "blocked": bool(unmet),
         "github": github_sync.issue_info(ticket),
+        "pull_request": pull_requests.info(ticket),
     }
 
 
@@ -828,6 +829,12 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
         from . import notify as notify_mod
         notify_mod.on_transition(ticket_id, from_status, to_status, note,
                                  settings=settings)
+
+    # A done ticket gets its pull request, where a project has that switched on
+    # (:mod:`eng_crew.pull_requests`). It never raises here either.
+    if to_status == DONE and not human_act:
+        from . import pull_requests
+        pull_requests.on_done(ticket_id, settings=settings)
 
     # And, last, the queue: a move that freed a WIP slot is the moment the next
     # ticket could start. Autopilot is off for every project by default, and it

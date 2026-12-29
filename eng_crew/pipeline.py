@@ -20,7 +20,7 @@ from eng_crew.agents.verifier import VerifierAgent
 from eng_crew.agents.single_agent import SingleAgentEngineer
 from eng_crew.config import Settings
 from eng_crew.project_context import load_project_context, prompt_context
-from eng_crew import entroly_integration, github_sync, retro, usage_limit
+from eng_crew import entroly_integration, github_sync, pull_requests, retro, usage_limit
 from eng_crew.state import TeamState
 
 log = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def _commit_run_output(work_path: str, task: str, run_id: int, final_state: dict
     else:
         outcome = "verified"
 
-    subject = " ".join(task.split())[:68]
+    subject = pull_requests.commit_subject(run_id, task)
     marker = (tracker.get_run_detail(run_id) or {}).get("commit_marker") or ""
     line = run_marker.commit_line(run_id, outcome, marker)
     message = f"eng-crew: {subject}\n\n{line}"

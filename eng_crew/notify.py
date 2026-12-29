@@ -69,6 +69,7 @@ BUDGET_STOPPED = "budget_stopped"
 CONFLICT = "conflict"
 RESOLVED = "resolved"
 RESOLVE_FAILED = "resolve_failed"
+PULL_REQUEST = "pull_request"
 
 #: The facts that switch a project's autopilot off (:mod:`eng_crew.autopilot`).
 #: Each one is a ticket nobody should rebuild unattended, so the queue stops
@@ -89,6 +90,7 @@ HEADLINES: dict[str, str] = {
     CONFLICT: "cannot be built — its prerequisites conflict",
     RESOLVED: "has its conflicts resolved",
     RESOLVE_FAILED: "still has its conflicts",
+    PULL_REQUEST: "has a pull request",
 }
 
 #: The last line of the message for the kinds where there is something to do
