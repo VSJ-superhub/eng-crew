@@ -11,8 +11,30 @@ function reason(e: unknown): string {
   return 'The setting was not saved. Check that the dashboard is running, then try again.'
 }
 
+function Switch({ on, disabled, labelledBy, describedBy, onClick }: {
+  on: boolean
+  disabled: boolean
+  labelledBy: string
+  describedBy: string
+  onClick: () => void
+}) {
+  return (
+    <div className='flex shrink-0 items-center gap-2'>
+      <span aria-hidden='true' className='w-6 text-right text-xs text-gray-400'>{on ? 'On' : 'Off'}</span>
+      <button type='button' role='switch' aria-checked={on} aria-labelledby={labelledBy}
+        aria-describedby={describedBy} disabled={disabled} onClick={onClick}
+        className={'relative h-6 w-11 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 active:brightness-90 disabled:cursor-not-allowed disabled:opacity-40 '
+          + (on ? 'bg-violet-600 hover:bg-violet-500' : 'bg-white/15 hover:bg-white/25')}>
+        <span className={'absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform '
+          + (on ? 'translate-x-5' : '')} />
+      </button>
+    </div>
+  )
+}
+
 /** Whether your assigned GitHub issues become backlog tickets here, and which
- *  `gh` account reads them (eng_crew/github_sync.py). Shared projects only. */
+ *  `gh` account reads them (eng_crew/github_sync.py), and whether a finished
+ *  ticket gets a pull request (eng_crew/pull_requests.py). Shared projects only. */
 export default function GitHubImport({ project, onChanged }: {
   project: Project
   onChanged: () => Promise<void>
@@ -54,18 +76,24 @@ export default function GitHubImport({ project, onChanged }: {
               : 'Turn this on to add your assigned issues to the backlog. You still approve each ticket.'}
           </p>
         </div>
-        <div className='flex shrink-0 items-center gap-2'>
-          <span aria-hidden='true' className='w-6 text-right text-xs text-gray-400'>{on ? 'On' : 'Off'}</span>
-          <button type='button' role='switch' aria-checked={on} aria-labelledby='github-title'
-            aria-describedby='github-help' disabled={busy || !shared}
-            onClick={() => save({ github_sync: !on })}
-            className={'relative h-6 w-11 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 active:brightness-90 disabled:cursor-not-allowed disabled:opacity-40 '
-              + (on ? 'bg-violet-600 hover:bg-violet-500' : 'bg-white/15 hover:bg-white/25')}>
-            <span className={'absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform '
-              + (on ? 'translate-x-5' : '')} />
-          </button>
-        </div>
+        <Switch on={on} disabled={busy || !shared} labelledBy='github-title'
+          describedBy='github-help' onClick={() => save({ github_sync: !on })} />
       </div>
+
+      {on && (
+        <div className='flex items-start justify-between gap-4 border-t border-white/5 pt-3'>
+          <div className='min-w-0'>
+            <h3 id='pr-title' className='text-xs font-medium text-gray-200'>Pull requests</h3>
+            <p id='pr-help' className='mt-1 text-xs text-gray-400'>
+              {project.auto_pr
+                ? 'A ticket that passes its checks and review gets a pull request. A different person merges it.'
+                : 'Turn this on to open a pull request for each ticket that passes its checks and review.'}
+            </p>
+          </div>
+          <Switch on={!!project.auto_pr} disabled={busy} labelledBy='pr-title'
+            describedBy='pr-help' onClick={() => save({ auto_pr: !project.auto_pr })} />
+        </div>
+      )}
 
       {on && (
         <form onSubmit={saveAccount} className='border-t border-white/5 pt-3'>

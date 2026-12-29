@@ -209,6 +209,9 @@ def _git_reason(args: list[str], work_dir: str, main_project_path: str) -> str |
         arg = args[index]
         if subcommand:
             rest.append(arg)
+        elif arg in ("-c", "--config-env", "--namespace"):
+            index += 2              # its value is not the subcommand
+            continue
         for flag in _ELSEWHERE_FLAGS:
             if arg == flag and index + 1 < len(args):
                 where = args[index + 1]
