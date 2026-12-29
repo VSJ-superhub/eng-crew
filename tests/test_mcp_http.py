@@ -40,6 +40,12 @@ EXPECTED_TOOLS = {
     "show_ticket",
     "show_roadmap",
     "set_autopilot",
+    "draft_issues",
+    "show_issue_draft",
+    "edit_issue_draft",
+    "publish_issues",
+    "preview_issue_update",
+    "apply_issue_update",
 }
 
 HEADERS = {

@@ -27,6 +27,12 @@ EXPECTED_TOOLS = {
     "show_ticket",
     "start_services",
     "stop_services",
+    "draft_issues",
+    "show_issue_draft",
+    "edit_issue_draft",
+    "publish_issues",
+    "preview_issue_update",
+    "apply_issue_update",
 }
 
 

@@ -820,6 +820,11 @@ def move(ticket_id: int, to_status: str, actor: str, note: str = "",
         from . import retro
         retro.on_shipped(ticket_id, settings)
 
+    # An imported ticket's GitHub issue shows that its build is under way, or
+    # stops showing it. Off this thread, and it never raises.
+    from . import github_sync
+    github_sync.status_changed(ticket_id)
+
     # And the push to whoever is waiting, for the same reason again: a ticket
     # that is done, failed or rejected is a ticket needing a person, and this
     # is the one place every surface that moves one passes through. It never
@@ -945,6 +950,8 @@ def change_status(ticket_id: int, to_status: str, actor: str, reason: str = "",
     if wanted == SHIPPED:
         from . import retro
         retro.on_shipped(ticket_id, settings)
+    from . import github_sync
+    github_sync.status_changed(ticket_id)
 
     changed: dict[str, Any] = tracker.get_backlog_item(ticket_id) or ticket
     return changed

@@ -19,6 +19,10 @@ With it on:
     and autopilot holds one whose issue was closed or reassigned.
   - Builds start from the newest default branch of ``origin``. A fetch moves
     remote-tracking refs only, never the person's checkout.
+  - An issue whose build started carries the label :data:`PROGRESS_LABEL`, until
+    the ticket goes back to the queue or is rejected.
+
+The way tasks get *to* GitHub is :mod:`eng_crew.github_publish`.
 
 Every network or ``gh`` failure is logged and dropped: it fails no build, and a
 failure in one project does not stop another.
@@ -35,10 +39,11 @@ import subprocess
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import git_skill, tickets, tracker
 
@@ -52,6 +57,11 @@ NOTE_PREFIX = "github:"
 DEFAULT_INTERVAL_SECONDS = 300.0
 GH_TIMEOUT_SECONDS = 30.0
 FETCH_TIMEOUT_SECONDS = 60.0
+
+#: What an issue carries while its ticket's build is under way or waits for review.
+PROGRESS_LABEL = "in progress"
+#: A ticket in one of these is back in the queue or rejected: the label comes off.
+_UNLABELLED = frozenset({tickets.BACKLOG, tickets.READY, tickets.REJECTED})
 
 #: Authors whose issue text may become an agent prompt.
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -352,6 +362,17 @@ _HEADING = re.compile(r"^\s*(#{1,6})\s")
 _BOLD_LINE = re.compile(r"^\s*(\*\*|__)[^*_]+\1:?\s*$")
 
 
+_AREA = re.compile(r"^\*\*Area:\*\*\s*(.+)$")
+
+
+def area_from(body: str) -> str:
+    """The area an issue names on an ``**Area:**`` line, else ""."""
+    for line in _outside_code(_clean_body(body)):
+        if match := _AREA.match(line.strip()):
+            return tickets.canonical_area(match.group(1), [])
+    return ""
+
+
 def _clean_body(body: Any) -> str:
     """The issue text as GitHub shows it: a hidden comment is not for an agent."""
     return _COMMENT.sub("", str(body or "").replace("\r\n", "\n")).strip()
@@ -432,12 +453,26 @@ class _Session:
             raise GitHubError("gh did not say who is signed in")
 
     def api(self, path: str) -> Any:
-        done = _gh(["api", "--hostname", self.repo.host, path], self.env)
+        return self._reply(_gh(["api", "--hostname", self.repo.host, path], self.env))
+
+    def send(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        """One write. The payload goes through a file, never the command line."""
+        args = ["api", "--hostname", self.repo.host, "--method", method, path]
+        if payload is None:
+            return self._reply(_gh(args, self.env))
+        with tempfile.TemporaryDirectory() as folder:
+            body = Path(folder) / "payload.json"
+            body.write_text(json.dumps(payload), encoding="utf-8")
+            return self._reply(_gh([*args, "--input", str(body)], self.env))
+
+    def _reply(self, done: subprocess.CompletedProcess[str]) -> Any:
         if done.returncode != 0:
             message = redact((done.stderr or done.stdout or "").strip(), self.secrets)[:300]
             status = re.search(r"HTTP (\d{3})", message)
             raise GitHubError(message or "gh failed",
                               int(status.group(1)) if status else None)
+        if not (done.stdout or "").strip():
+            return None                             # 204: done, nothing to say
         try:
             return json.loads(done.stdout)
         except ValueError:
@@ -553,6 +588,7 @@ def _import(session: _Session, issue: dict[str, Any]) -> int:
         project_id=int(session.row["id"]),
         acceptance_criteria=fields["acceptance_criteria"],
         created_by=ACTOR, name=name, summary=summary,
+        area=area_from(issue.get("body") or ""),
         github={
             "project_key": tracker.project_path_key(session.path),
             "host": session.repo.host, "repo": session.repo.name, "number": number,
@@ -704,6 +740,19 @@ def _sync(path: str) -> SyncResult:
             log.warning("could not sync %s#%s: %s", session.repo.name, number,
                         redact(str(exc), session.secrets))
 
+    # A label a GitHub failure or a clean-up after a crash left behind.
+    for link in tracker.list_github_links(tracker.project_path_key(path)):
+        if not session.owns(link):
+            continue
+        ticket = tracker.get_backlog_item(link["ticket_id"])
+        if ticket:
+            try:
+                _set_label(session, link, ticket)
+            except Exception as exc:
+                failed += 1
+                log.warning("could not label %s#%s: %s", session.repo.name,
+                            link["number"], redact(str(exc), session.secrets))
+
     result.detail = (f"{session.repo.name}: {len(result.imported)} new ticket(s), "
                      f"{len(result.held)} newly held")
     if failed:
@@ -759,6 +808,78 @@ def sweep(settings: Any = None, *, force: bool = False) -> list[SyncResult]:
         except Exception as exc:
             log.warning("GitHub sync of %s failed: %s", path, redact(str(exc)))
     return results
+
+
+# ── The "in progress" label ──────────────────────────────────────────────────
+
+def _wanted_label(link: dict[str, Any], ticket: dict[str, Any]) -> bool | None:
+    """Whether the label must change to on or off, else None. Read from the
+    ticket's present status, so a late or repeated call does no harm."""
+    status = ticket.get("status") or tickets.BACKLOG
+    if status in tickets.IN_FLIGHT and not link["label_on"]:
+        return True
+    if status in _UNLABELLED and link["label_on"]:
+        return False
+    return None
+
+
+def _set_label(session: _Session, link: dict[str, Any], ticket: dict[str, Any]) -> None:
+    wanted = _wanted_label(link, ticket)
+    if wanted is None:
+        return
+    labels = f"repos/{session.repo.name}/issues/{link['number']}/labels"
+    if wanted:
+        try:
+            session.send("POST", f"repos/{session.repo.name}/labels",
+                         {"name": PROGRESS_LABEL, "color": "fbca04"})
+        except GitHubError as exc:
+            log.debug("the label is there already, or cannot be made: %s", exc)
+        session.send("POST", labels, {"labels": [PROGRESS_LABEL]})
+    else:
+        try:
+            session.send("DELETE", f"{labels}/{quote(PROGRESS_LABEL)}")
+        except GitHubError as exc:
+            if exc.status not in (404, 410):        # already off, or no issue
+                raise
+    tracker.update_github_link(link["id"], label_on=int(wanted))
+
+
+def _update_label(ticket_id: int) -> None:
+    try:
+        ticket = tracker.get_backlog_item(ticket_id) or {}
+        link = _live_link(ticket)
+        if not link or _wanted_label(link, ticket) is None:
+            return
+        session = _Session(ticket["project_path"])
+        if session.owns(link):
+            _set_label(session, link, ticket)
+    except Exception as exc:
+        log.warning("could not label the GitHub issue of ticket %s: %s",
+                    ticket_id, redact(str(exc)))
+
+
+# One thread, so two changes of a ticket reach GitHub in order. It is joined at
+# exit, so a build process that ends just after a change still sends it.
+_labels = ThreadPoolExecutor(max_workers=1, thread_name_prefix="github-label")
+
+
+def status_changed(ticket_id: int) -> None:
+    """A ticket moved. Puts the label right off this thread. Never raises.
+
+    Queued for every linked ticket: a change still on its way must be followed
+    by one that sees this newer status.
+    """
+    try:
+        if _live_link(tracker.get_backlog_item(ticket_id) or {}):
+            _labels.submit(_update_label, ticket_id)
+    except Exception as exc:
+        log.warning("could not label the GitHub issue of ticket %s: %s",
+                    ticket_id, redact(str(exc)))
+
+
+def wait_for_labels(timeout: float = 120.0) -> None:
+    """Block until the label changes asked for so far are done."""
+    _labels.submit(lambda: None).result(timeout)
 
 
 # ── What the tracker asks ─────────────────────────────────────────────────────
