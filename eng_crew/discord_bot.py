@@ -778,12 +778,13 @@ async def _handle_discuss(message, text: str, project) -> None:
 
     history = _chat_history.setdefault(message.channel.id, [])
     loop = asyncio.get_running_loop()
+    path = (project or {}).get("path", "")
 
     def _call():
         return discuss_mod.discuss(
             text,
-            list(history),
-            project_path=(project or {}).get("path", ""),
+            discuss_mod.visible_history(history, path),
+            project_path=path,
             project_name=(project or {}).get("name", ""),
         )
 
@@ -794,8 +795,8 @@ async def _handle_discuss(message, text: str, project) -> None:
             await message.reply(f"❌ {e}")
             return
 
-    history.append({"role": "user", "content": text})
-    history.append({"role": "assistant", "content": reply.reply})
+    history.append({"role": "user", "content": text, "project": path})
+    history.append({"role": "assistant", "content": reply.reply, "project": path})
     # Trim in place so a long-lived channel does not grow without bound.
     _chat_history[message.channel.id] = discuss_mod.trim_history(history)
 

@@ -143,7 +143,7 @@ def test_architecture_returns_the_file(client, project):
 
 
 def test_updating_architecture_writes_what_the_model_streamed(client, project, monkeypatch):
-    async def fake_stream(prompt):
+    async def fake_stream(prompt, project_path=""):
         yield 'data: {"text": "# Updated"}\n\n'
         yield 'data: {"text": " Architecture"}\n\n'
         yield "data: [DONE]\n\n"

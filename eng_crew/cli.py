@@ -733,6 +733,46 @@ def autopilot(
             console.print(f"[dim]nothing started — {result.detail}[/dim]")
 
 
+@app.command("shared")
+def shared_switch(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    switch: str = typer.Argument("", help="on | off. Omit to show the project's state."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show or set whether other people work on this project's repository too.
+
+    A shared project gets lessons from its own tickets only, and no other
+    project ever gets its lessons. Off for every project until you turn it on.
+    """
+    load_settings(env_file)
+    from eng_crew import tracker
+
+    path = str(project_path)
+    wanted = (switch or "").strip().lower()
+    if wanted and wanted not in ("on", "off"):
+        console.print(f"[red]{switch!r} is not 'on' or 'off'[/red]")
+        raise typer.Exit(1)
+    if wanted and not tracker.set_project_shared(path, wanted == "on"):
+        console.print(f"[red]could not register {escape(path)}[/red]")
+        raise typer.Exit(1)
+
+    if tracker.is_shared_project(path):
+        console.print(
+            f"{escape(project_path.name)} is [green]shared[/] — its lessons stay with "
+            "it, and it gets none from your other projects"
+        )
+        if wanted == "off":
+            console.print("[yellow]It is inside a shared project. Turn that one "
+                          "off too.[/yellow]")
+    else:
+        console.print(
+            f"{escape(project_path.name)} is [yellow]not shared[/] — it exchanges "
+            "lessons with your other projects that are not shared"
+        )
+
+
 @app.command()
 def ticket(
     ticket_id: int = typer.Argument(..., help="Ticket ID to build (see `eng-crew queue`)."),

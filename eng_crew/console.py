@@ -836,7 +836,9 @@ def build_command(project_path: str, *, resume: str = "",
     # eng-crew's own server only on the Console's explicit opt-in; every other
     # agent's command line is built without ``own`` and never gets it.
     own = mcp_policy.own_server("console") if eng_crew_mcp_enabled() else None
-    cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path), own=own)
+    # A shared project's session gets no configured server (see eng_crew.hooks).
+    apart: dict[str, Any] = {"spec": ""} if hooks.isolation(project_path) else {}
+    cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path), own=own, **apart)
     cmd += hooks.cli_args(project_path)
     if resume:
         cmd += ["--resume", resume]

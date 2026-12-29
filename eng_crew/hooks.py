@@ -585,7 +585,8 @@ def _hook_command(subcommand: str, session_path: Path) -> str:
 def settings_document(
     session_path: Path, *, with_compact: bool
 ) -> dict[str, Any]:
-    """eng-crew's settings document: its hooks and nothing else."""
+    """eng-crew's settings document: its hooks and nothing else. A session kept
+    apart for a shared project gets :func:`isolation_settings` beside them."""
     registered: dict[str, list[dict[str, Any]]] = {
         "PreToolUse": [{
             "matcher": "*",
@@ -600,11 +601,99 @@ def settings_document(
     return {"hooks": registered}
 
 
+# --- shared projects -------------------------------------------------------
+#
+# A session of a shared project (tracker.is_shared_project) must not be handed
+# what belongs to this computer rather than to that project. The CLI loads
+# CLAUDE.md from every folder above the one it runs in — the user's own
+# ~/.claude/CLAUDE.md among them, even with project settings only — and its auto
+# memory.
+
+#: Isolation levels: files outside the project's own checkout, or all of them.
+ISOLATE_OUTSIDE = "outside"
+ISOLATE_ALL = "all"
+
+#: What a CLAUDE.md can be called, relative to the folder it speaks for.
+_INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md",
+                      ".claude/rules/**")
+
+
+def _checkout_root(path: Path) -> Path:
+    for folder in (path, *path.parents):
+        if (folder / ".git").exists():
+            return folder
+    return path
+
+
+def _main_checkout(root: Path) -> Path | None:
+    """The checkout a linked worktree belongs to, or None if it is not one."""
+    try:
+        text = (root / ".git").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None  # a .git directory, or none: not a linked worktree
+    if not text.startswith("gitdir:"):
+        return None
+    gitdir = Path(text.removeprefix("gitdir:").strip())
+    if not gitdir.is_absolute():
+        gitdir = (root / gitdir).resolve()
+    # <main>/.git/worktrees/<name>
+    return gitdir.parents[2] if gitdir.parent.name == "worktrees" else None
+
+
+def isolation(
+    work_dir: str,
+    main_project_path: str | None = None,
+    *,
+    unattached: bool = False,
+) -> str:
+    """How far this session is kept apart: "" (not at all), or a level.
+
+    ``unattached`` is a session with no project folder of its own — no working
+    directory given, or a sandboxed judgement. It runs wherever eng-crew was
+    started and nothing says whose work it reads, so while any project is shared
+    it is handed no instruction files at all.
+    """
+    from . import tracker
+
+    if not tracker.has_shared_projects():
+        return ""
+    if unattached:
+        return ISOLATE_ALL
+    folder = Path(work_dir or ".").expanduser().resolve()
+    paths = [main_project_path, folder, _main_checkout(_checkout_root(folder))]
+    if any(p and tracker.is_shared_project(p) for p in paths):
+        return ISOLATE_OUTSIDE
+    return ""
+
+
+def _glob_literal(path: Path) -> str:
+    return re.sub(r"([\[\]{}*?])", r"\\\1", path.as_posix().rstrip("/"))
+
+
+def isolation_settings(work_dir: str, level: str) -> dict[str, Any]:
+    """The settings that keep a session apart at ``level``."""
+    if level == ISOLATE_ALL:
+        excludes = [f"**/{name}" for name in _INSTRUCTION_FILES]
+    else:
+        folder = Path(work_dir or ".").expanduser()
+        folders: list[Path] = []
+        # As given and with links followed: the CLI may see either spelling.
+        for path in (folder.absolute(), folder.resolve()):
+            root = _checkout_root(path)
+            folders += root.parents
+            if Path.home() != root:
+                folders.append(Path.home())
+        excludes = [f"{_glob_literal(f)}/{name}"
+                    for f in dict.fromkeys(folders) for name in _INSTRUCTION_FILES]
+    return {"claudeMdExcludes": excludes, "autoMemoryEnabled": False}
+
+
 def settings_file(
     work_dir: str,
     *,
     main_project_path: str | None = None,
     ticket: dict[str, str] | None = None,
+    level: str = "",
 ) -> Path:
     """Write the settings file a session is launched with; return its path."""
     session: dict[str, Any] = {
@@ -619,6 +708,8 @@ def settings_file(
     session["scratch_data_dir"] = str(scratch_data_dir(session["work_dir"]))
     session_path = write_session(session)
     document = settings_document(session_path, with_compact=bool(ticket))
+    if level:
+        document.update(isolation_settings(work_dir, level))
     path = _sessions_dir() / f"settings-{_fingerprint(document)}.json"
     path.write_text(json.dumps(document, indent=2), encoding="utf-8")
     return path
@@ -629,17 +720,24 @@ def cli_args(
     *,
     main_project_path: str | None = None,
     ticket: dict[str, str] | None = None,
+    unattached: bool = False,
 ) -> list[str]:
     """The flags every agent CLI session carries.
 
     ``--setting-sources project`` alone is the part that must not be lost, so a
-    settings file that cannot be written costs the hooks and nothing else.
+    settings file that cannot be written costs the hooks and nothing else —
+    except in a session kept apart for a shared project, which does not start
+    without it.
     """
     args = [SETTING_SOURCES_FLAG, PROJECT_ONLY]
+    level = isolation(work_dir, main_project_path, unattached=unattached)
     try:
         args += [SETTINGS_FLAG, str(settings_file(
-            work_dir, main_project_path=main_project_path, ticket=ticket))]
+            work_dir, main_project_path=main_project_path, ticket=ticket,
+            level=level))]
     except OSError as exc:
+        if level:
+            raise
         print(f"[hooks] could not write the session settings file: {exc} — "
               f"the session runs without eng-crew's hooks", file=sys.stderr)
     return args

@@ -87,7 +87,7 @@ export interface RoadmapCard { id: number; title: string; status: TicketStatus |
 export interface Roadmap { project: Project; areas: string[]; groups: [string, RoadmapCard[]][]; cards: RoadmapCard[]; counts: Record<RoadmapState, number>; wip: Wip; total: number; overflow: number }
 export interface TicketQueue { project: Project; tickets: Ticket[]; ready: Ticket[]; blocked: Ticket[]; counts: Record<string, number>; wip: Wip }
 export interface ProjectStats { total_runs: number; completed: number; failed: number; running: number; total_cost_usd: number }
-export interface Project { id: number; name: string; project_path: string; claude_md_path: string; repo_url?: string; default_branch?: string; tech_stack?: string[]; test_command?: string; description?: string; active?: number; created_at?: string; stats?: ProjectStats }
+export interface Project { id: number; name: string; project_path: string; claude_md_path: string; repo_url?: string; default_branch?: string; tech_stack?: string[]; test_command?: string; description?: string; active?: number; shared?: number | boolean; created_at?: string; stats?: ProjectStats }
 export interface FsEntry { name: string; path: string }
 export interface FsBrowseResult { current: string; parent?: string; dirs: FsEntry[]; files?: (FsEntry & { steering: boolean })[] }
 export interface ProjectScanResult { name: string; tech_stack: string[]; claude_md_path: string; has_claude_md: boolean; test_command: string; is_git_repo: boolean; default_branch: string }

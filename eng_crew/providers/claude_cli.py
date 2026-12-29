@@ -433,8 +433,18 @@ class ClaudeCLIProvider(Provider):
         # optimizer when it is enabled and installed. A sandboxed session
         # (no_mcp, the ticket reviewer) gets none at all.
         allow = not kwargs.get("no_mcp")
-        extra = _extra_mcp_servers(kwargs.get("cwd") or ".") if allow else {}
-        cmd.extend(mcp_policy.cli_args(allow_servers=allow, extra=extra))
+        # A session kept apart for a shared project gets none of the configured
+        # servers either: one could be a memory every project writes to. Entroly
+        # indexes one folder, so it stays where the session has a folder.
+        unattached = not kwargs.get("cwd") or not allow
+        level = hooks.isolation(kwargs.get("cwd") or ".",
+                                kwargs.get("main_project_path"),
+                                unattached=unattached)
+        extra = {}
+        if allow and level != hooks.ISOLATE_ALL:
+            extra = _extra_mcp_servers(kwargs.get("cwd") or ".")
+        apart: dict[str, Any] = {"spec": ""} if level else {}
+        cmd.extend(mcp_policy.cli_args(allow_servers=allow, extra=extra, **apart))
         # Project settings only — the user's own settings and hooks are not this
         # session's to run — plus eng-crew's own hooks: the safety guard, and the
         # reminder that puts a ticket back after a compaction. See eng_crew.hooks.
@@ -442,6 +452,7 @@ class ClaudeCLIProvider(Provider):
             kwargs.get("cwd") or ".",
             main_project_path=kwargs.get("main_project_path"),
             ticket=kwargs.get("ticket_brief"),
+            unattached=unattached,
         ))
         resume_session = kwargs.get("resume_session")
         if resume_session:

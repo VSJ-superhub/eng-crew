@@ -370,6 +370,9 @@ def _init_db() -> None:
                 -- spend in one day. NULL reads as the configured default cap.
                 autopilot_enabled       INTEGER DEFAULT 0,
                 autopilot_daily_cap_usd REAL,
+                -- 1 when other people work on the repository too: its lessons
+                -- and this computer's other projects' stay apart.
+                shared          INTEGER DEFAULT 0,
                 active          INTEGER DEFAULT 1,
                 created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
@@ -568,6 +571,10 @@ def _init_db() -> None:
                 _alter(_mig, "ALTER TABLE projects ADD COLUMN autopilot_enabled INTEGER DEFAULT 0")
             if "autopilot_daily_cap_usd" not in proj_cols:
                 _alter(_mig, "ALTER TABLE projects ADD COLUMN autopilot_daily_cap_usd REAL")
+            # Off for every existing project, so nothing changes until a person
+            # says a repository is shared.
+            if "shared" not in proj_cols:
+                _alter(_mig, "ALTER TABLE projects ADD COLUMN shared INTEGER DEFAULT 0")
             # One spelling per project path, and the project_id that goes with
             # it, for the rows written before normalization. Idempotent, so it
             # needs no marker of its own: a database already backfilled gets
@@ -2305,14 +2312,19 @@ def add_project(name: str, project_path: str, claude_md_path: str,
                 description: str = "") -> int:
     con = _connect()
     project_path = normalize_project_path(project_path)
+    # A project that was shared when it was removed comes back shared.
+    removed = _SHARED_REMOVED + project_path_key(project_path)
+    was_shared = con.execute("SELECT 1 FROM app_state WHERE key=?", (removed,)).fetchone()
     cur = con.execute(
         """INSERT INTO projects
            (name, project_path, claude_md_path, repo_url, default_branch,
-            tech_stack, test_command, description)
-           VALUES (?,?,?,?,?,?,?,?)""",
+            tech_stack, test_command, description, shared)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
         (name, project_path, claude_md_path, repo_url, default_branch,
-         json.dumps(tech_stack or []), test_command, description),
+         json.dumps(tech_stack or []), test_command, description,
+         1 if was_shared else 0),
     )
+    con.execute("DELETE FROM app_state WHERE key=?", (removed,))
     con.commit()
     return cur.lastrowid
 
@@ -2527,8 +2539,75 @@ def autopilot_spend_today(project_path: str, day: str | None = None) -> float:
 
 def delete_project(project_id: int) -> None:
     con = _connect()
+    row = con.execute(
+        "SELECT project_path, shared FROM projects WHERE id=?", (project_id,)
+    ).fetchone()
+    if row and row["shared"]:
+        # Its lessons stay in the store, so they stay its own.
+        key = project_path_key(row["project_path"])
+        set_app_state(_SHARED_REMOVED + key, key)
     con.execute("DELETE FROM projects WHERE id=?", (project_id,))
     con.commit()
+
+
+# ── Shared projects ──────────────────────────────────────────────────────────
+#
+# A shared project is a repository other people work on too. What eng-crew
+# learned on this person's other projects must not reach it, and what it learned
+# there stays there. The switch is `projects.shared`; a folder inside a shared
+# project counts as that project.
+
+#: `app_state` keys that remember a shared project somebody removed.
+_SHARED_REMOVED = "shared-removed:"
+
+
+def _shared_path_keys(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute(
+        """SELECT project_path FROM projects WHERE COALESCE(shared, 0) = 1
+           UNION ALL
+           SELECT value FROM app_state WHERE key LIKE ?""",
+        (_SHARED_REMOVED + "%",),
+    ).fetchall()
+    return {project_path_key(r[0]) for r in rows} - {""}
+
+
+def _in_shared(path: str | Path | None, shared: set[str]) -> bool:
+    key = project_path_key(path)
+    return any(key == s or key.startswith(s.rstrip("/") + "/") for s in shared)
+
+
+def is_shared_project(project_path: str | Path | None) -> bool:
+    """Is this path a shared project, or a folder inside one?
+
+    A tracker that cannot be read answers yes: keeping a private project apart
+    by mistake costs a hint, and the other mistake publishes something.
+    """
+    try:
+        return _in_shared(project_path, _shared_path_keys(_connect()))
+    except Exception as e:
+        print(f"[tracker] is_shared_project error: {e}", file=sys.stderr)
+        return True
+
+
+def has_shared_projects() -> bool:
+    """Is any project shared? Yes too when the tracker cannot be read."""
+    try:
+        return bool(_shared_path_keys(_connect()))
+    except Exception as e:
+        print(f"[tracker] has_shared_projects error: {e}", file=sys.stderr)
+        return True
+
+
+def set_project_shared(project_path: str, shared: bool) -> bool:
+    """Turn a project's shared switch on or off, registering the folder first if
+    need be: it has to be markable before its first build. False if it cannot be.
+    """
+    project = get_project_by_path(normalize_project_path(project_path))
+    project_id = project["id"] if project else ensure_project(project_path)
+    if project_id is None:
+        return False
+    update_project(int(project_id), shared=1 if shared else 0)
+    return True
 
 
 # ── Team Memory ───────────────────────────────────────────────────────────────
@@ -2671,9 +2750,20 @@ def get_memories(
     - If project_path is given: up to limit_project project-specific memories (newest first),
       then up to limit_global memories from other projects (newest first).
     - If no project_path: return the most recent limit_global + limit_project memories globally.
+
+    A shared project (:func:`is_shared_project`) gets only its own memories, and
+    its memories are in no other answer. This is the one read of the store, so
+    the rule holds for every caller.
     """
     try:
         with _connect() as con:
+            shared = _shared_path_keys(con)
+            # Left out in SQL, before the limit, so hidden rows use up no places.
+            visible = "1"
+            if shared:
+                con.create_function(
+                    "in_shared_project", 1, lambda path: _in_shared(path, shared))
+                visible = "NOT in_shared_project(project_path)"
             if project_path:
                 # A lesson is this project's however its path is spelled.
                 key = project_path_key(project_path)
@@ -2682,15 +2772,17 @@ def get_memories(
                        ORDER BY id DESC LIMIT ?""",
                     (key, limit_project),
                 ).fetchall()
+                if _in_shared(project_path, shared):
+                    return [dict(r) for r in project_rows]
                 global_rows = con.execute(
-                    f"""SELECT * FROM memories WHERE {_PATH_KEY_SQL} != ?
+                    f"""SELECT * FROM memories WHERE {_PATH_KEY_SQL} != ? AND {visible}
                        ORDER BY id DESC LIMIT ?""",
                     (key, limit_global),
                 ).fetchall()
                 return [dict(r) for r in project_rows] + [dict(r) for r in global_rows]
             else:
                 rows = con.execute(
-                    "SELECT * FROM memories ORDER BY id DESC LIMIT ?",
+                    f"SELECT * FROM memories WHERE {visible} ORDER BY id DESC LIMIT ?",
                     (limit_project + limit_global,),
                 ).fetchall()
                 return [dict(r) for r in rows]

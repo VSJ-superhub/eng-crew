@@ -328,6 +328,45 @@ branch to merge — it never merges, never pushes, and cannot ship a ticket.
   Only autopilot's own builds count against the cap — what you start is your
   spend.
 
+### Shared projects
+
+Mark a project as **shared** when other people work on its repository too, each
+with their own eng-crew. What eng-crew learned on your other projects then stays
+out of that repository.
+
+```bash
+eng-crew shared /path/to/project on     # off for every project until you turn it on
+eng-crew shared /path/to/project        # where it stands
+eng-crew shared /path/to/project off
+```
+
+The dashboard's project page has the same switch, and the Projects page marks a
+shared project. Turn it on before the first build. When it is on:
+
+- Builds of the project get lessons from its own tickets only.
+- No other project gets its lessons, not even a read that names no project.
+- A folder inside the project counts as the project.
+- A Claude session of the project loads no `CLAUDE.md` from a folder above the
+  checkout (your `~/.claude/CLAUDE.md` is one), no Claude auto memory and none
+  of `ENG_CREW_AGENT_MCP_SERVERS`.
+- The product vision stays in eng-crew. It is not copied to yourmemory.
+- A Discord channel or the Ideate page does not carry a conversation between the
+  project and a different one.
+
+While any project is shared, calls that have no project folder of their own
+(the ticket reviewer, triage, the planner, the multi-agent graph's agents) load
+no `CLAUDE.md`, no auto memory and no configured MCP server.
+
+With the switch off for all projects, eng-crew behaves as it did before. The
+switch is per computer: each person sets it in their own eng-crew.
+
+Limits:
+
+- The `gemini_cli` provider still loads your `~/.gemini/GEMINI.md`.
+- The Console with `ENG_CREW_CONSOLE_ENG_CREW_MCP=true` can still call eng-crew
+  tools that show other projects. Each call asks you first.
+- eng-crew does not restrict which files an agent can read on your computer.
+
 ## Discord
 
 The bot is an optional surface for the same ticket queue, so a plan made at a
@@ -483,6 +522,7 @@ eng-crew dashboard                                      Open the dashboard
 eng-crew triage   TICKET_ID                            Diagnose why a ticket failed (records nothing else)
 eng-crew retry    TICKET_ID [--force] [--build]        Put a rejected ticket back in ready, after a check of why it failed
 eng-crew autopilot PATH [on|off] [--cap N] [--sweep]   Show or set whether the queue pulls its own next ticket
+eng-crew shared PATH [on|off]                          Show or set whether other people work on the repository too
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```
 

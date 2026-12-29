@@ -7,6 +7,7 @@ import {
   ROADMAP_STATES,
 } from '../api/client';
 import ChangeStatus from '../components/ChangeStatus';
+import SharedSwitch from '../components/SharedSwitch';
 import TechnicalDetails from '../components/TechnicalDetails';
 import WaitingOnYou from '../components/WaitingOnYou';
 import type {
@@ -649,6 +650,8 @@ export default function ProjectTasks() {
           Run queued work
         </button>}
       </div>
+
+      <SharedSwitch key={project.id} project={project} onChanged={load} />
 
       <div className='flex gap-1 border-b border-white/5'>
         {(['queue', 'roadmap'] as const).map(name => (
