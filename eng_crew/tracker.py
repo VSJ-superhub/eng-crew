@@ -14,6 +14,7 @@ from typing import Any
 
 import aiosqlite
 
+from . import run_marker
 from .config import DATA_DIR, DB_PATH
 
 try:
@@ -539,6 +540,11 @@ def _init_db() -> None:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN base_branch TEXT DEFAULT ''")
             if "base_reason" not in run_cols:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN base_reason TEXT DEFAULT ''")
+            # The random marker a run writes into its commit
+            # (eng_crew/run_marker.py). Empty for every existing run, whose
+            # commit carries only its id.
+            if "commit_marker" not in run_cols:
+                _alter(_mig, "ALTER TABLE runs ADD COLUMN commit_marker TEXT DEFAULT ''")
             if "ticket_id" not in run_cols:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN ticket_id INTEGER REFERENCES backlog_items(id)")
                 _mig.execute(
@@ -742,9 +748,10 @@ def create_run(task_text: str, project_path: str, log_path: str | None = None,
     with _lock:
         with _connect() as conn:
             cur = conn.execute(
-                "INSERT INTO runs (task_text, project_path, started_at, log_path, ticket_id) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (task_text, project_path, _now(), log_path, ticket_id),
+                "INSERT INTO runs (task_text, project_path, started_at, log_path, ticket_id, "
+                "commit_marker) VALUES (?, ?, ?, ?, ?, ?)",
+                (task_text, project_path, _now(), log_path, ticket_id,
+                 run_marker.new_marker()),
             )
             run_id = cur.lastrowid
     ensure_project(project_path)

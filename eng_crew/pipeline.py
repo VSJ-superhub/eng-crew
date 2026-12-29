@@ -8,7 +8,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from eng_crew import git_skill, hitl as hitl_mod, tracker, worktree_claims
+from eng_crew import git_skill, hitl as hitl_mod, run_marker, tracker, worktree_claims
 from eng_crew.agents.architect import ArchitectAgent
 from eng_crew.agents.complexity_classifier import ComplexityClassifierAgent
 from eng_crew.agents.dispatcher import DispatcherAgent
@@ -223,7 +223,9 @@ def _commit_run_output(work_path: str, task: str, run_id: int, final_state: dict
         outcome = "verified"
 
     subject = " ".join(task.split())[:68]
-    message = f"eng-crew: {subject}\n\nRun {run_id} - {outcome}."
+    marker = (tracker.get_run_detail(run_id) or {}).get("commit_marker") or ""
+    line = run_marker.commit_line(run_id, outcome, marker)
+    message = f"eng-crew: {subject}\n\n{line}"
     try:
         return git_skill.commit_all(work_path, message, add_all=True)
     except Exception as exc:

@@ -6,8 +6,10 @@ worse than no map. This script measures that on real history, read-only.
 
 Ground truth
     Every merged eng-crew build is a commit whose subject starts with
-    "eng-crew:" and whose body carries "Run <id>". The run id gives the ticket
-    text (runs.task_text in tracking.db); the commit gives the files it changed.
+    "eng-crew:" and whose body carries the run's commit line
+    (eng_crew/run_marker.py). The line names a run of tracking.db, which gives
+    the ticket text (runs.task_text); the commit gives the files it changed.
+    A commit another computer's eng-crew made is skipped, same run id or not.
 
 No peeking
     Each method sees the repository as it was at the commit's parent, i.e.
@@ -49,6 +51,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from eng_crew import run_marker  # noqa: E402
 from eng_crew.verify import is_test_path  # noqa: E402  (reuse the gate's rule)
 
 DB = REPO / ".eng-crew" / "tracking.db"
@@ -222,6 +225,10 @@ class Sample:
 def collect(project_filter: str | None) -> list[Sample]:
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     tasks = dict(con.execute("SELECT id, task_text FROM runs"))
+    # Opened read-only, so a database from before markers has no such column.
+    columns = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
+    markers = (dict(con.execute("SELECT id, commit_marker FROM runs"))
+               if "commit_marker" in columns else {})
     projects = sorted({p for (p,) in con.execute("SELECT DISTINCT project_path FROM runs") if p})
     con.close()
 
@@ -247,6 +254,8 @@ def collect(project_filter: str | None) -> list[Sample]:
                 continue
             rid = int(m.group(1))
             if rid in seen or not tasks.get(rid):
+                continue
+            if not run_marker.matches(body, rid, markers.get(rid) or ""):
                 continue
             seen.add(rid)
             s = Sample(repo.resolve().name, repo, rid, sha, parents.strip(), int(ct), tasks[rid])
