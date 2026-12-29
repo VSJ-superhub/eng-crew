@@ -38,7 +38,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import git_skill, run_marker, tickets
+from . import git_skill, github_sync, pull_requests, run_marker, tickets
 
 log = logging.getLogger(__name__)
 
@@ -106,12 +106,19 @@ def default_refs(project_path: str) -> list[str]:
         names.append(configured)
     names += [n for n in DEFAULT_BRANCHES if n not in names]
 
+    found: list[str] = []
     for name in names:
-        refs = [ref for ref in (name, f"origin/{name}")
-                if git_skill.rev_parse(project_path, ref)]
-        if refs:
-            return refs
-    return []
+        found = [ref for ref in (name, f"origin/{name}")
+                 if git_skill.rev_parse(project_path, ref)]
+        if found:
+            break
+    # A pull request is merged into the default branch GitHub names, whatever
+    # it is called.
+    if pull_requests.enabled(project_path):
+        ref = github_sync.default_ref(project_path)
+        if ref and ref not in found:
+            found.append(ref)
+    return found
 
 
 def landed_runs(project_path: str, branch_ref: str,

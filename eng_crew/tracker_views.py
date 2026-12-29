@@ -234,6 +234,8 @@ def render_ticket(ticket_id: int,
         body.append(f"\n**GitHub** [{linked['github']['issue']}](<{linked['github']['url']}>)")
         if linked["github"]["hold"]:
             body.append(f"  ⏸️ held from autopilot: {linked['github']['hold']}")
+    if linked["pull_request"]:
+        body.append(f"\n**Pull request** <{linked['pull_request']['url']}>")
     for blocker in linked["unmet_prerequisites"]:
         if blocker.get("issue"):
             body.append(f"  ⛔ blocked by GitHub issue {blocker['issue']} ({blocker['status']})")

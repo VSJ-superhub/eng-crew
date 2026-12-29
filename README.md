@@ -496,6 +496,59 @@ this goal". The skill calls the MCP tools (`draft_issues`, `show_issue_draft`,
 Agents that build tickets get none of these tools. In the Console, a tool that
 writes to GitHub offers only **Allow once** and **Deny**.
 
+### Pull requests for finished tickets
+
+eng-crew can open a GitHub pull request for each finished ticket. It is off for
+every project until you turn it on. It needs the [GitHub import](#github-issues),
+so the project is shared and `gh` is signed in.
+
+> **Rule: a different person merges.** The person whose eng-crew wrote the work
+> does not merge it. eng-crew never merges. Set a branch protection rule on
+> GitHub that requires one approval, because eng-crew cannot enforce this rule.
+
+```bash
+eng-crew auto-pr /path/to/project on    # turn it on
+eng-crew pr      TICKET_ID              # open or find one ticket's pull request
+eng-crew auto-pr /path/to/project off
+```
+
+The project page has the same switch. The ticket card shows the pull request
+link, and an **Open pull request** button if a done ticket has none.
+
+**When it opens by itself.** The ticket moves to `done`, its build passed the
+tests and build, and the independent reviewer approved it. A failed check or a
+request for changes opens nothing. If you approve such a ticket yourself, open
+the pull request with the button or `eng-crew pr`.
+
+**What it pushes.** eng-crew itself pushes one new branch,
+`eng-crew/issue-<n>-<name>-<random>`. The random part comes from the run, so two
+computers do not use the same name. It never pushes the default branch, never
+uses a force push and never merges. An agent session still cannot run
+`git push`.
+
+**What the pull request shows.** The ticket name, the summary, the "Done when"
+checks, the check result, and `Closes #<issue>`. It does not show the agent
+prompt, the costs or local paths. eng-crew rewrites a commit message that holds
+more than the ticket name.
+
+**What stops it.** The ticket stays `done`, and a note on it gives the reason:
+
+- The push or the GitHub call failed. Try again with `eng-crew pr`.
+- The build holds commits of your local branch that are not on GitHub.
+- The change adds a path of your computer to a file.
+
+**Prerequisites.** If the work of a prerequisite ticket is not merged yet, the
+pull request says so and links to it. Review and merge that one first.
+
+**Conflicts.** If the branch conflicts with the default branch, the ticket gets a
+note. With `ENG_CREW_DISCORD_WEBHOOK_URL` set, one Discord message gives the
+link and the conflict.
+
+**After the merge.** The merged-work check moves the ticket to `shipped`. It
+reads the `Run <id>` line in the commit messages. If your repository squashes
+pull requests, keep the pull request description or the commit messages in the
+squash message. With the title only, ship the ticket yourself.
+
 ### A WIP limit for one project
 
 ```bash
@@ -668,6 +721,8 @@ eng-crew issues show|edit|publish DRAFT_ID             Show, change, or approve 
 eng-crew issues update PATH NUMBER [...]               Show a change to an issue, then write it
 eng-crew issues apply CHANGE_ID                        Write a change that you were shown
 eng-crew install-skills [--dir DIR]                    Install the user skills for Claude Code
+eng-crew auto-pr  PATH [on|off]                        Show or set automatic pull requests
+eng-crew pr       TICKET_ID                            Open or find a done ticket's pull request
 eng-crew wip-limit PATH [N|default]                    Show or set a project's own WIP limit
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```

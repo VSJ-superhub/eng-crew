@@ -364,6 +364,31 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   installs it, keeping any file the person changed. Builds get neither the tools
   (no eng-crew MCP server) nor the skill (project settings only).
   Tests: `tests/test_github_publish.py`.
+- A finished ticket gets one GitHub **pull request**
+  (`eng_crew/pull_requests.py`) in the projects where a person switches it on
+  (`projects.auto_pr`, off by default; `eng-crew auto-pr <path> on|off` and the
+  project page). It needs the GitHub import, so a shared project; turning the
+  import or `shared` off turns it off. **A different person merges** — the one
+  whose eng-crew wrote the work does not, and eng-crew never merges. It opens by
+  itself (from `tickets.move` to `done`, on a thread of its own) only when the
+  latest run passed the gate and the reviewer approved it; a person can open one
+  for any done, gate-passed ticket (`eng-crew pr <id>`, the card's Open pull
+  request button; never a `tickets.ROBOTS` actor). eng-crew's own code pushes
+  one new branch `eng-crew/…` named with the run marker — never the default
+  branch, never forced — and agents' `git push` stays refused. It refuses to
+  push commits of a person's local branch that are not on GitHub, or a change
+  that adds a local path. The title and body hold the name, summary, criteria,
+  check result, `Closes #N` and the run line, never the agent prompt, a path or
+  a cost; issue numbers and mentions are made inert. A run's commit subject in
+  such a project is the ticket's name (`pull_requests.commit_subject`), and any
+  other message on the branch is rewritten in what is pushed. The record is on
+  the run (`runs.pr_branch`, `pr_url`, `pr_number`), and a repeat finds it,
+  there or on GitHub by branch. An unmerged prerequisite on the branch is named
+  in the body. A conflict with the default branch is noted and said in the one
+  Discord message. A failure leaves the ticket `done` with a `pull request:`
+  note and is not retried. Shipping stays with the merged-work check, which in
+  such a project also reads `origin`'s default branch. Tests:
+  `tests/test_pull_requests.py`.
 - A project can have its own **WIP limit** (`projects.wip_limit`,
   `eng-crew wip-limit <path> N|default`, or the project page); NULL reads as
   `ENG_CREW_WIP_LIMIT`.
@@ -425,6 +450,7 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   posts when a ticket moves to `done`, when a review comes back
   `changes_requested` or is recorded as review unavailable, when its run
   finishes `failed` or the ticket is `rejected`, when its budget stops it, when
+  its pull request is opened, when
   a build is refused because its prerequisites' branches conflict, and when a
   resolution of those conflicts lands or fails. No other transition posts. The push fires from the ticket lifecycle itself —
   `tickets.move` and `tickets.note`, beside the budget check and the retro — so

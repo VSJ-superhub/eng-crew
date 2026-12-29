@@ -378,6 +378,9 @@ def _init_db() -> None:
                 -- Never a token.
                 github_sync     INTEGER DEFAULT 0,
                 github_account  TEXT DEFAULT '',
+                -- 1 when a finished ticket gets a pull request by itself
+                -- (eng_crew/pull_requests.py).
+                auto_pr         INTEGER DEFAULT 0,
                 -- NULL reads as ENG_CREW_WIP_LIMIT.
                 wip_limit       INTEGER,
                 active          INTEGER DEFAULT 1,
@@ -597,6 +600,12 @@ def _init_db() -> None:
             # commit carries only its id.
             if "commit_marker" not in run_cols:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN commit_marker TEXT DEFAULT ''")
+            # A run's pushed branch and pull request (eng_crew/pull_requests.py).
+            for column, kind in (("pr_branch", "TEXT DEFAULT ''"),
+                                 ("pr_url", "TEXT DEFAULT ''"),
+                                 ("pr_number", "INTEGER")):
+                if column not in run_cols:
+                    _alter(_mig, f"ALTER TABLE runs ADD COLUMN {column} {kind}")
             if "ticket_id" not in run_cols:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN ticket_id INTEGER REFERENCES backlog_items(id)")
                 _mig.execute(
@@ -626,6 +635,7 @@ def _init_db() -> None:
                 _alter(_mig, "ALTER TABLE projects ADD COLUMN shared INTEGER DEFAULT 0")
             for column, kind in (("github_sync", "INTEGER DEFAULT 0"),
                                  ("github_account", "TEXT DEFAULT ''"),
+                                 ("auto_pr", "INTEGER DEFAULT 0"),
                                  ("wip_limit", "INTEGER")):
                 if column not in proj_cols:
                     _alter(_mig, f"ALTER TABLE projects ADD COLUMN {column} {kind}")
@@ -836,6 +846,16 @@ def update_run_branch(run_id: int, branch: str) -> None:
                 )
     except Exception as e:
         print(f"[tracker] update_run_branch error: {e}", file=sys.stderr)
+
+
+def update_run_pull_request(run_id: int, **fields: Any) -> None:
+    """Record a run's pushed branch (``pr_branch``) and its pull request
+    (``pr_url``, ``pr_number``)."""
+    with _lock:
+        with _connect() as con:
+            set_clause = ", ".join(f"{k}=?" for k in fields)
+            con.execute(f"UPDATE runs SET {set_clause} WHERE id=?",
+                        [*fields.values(), run_id])
 
 
 def get_branch_runs(branch: str) -> list[dict[str, Any]]:
@@ -2558,6 +2578,8 @@ def update_project(project_id: int, **fields: Any) -> None:
         fields["tech_stack"] = json.dumps(fields["tech_stack"])
     if "shared" in fields and not fields["shared"]:
         fields["github_sync"] = 0       # the import is for shared projects only
+    if "github_sync" in fields and not fields["github_sync"]:
+        fields["auto_pr"] = 0           # pull requests build on the import
     con = _connect()
     set_clause = ", ".join(f"{k}=?" for k in fields)
     con.execute(f"UPDATE projects SET {set_clause} WHERE id=?", [*fields.values(), project_id])

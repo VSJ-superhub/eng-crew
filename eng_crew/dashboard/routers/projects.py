@@ -99,6 +99,8 @@ class ProjectUpdate(BaseModel):
     # login name, never a token.
     github_sync: bool | None = None
     github_account: str | None = None
+    # A finished ticket gets a pull request (eng_crew/pull_requests.py).
+    auto_pr: bool | None = None
     # 0 goes back to ENG_CREW_WIP_LIMIT.
     wip_limit: int | None = None
 
@@ -301,6 +303,24 @@ async def api_ticket_approve(ticket_id: int, payload: TicketApproveIn) -> JSONRe
     return JSONResponse({"ok": True, "ticket": ticket})
 
 
+@router.post("/tickets/{ticket_id}/pull-request")
+def api_ticket_pull_request(ticket_id: int) -> JSONResponse:
+    """Open a done ticket's pull request for a person, or find the one it has.
+
+    Not ``async``: it pushes, so it runs off the event loop.
+    """
+    if not get_backlog_item(ticket_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    from ... import pull_requests
+
+    try:
+        result = pull_requests.open_pull_request(ticket_id, "user")
+    except pull_requests.Refused as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse({"ok": True, "url": result.url, "number": result.number,
+                         "created": result.created, "conflicts": result.conflicts})
+
+
 class TicketBudgetIn(BaseModel):
     """A new spend authority for a ticket, and who authorised it."""
     budget_usd: float
@@ -469,7 +489,7 @@ async def api_project_queue(project_id: int):
     p = get_project(project_id)
     if not p:
         return JSONResponse({"error": "not found"}, status_code=404)
-    from ... import resolve, review, shipping, triage
+    from ... import pull_requests, resolve, review, shipping, triage
 
     # A ticket whose run somebody merged by hand is shipped before the cards
     # are built, so it stops showing as in flight and gives its WIP slot back.
@@ -493,6 +513,12 @@ async def api_project_queue(project_id: int):
             # A failed build or requested changes: the card starts with its
             # technical details open.
             "details_open": tickets.details_open(t),
+            # Done, with no pull request yet: the card offers to open one, and
+            # says why the last attempt did not.
+            "can_open_pr": pull_requests.can_open(t),
+            "pr_opening": pull_requests.opening(t["id"]),
+            "pull_request_failure": pull_requests.failure(t["id"])
+            if t["status"] == tickets.DONE else "",
             # In the backlog with nothing in the way but a person's approval.
             "needs_approval": not tickets.approval_skip(t),
             # In review with no verdict yet, so the card can offer to run it.
@@ -562,11 +588,12 @@ async def api_projects_get(project_id: int):
 
 @router.put("/projects/{project_id}")
 async def api_projects_update(project_id: int, item: ProjectUpdate):
-    from ... import github_sync
+    from ... import github_sync, pull_requests
 
     fields = {k: v for k, v in item.model_dump().items() if v is not None}
     switch = fields.pop("github_sync", None)
     account = fields.pop("github_account", None)
+    auto_pr = fields.pop("auto_pr", None)
     limit = fields.get("wip_limit")
     if limit is not None and limit < 0:
         return JSONResponse({"error": "a WIP limit is 1 or more"}, status_code=400)
@@ -582,9 +609,19 @@ async def api_projects_update(project_id: int, item: ProjectUpdate):
                                        account=account, shared=item.shared)
         except github_sync.SyncRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+    if auto_pr is not None:
+        if not project:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            pull_requests.check_settings(project["project_path"], on=auto_pr,
+                                         shared=item.shared, synced=switch)
+        except pull_requests.Refused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     update_project(project_id, **fields)
     if project and (switch is not None or account is not None):
         github_sync.configure(project["project_path"], on=switch, account=account)
+    if project and auto_pr is not None:
+        pull_requests.configure(project["project_path"], on=auto_pr)
     return JSONResponse({"ok": True})
 
 @router.delete("/projects/{project_id}")
