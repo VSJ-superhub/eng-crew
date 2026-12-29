@@ -532,10 +532,13 @@ def _pull(path: str, cfg: Any) -> Pull:
 
         # `queue` passes over a ticket whose prerequisites are unfinished, so
         # the head of this list is the first ticket that can actually start.
-        waiting = tickets.queue(path, limit=1, check_shipped=False)
+        waiting = tickets.queue(path, check_shipped=False)
         if not waiting:
             return Pull(path, detail="no unblocked ticket is ready")
-        ticket_id = int(waiting[0]["id"])
+        ticket_id = _first_startable(waiting)
+        if ticket_id is None:
+            return Pull(path, detail="every ready ticket is held or blocked by its "
+                                     "GitHub issue")
 
         from . import dispatch
 
@@ -546,6 +549,9 @@ def _pull(path: str, cfg: Any) -> Pull:
             # That is the queue working: the ticket is being built, once.
             return Pull(path, ticket_id=ticket_id,
                         detail=f"#{ticket_id} was already claimed — {result.detail}")
+        if not result.ok and tickets.unmet_prerequisites(ticket_id):
+            # Blocked since the queue was read. It waits; nothing failed.
+            return Pull(path, ticket_id=ticket_id, detail=result.detail)
         if not result.ok:
             # The build could not even be launched — a missing interpreter, an
             # unwritable log directory. That is the machine's problem, not this
@@ -559,6 +565,22 @@ def _pull(path: str, cfg: Any) -> Pull:
         # the sweep or the process that triggered it.
         log.warning("autopilot pull for %s failed: %s", path, exc)
         return Pull(path, detail=f"pull failed: {exc}")
+
+
+def _first_startable(waiting: list[dict[str, Any]]) -> int | None:
+    """The first ready ticket its GitHub issue allows to start.
+
+    An imported ticket's issue is read again first: one that was closed or
+    reassigned a minute ago must not be built. Other tickets are not touched.
+    """
+    from . import github_sync, tickets
+
+    for ticket in waiting:
+        ticket_id = int(ticket["id"])
+        github_sync.refresh_ticket(ticket_id)
+        if not github_sync.held(ticket_id) and not tickets.unmet_prerequisites(ticket_id):
+            return ticket_id
+    return None
 
 
 def _taken_elsewhere(ticket_id: int) -> bool:
@@ -643,9 +665,14 @@ def sweep(settings: Any = None) -> list[Pull]:
     hold the WIP slot the pull is looking for. It is done here and not in
     :func:`pull`, which runs no git command.
     """
-    from . import shipping
+    from . import github_sync, shipping
 
     results: list[Pull] = []
+    # The GitHub import first, so holds and blockers are current for the pulls.
+    try:
+        github_sync.sweep(settings)
+    except Exception as exc:                                  # pragma: no cover
+        log.warning("the GitHub sync could not run: %s", exc)
     try:
         projects = tracker.list_autopilot_projects()
     except Exception as exc:                                  # pragma: no cover

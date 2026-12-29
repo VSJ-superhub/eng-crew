@@ -256,6 +256,9 @@ class Settings(BaseSettings):
     # enter in_progress while this many are already in_progress/in_review/in_qa
     # for the project.
     wip_limit: int = 3
+    # How often the periodic check imports assigned GitHub issues for the
+    # projects that switched the import on (eng_crew/github_sync.py).
+    github_sync_interval_seconds: float = 300.0
     # A ticket whose work somebody merged into the project's main branch is
     # shipped by eng-crew itself, so it stops holding a WIP slot for ever. The
     # check runs from the ticket listings, so it is held to one git check per

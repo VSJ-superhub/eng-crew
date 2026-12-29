@@ -20,7 +20,7 @@ from eng_crew.agents.verifier import VerifierAgent
 from eng_crew.agents.single_agent import SingleAgentEngineer
 from eng_crew.config import Settings
 from eng_crew.project_context import load_project_context, prompt_context
-from eng_crew import entroly_integration, retro, usage_limit
+from eng_crew import entroly_integration, github_sync, retro, usage_limit
 from eng_crew.state import TeamState
 
 log = logging.getLogger(__name__)
@@ -290,7 +290,8 @@ def _prune_spent_worktrees(
 
 
 def _new_worktree(
-    project_path: str, task: str, base_branch: str | None, settings: Settings
+    project_path: str, task: str, base_branch: str | None, settings: Settings,
+    *, no_track: bool = False,
 ) -> tuple[str | None, str | None, str]:
     """Create this run's worktree. Returns (branch, worktree path, work path).
 
@@ -307,6 +308,7 @@ def _new_worktree(
             worktree_dir=settings.worktree_dir or None,
             base=base_branch or "HEAD",
             claim=True,
+            no_track=no_track,
         )
         names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
         linked = git_skill.link_into_worktree(
@@ -380,6 +382,14 @@ def _run_claimed(
     # Coerce once at the boundary so tracker binds, state, and git all see a str.
     project_path = str(project_path)
     base_branch = (base_branch or "").strip() or None
+    # A project that syncs with GitHub starts new work from the newest default
+    # branch there, and its checkout is never switched to do it.
+    synced = github_sync.enabled(project_path)
+    newest = ""
+    if synced and not base_branch and not resume_branch:
+        newest = github_sync.base_ref(project_path)
+        if newest != "HEAD":
+            base_branch = newest
     if base_branch and not git_skill.branch_exists(project_path, base_branch):
         # Fail before a run row exists: silently forking from HEAD instead would
         # give the user a branch based on the wrong code.
@@ -398,7 +408,9 @@ def _run_claimed(
     if not ((tracker.get_run_detail(run_id) or {}).get("base_reason") or ""):
         tracker.update_run_base(
             run_id, base_branch or "HEAD",
-            f"the caller asked to base this run on {base_branch}" if base_branch
+            f"{newest} — the newest default branch on GitHub"
+            if base_branch and base_branch == newest
+            else f"the caller asked to base this run on {base_branch}" if base_branch
             else "the project checkout's HEAD",
         )
 
@@ -409,7 +421,8 @@ def _run_claimed(
     # is a private checkout; without it, the project itself.
     work_path = project_path
 
-    if settings.worktree_isolation and git_skill.is_git_repo(project_path):
+    isolate = settings.worktree_isolation or synced
+    if isolate and git_skill.is_git_repo(project_path):
         reused = _reclaim_worktree(project_path, (resume_branch or "").strip() or None)
         if reused:
             claimed.append(reused)
@@ -433,10 +446,16 @@ def _run_claimed(
             log.info("continues in worktree %s on branch %s", reused, branch)
         else:
             branch, worktree_path, work_path = _new_worktree(
-                project_path, task, base_branch, settings
+                project_path, task, base_branch, settings, no_track=synced
             )
             if worktree_path:
                 claimed.append(worktree_path)
+
+    if branch is None and synced and git_skill.is_git_repo(project_path):
+        reason = ("could not make a worktree for this run — the checkout of a "
+                  "project synced with GitHub is not switched to build in it")
+        tracker.finish_run(run_id, status="failed", final_summary=reason)
+        raise RuntimeError(reason)
 
     if branch is None:
         try:

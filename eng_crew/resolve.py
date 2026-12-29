@@ -185,7 +185,10 @@ def _resolve(ticket_id: int, settings: Any, credit: str = ACTOR) -> Resolution:
     else:
         return Resolution(None, "nothing to resolve — the build can start")
 
-    unmerged, refs = basing.unmerged_prerequisites(row)
+    # A synced project merges onto the newest default branch on GitHub, which
+    # the check above has just fetched.
+    head = basing.head_ref(project_path, fetch=False)
+    unmerged, refs = basing.unmerged_prerequisites(row, head=head)
     state = budget.check(ticket_id, STEP, settings)
     remaining = state["remaining_usd"] if state else None
 
@@ -207,8 +210,8 @@ def _resolve(ticket_id: int, settings: Any, credit: str = ACTOR) -> Resolution:
         ):
             log.info("deleted a leftover %s worktree directory from an earlier attempt", branch)
         wt = git_skill.create_worktree(
-            project_path, branch, worktree_dir=settings.worktree_dir or None, base="HEAD",
-            claim=True,
+            project_path, branch, worktree_dir=settings.worktree_dir or None, base=head,
+            claim=True, no_track=head != "HEAD",
         )
         names = [n.strip() for n in settings.worktree_link_dirs.split(",") if n.strip()]
         git_skill.link_into_worktree(git_skill.repo_root(project_path), wt, names)

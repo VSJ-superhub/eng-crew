@@ -373,6 +373,13 @@ def _init_db() -> None:
                 -- 1 when other people work on the repository too: its lessons
                 -- and this computer's other projects' stay apart.
                 shared          INTEGER DEFAULT 0,
+                -- The GitHub issue import (eng_crew/github_sync.py): the
+                -- switch, and the `gh` account name ('' is the active one).
+                -- Never a token.
+                github_sync     INTEGER DEFAULT 0,
+                github_account  TEXT DEFAULT '',
+                -- NULL reads as ENG_CREW_WIP_LIMIT.
+                wip_limit       INTEGER,
                 active          INTEGER DEFAULT 1,
                 created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
@@ -422,6 +429,26 @@ def _init_db() -> None:
                 created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                 resolved_at     TEXT
             );
+
+            -- The GitHub issue a ticket was imported from. One ticket for each
+            -- issue in a project, which is what makes a second sync harmless.
+            CREATE TABLE IF NOT EXISTS github_issues (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_key  TEXT NOT NULL,
+                host         TEXT NOT NULL,
+                repo         TEXT NOT NULL COLLATE NOCASE,
+                number       INTEGER NOT NULL,
+                ticket_id    INTEGER NOT NULL REFERENCES backlog_items(id),
+                -- The issue text last seen, and what was written from it.
+                seen_hash    TEXT NOT NULL DEFAULT '',
+                imported     TEXT NOT NULL DEFAULT '{}',
+                -- Why autopilot holds the ticket, and what blocks the issue.
+                hold         TEXT NOT NULL DEFAULT '',
+                blockers     TEXT NOT NULL DEFAULT '[]',
+                UNIQUE(project_key, host, repo, number)
+            );
+            CREATE INDEX IF NOT EXISTS idx_github_issues_ticket
+                ON github_issues(ticket_id);
 
             -- Facts about eng-crew as a whole rather than one project or run:
             -- the account-wide pause a Claude usage limit puts on autopilot
@@ -575,6 +602,11 @@ def _init_db() -> None:
             # says a repository is shared.
             if "shared" not in proj_cols:
                 _alter(_mig, "ALTER TABLE projects ADD COLUMN shared INTEGER DEFAULT 0")
+            for column, kind in (("github_sync", "INTEGER DEFAULT 0"),
+                                 ("github_account", "TEXT DEFAULT ''"),
+                                 ("wip_limit", "INTEGER")):
+                if column not in proj_cols:
+                    _alter(_mig, f"ALTER TABLE projects ADD COLUMN {column} {kind}")
             # One spelling per project path, and the project_id that goes with
             # it, for the rows written before normalization. Idempotent, so it
             # needs no marker of its own: a database already backfilled gets
@@ -1659,14 +1691,16 @@ def add_backlog_item(title: str, description: str, project_path: str,
                      acceptance_criteria: str = "", created_by: str = "user",
                      plan_id: int = None, budget_usd: float | None = None,
                      depends_on=None, area: str = "",
-                     name: str = "", summary: str = "") -> int:
+                     name: str = "", summary: str = "",
+                     github: dict[str, Any] | None = None) -> int:
     """Create a ticket. It starts in `backlog`; use tickets.move to advance it.
 
     ``budget_usd`` overrides the configured default spend authority for this one
     ticket; None leaves it on the default. ``depends_on`` is the ticket ids this
     one waits on — a brand new ticket cannot close a cycle, so the ids are only
     normalised here; :func:`eng_crew.tickets.set_dependencies` is the checked
-    way to change them later.
+    way to change them later. ``github`` is the issue the ticket was imported
+    from, stored in the same transaction so it is never filed twice.
     """
     from .tickets import (
         BACKLOG,
@@ -1691,6 +1725,18 @@ def add_backlog_item(title: str, description: str, project_path: str,
             project_path = normalize_project_path(project_path)
             if project_id is None:
                 project_id = _project_id_for_path(con, project_path)
+            if github:
+                # Locked before the look, so no other process files it between.
+                con.execute("BEGIN IMMEDIATE")
+                filed = con.execute(
+                    "SELECT b.id FROM github_issues g JOIN backlog_items b"
+                    " ON b.id = g.ticket_id WHERE g.project_key=? AND g.host=?"
+                    " AND g.repo=? AND g.number=?",
+                    (github["project_key"], github["host"], github["repo"],
+                     github["number"]),
+                ).fetchone()
+                if filed:
+                    return int(filed["id"])
             cur = con.execute(
                 "INSERT INTO backlog_items (title, description, project_path, claude_md_path,"
                 " priority, project_id, type, status, acceptance_criteria, plan_id, budget_usd,"
@@ -1706,7 +1752,52 @@ def add_backlog_item(title: str, description: str, project_path: str,
                    VALUES (?, '', ?, ?, 'ticket created')""",
                 (ticket_id, BACKLOG, created_by),
             )
+            if github:
+                # OR REPLACE: an issue whose ticket was deleted is filed again.
+                con.execute(
+                    "INSERT OR REPLACE INTO github_issues (project_key, host, repo,"
+                    " number, ticket_id, seen_hash, imported, blockers)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (github["project_key"], github["host"], github["repo"],
+                     github["number"], ticket_id, github["seen_hash"],
+                     json.dumps(github["imported"]), json.dumps(github["blockers"])),
+                )
             return ticket_id
+
+
+# ── GitHub issue links ───────────────────────────────────────────────────────
+
+def _github_link(row: sqlite3.Row) -> dict[str, Any]:
+    link = dict(row)
+    link["imported"] = json.loads(link["imported"] or "{}")
+    link["blockers"] = json.loads(link["blockers"] or "[]")
+    return link
+
+
+def get_github_link(ticket_id: int) -> dict[str, Any] | None:
+    """The GitHub issue a ticket was imported from, or None."""
+    row = _connect().execute(
+        "SELECT * FROM github_issues WHERE ticket_id=?", (ticket_id,)
+    ).fetchone()
+    return _github_link(row) if row else None
+
+
+def list_github_links(project_key: str) -> list[dict[str, Any]]:
+    rows = _connect().execute(
+        "SELECT * FROM github_issues WHERE project_key=? ORDER BY number", (project_key,)
+    ).fetchall()
+    return [_github_link(r) for r in rows]
+
+
+def update_github_link(link_id: int, **fields: Any) -> None:
+    for column in ("imported", "blockers"):
+        if column in fields:
+            fields[column] = json.dumps(fields[column])
+    with _lock:
+        with _connect() as con:
+            set_clause = ", ".join(f"{k}=?" for k in fields)
+            con.execute(f"UPDATE github_issues SET {set_clause} WHERE id=?",
+                        [*fields.values(), link_id])
 
 
 # ── Ticket lifecycle storage ─────────────────────────────────────────────────
@@ -2083,9 +2174,12 @@ def list_backlog_items(status: str = None, project_path: str = None,
             return [dict(r) for r in rows]
 
 
-def update_backlog_item(item_id: int, **fields: Any) -> None:
+def update_backlog_item(item_id: int, *, only_status: str = "",
+                        **fields: Any) -> bool:
+    """Write fields of a ticket. With ``only_status``, only while the ticket is
+    still in that status; False when nothing was written."""
     if not fields:
-        return
+        return False
     from .tickets import (
         fallback_name,
         fallback_summary,
@@ -2115,7 +2209,12 @@ def update_backlog_item(item_id: int, **fields: Any) -> None:
                     if emptied or follows:
                         fields[column] = fallback(title, description)
             set_clause = ", ".join(f"{k}=?" for k in fields)
-            con.execute(f"UPDATE backlog_items SET {set_clause} WHERE id=?", [*fields.values(), item_id])
+            sql = f"UPDATE backlog_items SET {set_clause} WHERE id=?"
+            params = [*fields.values(), item_id]
+            if only_status:
+                sql += " AND status=?"
+                params.append(only_status)
+            return con.execute(sql, params).rowcount > 0
 
 
 def delete_backlog_item(item_id: int) -> None:
@@ -2392,6 +2491,8 @@ def update_project(project_id: int, **fields: Any) -> None:
         return
     if "tech_stack" in fields and isinstance(fields["tech_stack"], list):
         fields["tech_stack"] = json.dumps(fields["tech_stack"])
+    if "shared" in fields and not fields["shared"]:
+        fields["github_sync"] = 0       # the import is for shared projects only
     con = _connect()
     set_clause = ", ".join(f"{k}=?" for k in fields)
     con.execute(f"UPDATE projects SET {set_clause} WHERE id=?", [*fields.values(), project_id])
