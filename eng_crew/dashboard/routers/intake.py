@@ -8,7 +8,7 @@ from typing import List, Optional
 import json
 import os
 
-from ... import models
+from ... import hooks, mcp_policy, models, tracker
 OLLAMA_SUMMARIZER_MODEL = os.environ.get("ENG_CREW_LOCAL_LLM_MODEL", "")
 
 _RUST_BRIDGE = Path(os.environ.get("ENG_CREW_OLLAMA_BRIDGE", "ollama_stream"))
@@ -140,7 +140,13 @@ async def collect_completion(prompt: str, model: str = INTAKE_MODEL) -> str:
     return outer.get("result", outer.get("content", "")) or ""
 
 
-async def _run_claude_streaming(prompt: str):
+def _claude_command(prompt: str, project_path: str = "") -> tuple[list[str], str | None]:
+    """The CLI call and the folder it runs in (None: the dashboard's own).
+
+    What is written for a shared project goes into a repository other people
+    read, so that call is held to the rule its builds are (eng_crew.hooks):
+    nothing from outside the project, no memory and no configured MCP server.
+    """
     cmd = [
         "claude", "-p", prompt,
         "--allowedTools", "none",
@@ -149,9 +155,17 @@ async def _run_claude_streaming(prompt: str):
         "--effort", INTAKE_EFFORT,
         "--max-turns", "1",
     ]
+    if not (project_path and tracker.is_shared_project(project_path)):
+        return cmd, None
+    cmd += [*mcp_policy.cli_args(spec=""), *hooks.cli_args(project_path)]
+    return cmd, project_path
+
+async def _run_claude_streaming(prompt: str, project_path: str = ""):
+    cmd, cwd = _claude_command(prompt, project_path)
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
+            cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -270,7 +284,7 @@ async def api_intake_generate_claude_md(payload: GenerateClaudeMdPayload):
 
     prompt = "\n".join(parts)
     return StreamingResponse(
-        _run_claude_streaming(prompt),
+        _run_claude_streaming(prompt, payload.project_path),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -354,7 +368,7 @@ async def api_intake_generate_architecture(payload: GenerateArchitecturePayload)
     generator = (
         _run_ollama_streaming(arch_model, prompt)
         if arch_model
-        else _run_claude_streaming(prompt)
+        else _run_claude_streaming(prompt, payload.project_path or "")
     )
     return StreamingResponse(
         generator,

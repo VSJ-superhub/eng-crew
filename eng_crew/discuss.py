@@ -18,7 +18,7 @@ import re
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from . import models
 from .providers import call_llm
@@ -197,6 +197,26 @@ def trim_history(history: list[dict], max_turns: int = MAX_HISTORY_TURNS) -> lis
     if not history:
         return []
     return list(history[-max_turns:])
+
+
+def visible_history(
+    history: list[dict[str, Any]], project_path: str = ""
+) -> list[dict[str, Any]]:
+    """The turns a question about ``project_path`` may be answered from.
+
+    One channel talks about many projects. Each turn names its project
+    (``project``), so a shared project's question sees only its own turns and no
+    other question sees a shared project's.
+    """
+    from . import tracker
+
+    if not tracker.has_shared_projects():
+        return list(history)
+    if tracker.is_shared_project(project_path):
+        key = tracker.project_path_key(project_path)
+        return [t for t in history
+                if tracker.project_path_key(t.get("project")) == key]
+    return [t for t in history if not tracker.is_shared_project(t.get("project"))]
 
 
 def _build_prompt(

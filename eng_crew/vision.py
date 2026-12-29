@@ -19,7 +19,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import models
+from . import models, tracker
 from .config import DATA_DIR
 from .providers import call_llm
 
@@ -104,7 +104,9 @@ def remember(project_path: str, history: list[dict], project_name: str = "") -> 
         # Local file is the Manager's fast working memory; also mirror the
         # distilled snapshot into the yourmemory palace as the canonical,
         # cross-project system of record. Best-effort, off the critical path.
-        sync_to_palace(project_path, project_name, updated)
+        # A shared project's vision stays with that project.
+        if not tracker.is_shared_project(project_path):
+            sync_to_palace(project_path, project_name, updated)
         return updated
     return get_vision(project_path)
 

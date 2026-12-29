@@ -93,6 +93,8 @@ class ProjectUpdate(BaseModel):
     test_command: Optional[str] = None
     description: Optional[str] = None
     active: Optional[int] = None
+    # Other people work on the repository too (tracker.is_shared_project).
+    shared: bool | None = None
 
 class PlanGoalPayload(BaseModel):
     goal: str
@@ -751,7 +753,7 @@ async def api_update_architecture(project_id: int):
     from .intake import _run_claude_streaming
     async def _stream_and_save():
         chunks = []
-        async for chunk in _run_claude_streaming(prompt):
+        async for chunk in _run_claude_streaming(prompt, project_path):
             yield chunk
             try:
                 data = json.loads(chunk[len("data: "):].strip())

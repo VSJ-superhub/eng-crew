@@ -321,7 +321,8 @@ def lessons_for(project_path: str, task: str = "", limit: int = MAX_LESSONS) -> 
     retro that names the files you are about to touch beats an older one that
     does not. Retros from other projects are eligible but rank below this
     project's, because :func:`eng_crew.tracker.get_memories` already returns
-    them that way and the order is preserved for equal scores.
+    them that way and the order is preserved for equal scores. It also keeps a
+    shared project and the others apart.
     """
     pool = [m for m in tracker.get_memories(
         project_path or None, limit_project=LESSON_POOL, limit_global=LESSON_POOL // 4,

@@ -285,6 +285,24 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   feeds the relevant past retros (ranked by overlap with the task, this
   project's first) into the builder's prompt, so the lessons are read by the
   agent that could act on them rather than sitting in a table.
+- A person can mark a project as **shared** (`projects.shared`, off by default):
+  other people work on its repository too, so it exchanges nothing with that
+  person's other projects. `eng-crew shared <path> on|off` and the switch on the
+  dashboard's project page (`PUT /api/projects/<id>`) set it. The lessons rule is
+  in `tracker.get_memories`, the one read of the store: a shared project gets its
+  own memories only, and its memories are in no other answer, a read with no
+  project path included. A folder inside a shared project counts as shared, a
+  removed shared project stays shared (`app_state`), and a tracker that cannot
+  be read counts as shared. Sessions follow `hooks.isolation`: a shared
+  project's session (a run worktree included) excludes `CLAUDE.md` files outside
+  its checkout (`claudeMdExcludes`), turns auto memory off and gets no
+  `ENG_CREW_AGENT_MCP_SERVERS`; while any project is shared, a session with no
+  project folder (no `cwd`, or sandboxed) loads no `CLAUDE.md` at all. The
+  vision note is not mirrored to yourmemory, Discord chat history and the
+  Ideate page do not carry a conversation across a shared project, and the
+  dashboard's architecture writer is held to the same rule. A new source of
+  cross-project prompt context must follow it. With no project shared,
+  everything behaves as before. Tests: `tests/test_shared_projects.py`.
 - Dispatching a free-text task (`run_task`, the MCP tool) files a **ticket** and
   builds that (`eng_crew/dispatch.py`), so the build gets the independent review,
   the spending cap and the retro a ticket's build gets. Acceptance criteria come

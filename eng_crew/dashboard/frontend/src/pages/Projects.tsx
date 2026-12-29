@@ -112,7 +112,14 @@ export default function Projects() {
               onClick={() => navigate('/projects/' + p.id + '/tasks', { state: { tab: 'plan' } })}
               className='bg-[#161927] rounded-xl p-5 border border-white/5 cursor-pointer hover:border-violet-500/40 transition-colors'
             >
-              <h2 className='text-base font-semibold text-white mb-1'>{p.name}</h2>
+              <div className='flex items-center gap-2 mb-1'>
+                <h2 className='text-base font-semibold text-white min-w-0 truncate'>{p.name}</h2>
+                {!!p.shared && (
+                  <span className='shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-medium text-sky-300'>
+                    Shared
+                  </span>
+                )}
+              </div>
               <p className='text-xs text-gray-500 font-mono truncate mb-3'>{p.project_path}</p>
               {s && s.total_runs > 0 && (
                 <div className='flex items-center gap-3 text-xs text-gray-500 border-t border-white/5 pt-3'>

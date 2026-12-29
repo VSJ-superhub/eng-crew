@@ -32,6 +32,7 @@ export default function Ideate() {
   const [filing, setFiling] = useState(false);
   const [tickets, setTickets] = useState<FiledTicket[]>([]);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -57,6 +58,7 @@ export default function Ideate() {
       role: m.role === 'user' ? 'user' : 'assistant',
       content: m.content,
     }));
+    setNotice('');
     setMessages(prev => [...prev, { role: 'user', content: text }]);
     setInput('');
     setThinking(true);
@@ -151,6 +153,18 @@ export default function Ideate() {
     setMessages([]); setProposal(null); setTickets([]); setError(''); setInput('');
   };
 
+  // A shared project's conversation is its own: the manager is sent the whole
+  // history, so it must not carry over to or from another project.
+  const anyShared = projects.some(p => !!p.shared);
+  const selectProject = (next: string) => {
+    const shared = selectedProject?.shared
+      || projects.find(p => p.id.toString() === next)?.shared;
+    const startedAgain = !!shared && messages.length > 0;
+    if (startedAgain) reset();
+    setNotice(startedAgain ? 'Started a new conversation. A shared project keeps its own.' : '');
+    setSelectedProjectId(next);
+  };
+
   return (
     <div className='max-w-2xl mx-auto flex flex-col h-full'>
       <div className='flex items-center justify-between mb-3'>
@@ -166,12 +180,16 @@ export default function Ideate() {
       <div className='mb-3'>
         <select
           value={selectedProjectId}
-          onChange={e => setSelectedProjectId(e.target.value)}
-          className='w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2.5 text-sm text-gray-200 focus:outline-none focus:border-violet-500'
+          onChange={e => selectProject(e.target.value)}
+          // A reply still on its way would land in the next project's conversation.
+          disabled={thinking && anyShared}
+          aria-label='Project'
+          className='w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2.5 text-sm text-gray-200 focus:outline-none focus:border-violet-500 disabled:opacity-40'
         >
           <option value=''>Select a project…</option>
           {projects.map(p => <option key={p.id} value={p.id.toString()}>{p.name}</option>)}
         </select>
+        {notice && <p role='status' className='mt-1.5 text-xs text-gray-400'>{notice}</p>}
       </div>
 
       {error && (
