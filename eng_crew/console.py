@@ -292,10 +292,14 @@ def preview(tool: str, tool_input: Json, cwd: str) -> Json:
             out["note"] = note
         out["fields"] = [
             {"label": _OWN_FIELD_LABELS.get(k, k.replace("_", " ").capitalize()),
-             "value": str(tool_input[k])}
+             "value": (json.dumps(tool_input[k], indent=2, default=str)
+                       if isinstance(tool_input[k], (list, dict)) else str(tool_input[k]))}
             for k in [*_OWN_FIELD_ORDER, *sorted(set(tool_input) - set(_OWN_FIELD_ORDER))]
             if tool_input.get(k) not in (None, "")
         ]
+        shown = _github_write(short, tool_input)
+        if shown:
+            out["fields"].append({"label": "Goes to GitHub", "value": shown})
         return out
     if name in _SHELL_TOOLS or (tool_input.get("command") and not tool_input.get("file_path")):
         out["command"] = str(tool_input.get("command") or "")
@@ -327,6 +331,20 @@ def preview(tool: str, tool_input: Json, cwd: str) -> Json:
         if tool_input.get(key):
             out[key] = str(tool_input[key])
     return out
+
+
+def _github_write(short: str, tool_input: Json) -> str:
+    """The stored list or change a GitHub write would send, for its card."""
+    if short not in ("publish_issues", "apply_issue_update"):
+        return ""
+    try:
+        from . import github_publish
+
+        if short == "publish_issues":
+            return github_publish.render_draft(int(tool_input["draft_id"]))
+        return github_publish.render_change(int(tool_input["change_id"]))
+    except Exception as exc:
+        return f"It could not be shown: {exc}"
 
 
 def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
@@ -361,6 +379,7 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
 #: eng-crew tools that only read: these may be always-allowed for a session.
 OWN_READ_ONLY_TOOLS = frozenset({
     "list_projects", "services_status", "list_tickets", "show_ticket", "show_roadmap",
+    "show_issue_draft",
 })
 
 #: What each eng-crew tool does, for the permission card: (action, note).
@@ -395,6 +414,23 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
         "On, the project's queue builds its next ready ticket whenever a slot frees, "
         "charged to that ticket's budget and the project's daily autopilot cap.",
     ),
+    "draft_issues": (
+        "Draft GitHub issues",
+        "One paid model call drafts the list, which is not counted in this Console "
+        "session's spend cap. Nothing is written to GitHub.",
+    ),
+    "show_issue_draft": ("Show an issue draft", "Read-only."),
+    "edit_issue_draft": ("Change an issue draft", "Nothing is written to GitHub."),
+    "publish_issues": (
+        "Create GitHub issues",
+        "This writes to GitHub, where the whole group sees it. Read the list first.",
+    ),
+    "preview_issue_update": (
+        "Prepare a change to a GitHub issue", "Nothing is written to GitHub."),
+    "apply_issue_update": (
+        "Change a GitHub issue",
+        "This writes to GitHub, where the whole group sees it. Read the change first.",
+    ),
     "list_projects": ("List the registered projects", "Read-only."),
     "services_status": ("Check which eng-crew services are running", "Read-only."),
     "list_tickets": ("List a project's tickets", "Read-only. The same view as Discord's /backlog."),
@@ -402,7 +438,9 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
     "show_roadmap": ("Show a project's roadmap", "Read-only. The same view as Discord's /roadmap."),
 }
 _OWN_FIELD_ORDER = ("name", "goal", "users", "tech_stack", "constraints", "task",
-                    "service", "run_id", "project_path", "state", "acceptance_criteria",
+                    "service", "run_id", "draft_id", "approval", "change_id", "number",
+                    "title", "body", "assignee", "blocked_by", "close_reason", "comment",
+                    "tasks", "project_path", "state", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
     "name": "Name", "goal": "Goal", "users": "Users", "tech_stack": "Tech stack",
@@ -410,6 +448,9 @@ _OWN_FIELD_LABELS = {
     "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
     "project_path": "Project", "state": "Autopilot",
     "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",
+    "draft_id": "Draft", "approval": "Approval code", "change_id": "Change",
+    "number": "Issue", "title": "Title", "body": "Text", "blocked_by": "Blocked by",
+    "close_reason": "Close as", "tasks": "Tasks",
 }
 
 #: The reason the agent reads when it asks the Console to stop the dashboard.
@@ -467,6 +508,7 @@ _WRAPPERS = frozenset({
 _SUBCOMMAND_TOOLS = frozenset({
     "git", "npm", "pnpm", "yarn", "cargo", "docker", "gh", "kubectl", "pip", "pip3",
     "uv", "poetry", "go", "dotnet", "make", "terraform", "helm", "conda", "brew",
+    "eng-crew",
 })
 #: Subcommands with a second level — a named script (`npm run test`) or an action
 #: (`gh pr view`, `docker compose up`): the rule names both levels. ``None`` means
@@ -484,6 +526,7 @@ _NEVER_SUBCOMMANDS = {
     "npm": {"exec", "x", "config"}, "pnpm": {"exec", "dlx", "config"},
     "yarn": {"exec", "dlx", "config"}, "uv": {"run", "tool"}, "poetry": {"run"},
     "conda": {"run"}, "go": {"run"}, "git": {"config", "filter-branch"},
+    "eng-crew": {"issues"},             # it writes to GitHub
 }
 #: Second-level actions that run a command they are handed.
 _NEVER_ACTIONS = {("git", "submodule"): {"foreach"}, ("git", "bisect"): {"run"}}
