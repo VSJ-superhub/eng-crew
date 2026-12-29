@@ -229,7 +229,11 @@ def test_off_by_default_and_a_project_with_it_off_never_pushes(
     assert status_of(ticket_id) == tickets.DONE
     with pytest.raises(pull_requests.Refused):
         pull_requests.open_pull_request(ticket_id, "ana")
-    assert pushes == [] and gh.calls == [] and bare_refs(db) == before
+    assert pushes == [] and gh.pulls == [] and bare_refs(db) == before
+    # The import is on, so its "in progress" label may be set. Nothing else is asked.
+    github_sync.wait_for_labels()
+    assert [c for c in gh.calls
+            if c[3] != "user" and not any("/labels" in part for part in c)] == []
 
 
 def test_the_switch_needs_the_github_sync_and_goes_off_with_it(db: Path) -> None:
