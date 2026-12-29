@@ -91,7 +91,7 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     holds a claim, so the move to in_progress is always made, and a ticket that
     is building by now refuses it.
     """
-    from . import basing, tickets, tracker, usage_limit
+    from . import basing, github_sync, tickets, tracker, usage_limit
 
     cfg = settings or load_settings()
     ticket = tracker.get_backlog_item(ticket_id)
@@ -103,6 +103,11 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
     # to find it in_progress, keep it there and race a second worktree beside
     # the first (#100794). Every surface launches this, so it is refused here.
     tickets.refuse_second_build(ticket_id)
+
+    # Ask GitHub what blocks an imported ticket now. A caller that holds the
+    # claim asked just before it took it.
+    if ticket["status"] != tickets.IN_PROGRESS:
+        github_sync.refresh_ticket(ticket_id)
 
     # Unfinished prerequisites next: that refusal is the lifecycle's, and
     # there is nothing to base on until they are done. Then the base itself —
@@ -283,7 +288,7 @@ class Resume:
 
 def resume_refusal(run_id: int, *, settings: Any = None) -> str:
     """Why this run cannot be resumed now, or "". Starts nothing."""
-    from . import basing, budget, tickets, tracker, usage_limit
+    from . import basing, budget, github_sync, tickets, tracker, usage_limit
 
     cfg = settings or load_settings()
     run = tracker.get_run_detail(run_id)
@@ -321,6 +326,7 @@ def resume_refusal(run_id: int, *, settings: Any = None) -> str:
 
     # What a build of the ticket would refuse, asked before anything changes.
     ticket_id = int(ticket["id"])
+    github_sync.refresh_ticket(ticket_id)
     unmet = tickets.unmet_prerequisites(ticket)
     if unmet:
         return (f"ticket {ticket_id} is blocked by "

@@ -274,7 +274,7 @@ def build_ticket(
     the same path the dashboard and the CLI take, under the same WIP limit and
     the same budget.
     """
-    from . import basing, budget, tickets, tracker
+    from . import basing, budget, github_sync, tickets, tracker
     from .config import load_settings
 
     cfg = settings or load_settings()
@@ -300,6 +300,7 @@ def build_ticket(
     # Prerequisites before anything else: a blocked ticket must stay exactly
     # where it is, so this is checked before the approval to `ready` as well as
     # before the claim (the lifecycle checks the claim itself).
+    github_sync.refresh_ticket(ticket_id)     # what blocks its issue, now
     unmet = tickets.unmet_prerequisites(ticket)
     if unmet:
         return Dispatch(

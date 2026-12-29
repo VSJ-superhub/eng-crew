@@ -303,6 +303,42 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   dashboard's architecture writer is held to the same rule. A new source of
   cross-project prompt context must follow it. With no project shared,
   everything behaves as before. Tests: `tests/test_shared_projects.py`.
+- A person's **assigned GitHub issues** become `backlog` tickets
+  (`eng_crew/github_sync.py`), in the projects where that person switches the
+  import on (`projects.github_sync`, off by default, shared projects only;
+  turning `shared` off turns it off). Off, a project makes no `gh` call and no
+  `git fetch`, and builds as before. The repository (host and `owner/repo`) is
+  read from the project's own `origin`, never assumed; `gh` authenticates, with
+  an optional account name per project (`projects.github_account`). No token is
+  stored or logged: an account's token comes from `gh auth token` for each sync
+  and lives only in a child process's environment, and every error is passed
+  through `github_sync.redact`. Only an open issue assigned to the signed-in
+  login, written by an `OWNER`, `MEMBER` or `COLLABORATOR`, is imported, because
+  its text becomes an agent prompt; HTML comments are dropped. One issue is one
+  ticket (`github_issues`, written with the ticket in one transaction, one sync
+  per project at a time). Criteria come from a `Done when` section, else the
+  checklist; with neither, a note on the ticket says so. Nothing approves a
+  ticket, and `github` is one of `tickets.ROBOTS`. An edited issue updates a
+  `backlog` ticket only, and only fields nobody changed by hand; an approved
+  ticket's text never changes, a note records the edit. A ticket whose issue is
+  closed, reassigned, gone or moved before its build starts is held from
+  autopilot, which reads the issue again before each start; a person can still
+  build it. GitHub's `blocked by` is met only when that issue is closed as
+  completed, even when a local ticket for it is done: it is part of
+  `tickets.unmet_prerequisites`, read from the last sync and refreshed before a
+  build (`github_sync.refresh_ticket`). A synced project fetches `origin` at
+  each sync and before each build, and new work starts from
+  `origin/<default branch>` (`basing.head_ref`, which stands in for HEAD in
+  basing, conflict resolution and the red phase's mainline), always in a
+  worktree, so the checkout is never switched. The dashboard's and the Discord
+  bot's periodic check imports every
+  `ENG_CREW_GITHUB_SYNC_INTERVAL_SECONDS` (300); `eng-crew sync <path>` imports
+  now; `eng-crew github-sync <path> on|off [--account NAME]` and the project
+  page set it. A `gh` or network failure is logged and fails no build.
+  Tests: `tests/test_github_import.py`.
+- A project can have its own **WIP limit** (`projects.wip_limit`,
+  `eng-crew wip-limit <path> N|default`, or the project page); NULL reads as
+  `ENG_CREW_WIP_LIMIT`.
 - Dispatching a free-text task (`run_task`, the MCP tool) files a **ticket** and
   builds that (`eng_crew/dispatch.py`), so the build gets the independent review,
   the spending cap and the retro a ticket's build gets. Acceptance criteria come

@@ -125,7 +125,8 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CF_ACCESS_AUD` | — (empty: Access sign-in off) | Audience (AUD) tag of the Access application in front of `/mcp` |
 | `ENG_CREW_CF_ACCESS_ALLOWED_EMAILS` | — (empty: admits nobody) | Comma-separated emails an Access JWT may carry to use `/mcp` |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
-| `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once |
+| `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once. A project can have its own limit: `eng-crew wip-limit` |
+| `ENG_CREW_GITHUB_SYNC_INTERVAL_SECONDS` | `300` | How often the periodic check imports [GitHub issues](#github-issues) |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
 | `ENG_CREW_AUTOPILOT_POLL_SECONDS` | `300` | How often autopilot's periodic check sweeps
 | `ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS` | `24` | Hours between two runs of the job that removes spent build worktrees (`0` = off). See [Build worktree cleanup](#build-worktree-cleanup) |
@@ -367,6 +368,80 @@ Limits:
   tools that show other projects. Each call asks you first.
 - eng-crew does not restrict which files an agent can read on your computer.
 
+### GitHub issues
+
+Turn this on to add the GitHub issues assigned to you to a project's backlog.
+It is for a repository that more than one person works on, each with their own
+eng-crew. It is off for every project until you turn it on.
+
+Before you start:
+
+1. Install the [GitHub CLI](https://cli.github.com/).
+2. Run `gh auth login`.
+3. Make sure that the `origin` remote of the project points to GitHub.
+4. Mark the project as shared: `eng-crew shared /path/to/project on`.
+
+Then:
+
+```bash
+eng-crew github-sync /path/to/project on                        # turn the import on
+eng-crew github-sync /path/to/project --account my-work-login   # only if you have more than one gh login
+eng-crew sync        /path/to/project                           # import now
+eng-crew github-sync /path/to/project off
+```
+
+The dashboard's project page has the same switch and account field. The
+dashboard and the Discord bot also import on a schedule
+(`ENG_CREW_GITHUB_SYNC_INTERVAL_SECONDS`).
+
+What becomes a ticket:
+
+- An open issue that is assigned to you.
+- The author of the issue is an owner, a member or a collaborator of the
+  repository. The issue text becomes an agent prompt, so eng-crew ignores all
+  other authors.
+- The ticket starts in `backlog`. eng-crew never approves it.
+- One issue makes one ticket. A second sync adds no copy.
+
+**Acceptance criteria** come from a `Done when` section of the issue. If there
+is none, they come from its checklist (`- [ ]`). If there is neither, the ticket
+says so, and you must add criteria before you approve it. eng-crew does not
+import text in HTML comments.
+
+**Edits.** A ticket in `backlog` follows an edit of its issue. It keeps a field
+that you changed in eng-crew. After you approve a ticket, its text does not
+change. The ticket history records that the issue changed.
+
+**Closed or reassigned.** If the issue closes or goes to a different person
+before the build starts, autopilot does not start the ticket. The hold stops
+when the issue is open and assigned to you again. You can still start the build
+yourself.
+
+**Blocked by.** A ticket waits for each issue that blocks its issue. It waits
+until that issue is closed as completed. An issue closed as "not planned" still
+blocks. This is how work on a different computer becomes visible.
+
+**Builds.** eng-crew runs `git fetch origin` at each sync and before each build.
+A build starts from the newest default branch on GitHub, in its own worktree.
+Your checkout, your branches and your uncommitted files do not change. Commits
+that you did not push are not part of the build.
+
+**Failures.** A GitHub or network failure goes to the log. It does not fail a
+build, and it does not stop a different project.
+
+eng-crew stores no GitHub token. With `--account`, it asks `gh` for the token of
+that account each time, and uses it for that command only. If you turn the
+shared switch off, the import also turns off.
+
+### A WIP limit for one project
+
+```bash
+eng-crew wip-limit /path/to/project 1         # this project only
+eng-crew wip-limit /path/to/project default   # use ENG_CREW_WIP_LIMIT again
+```
+
+The dashboard's project page has a **Change limit** control below the bar.
+
 ## Discord
 
 The bot is an optional surface for the same ticket queue, so a plan made at a
@@ -523,6 +598,9 @@ eng-crew triage   TICKET_ID                            Diagnose why a ticket fai
 eng-crew retry    TICKET_ID [--force] [--build]        Put a rejected ticket back in ready, after a check of why it failed
 eng-crew autopilot PATH [on|off] [--cap N] [--sweep]   Show or set whether the queue pulls its own next ticket
 eng-crew shared PATH [on|off]                          Show or set whether other people work on the repository too
+eng-crew github-sync PATH [on|off] [--account NAME]    Show or set the GitHub issue import of a shared project
+eng-crew sync     PATH                                 Import your assigned GitHub issues now
+eng-crew wip-limit PATH [N|default]                    Show or set a project's own WIP limit
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```
 

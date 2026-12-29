@@ -95,6 +95,12 @@ class ProjectUpdate(BaseModel):
     active: Optional[int] = None
     # Other people work on the repository too (tracker.is_shared_project).
     shared: bool | None = None
+    # The GitHub issue import (eng_crew/github_sync.py). The account is a `gh`
+    # login name, never a token.
+    github_sync: bool | None = None
+    github_account: str | None = None
+    # 0 goes back to ENG_CREW_WIP_LIMIT.
+    wip_limit: int | None = None
 
 class PlanGoalPayload(BaseModel):
     goal: str
@@ -556,8 +562,29 @@ async def api_projects_get(project_id: int):
 
 @router.put("/projects/{project_id}")
 async def api_projects_update(project_id: int, item: ProjectUpdate):
+    from ... import github_sync
+
     fields = {k: v for k, v in item.model_dump().items() if v is not None}
+    switch = fields.pop("github_sync", None)
+    account = fields.pop("github_account", None)
+    limit = fields.get("wip_limit")
+    if limit is not None and limit < 0:
+        return JSONResponse({"error": "a WIP limit is 1 or more"}, status_code=400)
+    if limit == 0:
+        fields["wip_limit"] = None
+    project = get_project(project_id)
+    if (switch is not None or account is not None):
+        if not project:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        # Checked before anything is written, so a refusal changes nothing.
+        try:
+            github_sync.check_settings(project["project_path"], on=switch,
+                                       account=account, shared=item.shared)
+        except github_sync.SyncRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
     update_project(project_id, **fields)
+    if project and (switch is not None or account is not None):
+        github_sync.configure(project["project_path"], on=switch, account=account)
     return JSONResponse({"ok": True})
 
 @router.delete("/projects/{project_id}")

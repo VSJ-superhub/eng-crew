@@ -150,7 +150,20 @@ def _as_ticket(ticket: dict | int) -> dict:
     return ticket or {}
 
 
-def _unmerged_branch(project_path: str, prerequisite_id: int) -> str | None:
+def head_ref(project_path: str, *, fetch: bool = True) -> str:
+    """What "HEAD" means for this project's new work.
+
+    The checkout's HEAD — except for a project that syncs with GitHub, where it
+    is the newest default branch on ``origin``, fetched first
+    (:func:`eng_crew.github_sync.base_ref`).
+    """
+    from . import github_sync
+
+    return github_sync.base_ref(project_path, refresh=fetch)
+
+
+def _unmerged_branch(project_path: str, prerequisite_id: int,
+                     head: str = "HEAD") -> str | None:
     """The branch holding a prerequisite's work, if HEAD does not have it yet.
 
     The last run of the ticket that left a branch is the one that counts: an
@@ -162,7 +175,7 @@ def _unmerged_branch(project_path: str, prerequisite_id: int) -> str | None:
         branch = (run.get("git_branch") or "").strip()
         if not branch or not git_skill.branch_exists(project_path, branch):
             continue
-        if git_skill.is_contained_in(project_path, branch, "HEAD"):
+        if git_skill.is_contained_in(project_path, branch, head):
             return None                 # already in HEAD: nothing to stack on
         return branch
     return None
@@ -184,17 +197,21 @@ def resolve_base(ticket: dict | int, *, explicit_base: str = "") -> Base:
     ticket_id = int(row.get("id") or 0)
     project_path = row.get("project_path") or ""
     prereqs = tickets.dependencies(row)
-    if not prereqs or not project_path or not git_skill.is_git_repo(project_path):
+    if not project_path:
         return Base()
+    head = head_ref(project_path)
+    if head == "HEAD":
+        start, described = None, "the project checkout's HEAD"
+    else:
+        start, described = head, f"{head} — the newest default branch on GitHub"
+    if not prereqs or not git_skill.is_git_repo(project_path):
+        return Base(start, described)
 
-    unmerged, refs = unmerged_prerequisites(row)
+    unmerged, refs = unmerged_prerequisites(row, head=head)
 
     if not unmerged:
         return Base(
-            None,
-            "the project checkout's HEAD — every prerequisite's work is already in it"
-            if prereqs else "the project checkout's HEAD",
-            prereqs,
+            start, f"{described} — every prerequisite's work is already in it", prereqs,
         )
 
     ids = [i for i, _ in unmerged]
@@ -204,21 +221,21 @@ def resolve_base(ticket: dict | int, *, explicit_base: str = "") -> Base:
     if stands_in:
         refs = [resolved]
 
-    if len(refs) == 1 and git_skill.is_contained_in(project_path, "HEAD", refs[0]):
+    if len(refs) == 1 and git_skill.is_contained_in(project_path, head, refs[0]):
         named = ", ".join(f"#{i}" for i in ids)
         if stands_in:
             return Base(resolved, f"{resolved} — the conflicts merging {named} "
                                   f"onto HEAD were resolved there", ids)
         return Base(
             refs[0],
-            f"{named}'s branch {refs[0]} — the work is done but not in HEAD yet"
+            f"{named}'s branch {refs[0]} — the work is done but not in {head} yet"
             if len(ids) == 1 else
-            f"{refs[0]} — it carries {named}, done but not in HEAD yet",
+            f"{refs[0]} — it carries {named}, done but not in {head} yet",
             ids,
         )
 
     branch = git_skill.make_branch_name(BASE_PREFIX, f"ticket-{ticket_id}")
-    failed, merged = git_skill.merge_branches(project_path, branch, refs)
+    failed, merged = git_skill.merge_branches(project_path, branch, refs, base=head)
     if failed:
         if stands_in:
             # HEAD moved on and no longer agrees with the resolution.
@@ -226,7 +243,7 @@ def resolve_base(ticket: dict | int, *, explicit_base: str = "") -> Base:
         failed_ids = [i for i, b in unmerged if b == failed]
         # The first branch merged onto HEAD alone, so a failure there can only
         # be with HEAD; a later one may still be, if it fails against HEAD too.
-        if not merged or git_skill.merges_cleanly(project_path, "HEAD", failed) is False:
+        if not merged or git_skill.merges_cleanly(project_path, head, failed) is False:
             raise ConflictingPrerequisites(ticket_id, failed_ids, failed, with_head=True)
         # Otherwise whoever merged cleanly before the failure is who it
         # conflicts with.
@@ -236,18 +253,20 @@ def resolve_base(ticket: dict | int, *, explicit_base: str = "") -> Base:
     named = ", ".join(f"#{i}" for i in ids)
     if stands_in:
         reason = (f"{branch} — the conflicts merging {named} were resolved on "
-                  f"{resolved}, and HEAD has moved on since, so it was merged onto it")
+                  f"{resolved}, and {head} has moved on since, so it was merged onto it")
     elif len(refs) == 1:
         reason = (f"{branch} — {named} {'is' if len(ids) == 1 else 'are'} done "
-                  f"but not in HEAD yet, and HEAD has moved on since, so "
+                  f"but not in {head} yet, and {head} has moved on since, so "
                   f"{refs[0]} was merged onto it")
     else:
-        reason = (f"{branch} — {named} are done but not in HEAD yet, so their "
+        reason = (f"{branch} — {named} are done but not in {head} yet, so their "
                   f"branches were merged onto it")
     return Base(branch, reason, ids)
 
 
-def unmerged_prerequisites(ticket: dict | int) -> tuple[list[tuple[int, str]], list[str]]:
+def unmerged_prerequisites(
+    ticket: dict | int, *, head: str = "HEAD",
+) -> tuple[list[tuple[int, str]], list[str]]:
     """A ticket's prerequisites whose work HEAD lacks, and the branches to merge.
 
     ``(unmerged, refs)``: each unmerged prerequisite with the branch holding its
@@ -263,7 +282,7 @@ def unmerged_prerequisites(ticket: dict | int) -> tuple[list[tuple[int, str]], l
     unmerged: list[tuple[int, str]] = []
     for prerequisite_id in tickets.dependencies(row):
         try:
-            branch = _unmerged_branch(project_path, prerequisite_id)
+            branch = _unmerged_branch(project_path, prerequisite_id, head)
         except Exception as exc:
             # Basing is an improvement on forking from HEAD, not a precondition
             # for building. An unreadable repo must not block the work.

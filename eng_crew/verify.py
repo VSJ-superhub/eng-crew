@@ -972,10 +972,13 @@ def _mainline_fallback(project_path: Path, base: str) -> tuple[str, str] | None:
     there is nothing to fall back to — no identifiable mainline, or a base
     the mainline already contains, which is an ordinary run.
     """
-    from . import git_skill
+    from . import git_skill, github_sync
 
     try:
-        mainline = git_skill.mainline_branch(project_path)
+        # A project synced with GitHub builds on origin's default branch, which
+        # the local one can be behind.
+        mainline = (github_sync.upstream_of(project_path)
+                    or git_skill.mainline_branch(project_path))
         if not mainline:
             log.info("red: no mainline branch found — nothing to fall back to")
             return None

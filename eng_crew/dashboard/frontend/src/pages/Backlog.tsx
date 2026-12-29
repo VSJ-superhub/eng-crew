@@ -7,6 +7,7 @@ import {
 import type { BacklogItem, Project, TicketStatus } from '../api/client';
 import ChangeStatus from '../components/ChangeStatus';
 import WaitingOnYou from '../components/WaitingOnYou';
+import { blockerName } from '../components/blockers';
 import { prose } from '../format';
 
 const TYPE_META: Record<string, { label: string; cls: string }> = {
@@ -195,11 +196,17 @@ export default function Backlog() {
                       <span className='font-mono text-xs font-normal text-[#94a3b8]'>#{item.id}</span>{' '}
                       {item.display_name || item.title}
                     </p>
-                    {(item.depends_on?.length ?? 0) > 0 && (
+                    {item.github?.hold && (
+                      <span className='px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/20 text-amber-300'
+                        title={'Autopilot does not start this ticket: ' + item.github.hold + '.'}>
+                        held from autopilot
+                      </span>
+                    )}
+                    {((item.depends_on?.length ?? 0) > 0 || item.blocked) && (
                       <span className={'px-1.5 py-0.5 rounded text-[10px] font-medium ' +
                         (item.blocked ? 'bg-amber-500/20 text-amber-300' : 'bg-white/5 text-gray-400')}>
                         {item.blocked
-                          ? 'blocked by ' + (item.unmet_prerequisites ?? []).map(p => '#' + p.id).join(', ')
+                          ? 'blocked by ' + (item.unmet_prerequisites ?? []).map(blockerName).join(', ')
                           : 'after ' + (item.depends_on ?? []).map(id => '#' + id).join(', ')}
                       </span>
                     )}
@@ -228,7 +235,7 @@ export default function Backlog() {
                   <button onClick={() => act(item.id, () => runTicket(item.id))}
                     disabled={busy === item.id || item.blocked}
                     title={item.blocked
-                      ? 'Blocked by ' + (item.unmet_prerequisites ?? []).map(p => '#' + p.id + ' (' + p.status + ')').join(', ')
+                      ? 'Blocked by ' + (item.unmet_prerequisites ?? []).map(p => blockerName(p) + ' (' + p.status + ')').join(', ')
                       : 'Build this ticket'}
                     className='text-xs px-3 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-40'>
                     {busy === item.id ? 'Queuing...' : 'Build'}

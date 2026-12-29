@@ -91,7 +91,7 @@ STATUS_LABELS: dict[str, str] = {
 ROBOTS: frozenset[str] = frozenset({
     "queue", "cleanup", "system", "migration", "planner", "manager",
     "architect", "builder", "reviewer", "qa", "budget", "retro",
-    "basing", "resolver", "triage", "autopilot",
+    "basing", "resolver", "triage", "autopilot", "github",
 })
 
 
@@ -260,8 +260,14 @@ def prerequisites(ticket: dict | int) -> list[dict]:
 
 
 def unmet_prerequisites(ticket: dict | int) -> list[dict]:
-    """The prerequisites that are not done or shipped yet."""
-    return [p for p in prerequisites(ticket) if p.get("status") not in MET]
+    """The prerequisites that are not done or shipped yet, and the GitHub issues
+    that block an imported ticket."""
+    from . import github_sync
+
+    if isinstance(ticket, int):
+        ticket = _tracker().get_backlog_item(ticket) or {}
+    local = [p for p in prerequisites(ticket) if p.get("status") not in MET]
+    return local + github_sync.unmet_blockers(ticket or {})
 
 
 def is_blocked(ticket: dict | int) -> bool:
@@ -272,7 +278,9 @@ def is_blocked(ticket: dict | int) -> bool:
 def describe_prerequisites(unmet: Iterable[dict]) -> str:
     """How a refusal names what is unfinished: "#3 (ready), #4 (in_progress)"."""
     return ", ".join(
-        f"#{p['id']} ({p.get('status') or BACKLOG})" for p in unmet
+        (f"GitHub issue {p['issue']}" if p.get("issue") else f"#{p['id']}")
+        + f" ({p.get('status') or BACKLOG})"
+        for p in unmet
     ) or "nothing"
 
 
@@ -281,7 +289,10 @@ def with_dependencies(ticket: dict) -> dict:
 
     For a display surface: the dashboard and the Discord views all want the
     same three fields, and none of them should be working the graph out itself.
+    ``github`` is the issue an imported ticket came from, else None.
     """
+    from . import github_sync
+
     unmet = unmet_prerequisites(ticket)
     return {
         **ticket,
@@ -290,6 +301,7 @@ def with_dependencies(ticket: dict) -> dict:
         "prerequisites": prerequisites(ticket),
         "unmet_prerequisites": unmet,
         "blocked": bool(unmet),
+        "github": github_sync.issue_info(ticket),
     }
 
 
@@ -683,7 +695,8 @@ def wip(project_path: str, settings: Any = None) -> dict:
     :func:`roadmap`, and the dashboard's queue endpoint), not here: this is
     also read while a build is being launched, which must not wait on git.
     """
-    limit = wip_limit(settings)
+    project = _tracker().get_project_by_path(project_path) if project_path else None
+    limit = int((project or {}).get("wip_limit") or wip_limit(settings))
     in_flight = _tracker().count_tickets_in_flight(project_path)
     return {
         "limit": limit,
@@ -691,6 +704,20 @@ def wip(project_path: str, settings: Any = None) -> dict:
         "slots": max(0, limit - in_flight),
         "statuses": list(IN_FLIGHT),
     }
+
+
+def set_wip_limit(project_path: str, limit: int | None) -> bool:
+    """Give a project a WIP limit of its own; None goes back to
+    ``ENG_CREW_WIP_LIMIT``. False when the folder cannot be registered."""
+    if limit is not None and limit < 1:
+        raise ValueError("a WIP limit is 1 or more")
+    tracker = _tracker()
+    project = tracker.get_project_by_path(tracker.normalize_project_path(project_path))
+    project_id = project["id"] if project else tracker.ensure_project(project_path)
+    if project_id is None:
+        return False
+    tracker.update_project(int(project_id), wip_limit=limit)
+    return True
 
 
 def queue(project_path: str, limit: int | None = None,

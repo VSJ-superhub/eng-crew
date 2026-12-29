@@ -171,7 +171,7 @@ def merge_branches(
     the worktree.
     """
     root = repo_root(project_path)
-    wt = create_worktree(root, branch, base=base, claim=True)
+    wt = create_worktree(root, branch, base=base, claim=True, no_track=base != "HEAD")
     merged: list[str] = []
     try:
         for ref in refs:
@@ -419,8 +419,11 @@ def create_worktree(
     worktree_dir: str | Path | None = None,
     base: str = "HEAD",
     claim: bool = False,
+    no_track: bool = False,
 ) -> Path:
     """Create a worktree on a new branch. Returns its path.
+
+    ``no_track`` keeps a branch made from a remote ref from tracking it.
 
     ``claim`` says the caller is going to work in it: no prune or cleanup, in
     any process, touches it until ``worktree_claims.release(path)``,
@@ -434,7 +437,8 @@ def create_worktree(
     if target.exists():
         raise GitError(f"worktree path already exists: {target}")
 
-    _add_worktree(root, target, ["-b", branch, str(target), base], claim=claim)
+    tracking = ["--no-track"] if no_track else []
+    _add_worktree(root, target, [*tracking, "-b", branch, str(target), base], claim=claim)
     return target
 
 

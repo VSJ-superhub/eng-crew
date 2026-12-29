@@ -66,13 +66,15 @@ export const TICKET_STATUSES: TicketStatus[] = ['backlog', 'ready', 'in_progress
 /** The triage model's reading of why a ticket failed (eng_crew/triage.py). */
 export type DiagnosisCategory = 'real_bug' | 'flaky_test' | 'environment' | 'unclear_criteria' | 'budget_exhausted' | 'merge_conflict' | 'unknown'
 export interface Diagnosis { category: DiagnosisCategory | string; summary: string; next_step: string; at?: string }
-export interface BacklogItem { id: number; title: string; name?: string; summary?: string; display_name?: string; details_open?: boolean; needs_approval?: boolean; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; approval_blocked?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null }
+export interface BacklogItem { id: number; title: string; name?: string; summary?: string; display_name?: string; details_open?: boolean; needs_approval?: boolean; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; approval_blocked?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null; github?: TicketIssue | null }
 
 /** One build of a ticket, as its "Technical details" section lists it. */
 export interface TicketRun { id: number; status: string; started_at: string | null; finished_at: string | null; cost_usd: number; models: string[] }
 export interface TicketTechnical { original_request: string; agent_prompt: string; runs: TicketRun[]; spent_usd: number }
 /** A ticket this one waits on, as the tracker reports it. */
-export interface TicketRef { id: number; title: string; status: string }
+export interface TicketRef { id: number; title: string; status: string; issue?: string; url?: string }
+/** The GitHub issue a ticket came from, and why autopilot holds it, if it does. */
+export interface TicketIssue { issue: string; url: string; hold: string }
 
 /** A ticket's spend authority and what it has spent against it. */
 export interface TicketBudget { ticket_id: number; budget_usd: number; spent_usd: number; remaining_usd: number; exhausted: boolean }
@@ -87,7 +89,7 @@ export interface RoadmapCard { id: number; title: string; status: TicketStatus |
 export interface Roadmap { project: Project; areas: string[]; groups: [string, RoadmapCard[]][]; cards: RoadmapCard[]; counts: Record<RoadmapState, number>; wip: Wip; total: number; overflow: number }
 export interface TicketQueue { project: Project; tickets: Ticket[]; ready: Ticket[]; blocked: Ticket[]; counts: Record<string, number>; wip: Wip }
 export interface ProjectStats { total_runs: number; completed: number; failed: number; running: number; total_cost_usd: number }
-export interface Project { id: number; name: string; project_path: string; claude_md_path: string; repo_url?: string; default_branch?: string; tech_stack?: string[]; test_command?: string; description?: string; active?: number; shared?: number | boolean; created_at?: string; stats?: ProjectStats }
+export interface Project { id: number; name: string; project_path: string; claude_md_path: string; repo_url?: string; default_branch?: string; tech_stack?: string[]; test_command?: string; description?: string; active?: number; shared?: number | boolean; github_sync?: number | boolean; github_account?: string; wip_limit?: number | null; created_at?: string; stats?: ProjectStats }
 export interface FsEntry { name: string; path: string }
 export interface FsBrowseResult { current: string; parent?: string; dirs: FsEntry[]; files?: (FsEntry & { steering: boolean })[] }
 export interface ProjectScanResult { name: string; tech_stack: string[]; claude_md_path: string; has_claude_md: boolean; test_command: string; is_git_repo: boolean; default_branch: string }

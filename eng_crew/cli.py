@@ -246,6 +246,14 @@ def show(
     summary = tickets.display_summary(found)
     if summary:
         say(summary)
+    linked = tickets.with_dependencies(found)
+    if linked["github"]:
+        say(f"GitHub issue {linked['github']['issue']}: {linked['github']['url']}")
+        if linked["github"]["hold"]:
+            say(f"Held from autopilot: {linked['github']['hold']}", "yellow")
+    if linked["unmet_prerequisites"]:
+        say("Blocked by "
+            f"{tickets.describe_prerequisites(linked['unmet_prerequisites'])}", "yellow")
     say("")
     criteria = tickets.criteria_of(found)
     say(f"{tickets.CRITERIA_HEADING}\n{criteria}" if criteria
@@ -771,6 +779,109 @@ def shared_switch(
             f"{escape(project_path.name)} is [yellow]not shared[/] — it exchanges "
             "lessons with your other projects that are not shared"
         )
+
+
+def _registered(project_path: Path) -> str:
+    """The path of a project the tracker knows, registering it if need be."""
+    from eng_crew import tracker
+
+    path = str(project_path)
+    if not tracker.get_project_by_path(path):
+        tracker.ensure_project(path)
+    return path
+
+
+@app.command("github-sync")
+def github_sync_switch(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    switch: str = typer.Argument("", help="on | off. Omit to show the project's state."),
+    account: str | None = typer.Option(
+        None, "--account",
+        help="The gh account for this project, if you have more than one. "
+             "The login name, never a token. \"\" goes back to the active account.",
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show or set whether your assigned GitHub issues become backlog tickets.
+
+    Only for a project marked shared (`eng-crew shared <path> on`). Off for
+    every project until you turn it on.
+    """
+    load_settings(env_file)
+    from eng_crew import github_sync, tracker
+
+    path = _registered(project_path)
+    wanted = (switch or "").strip().lower()
+    if wanted and wanted not in ("on", "off"):
+        console.print(f"[red]{escape(repr(switch))} is not 'on' or 'off'[/red]")
+        raise typer.Exit(1)
+    try:
+        if wanted or account is not None:
+            github_sync.configure(path, on=(wanted == "on") if wanted else None,
+                                  account=account)
+    except github_sync.SyncRefused as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        raise typer.Exit(1) from None
+
+    used = (tracker.get_project_by_path(path) or {}).get("github_account")
+    who = f"the gh account {used}" if used else "the active gh account"
+    if github_sync.enabled(path):
+        console.print(f"GitHub import is [green]on[/] for {escape(project_path.name)}, "
+                      f"with {escape(who)}", soft_wrap=True)
+    else:
+        console.print(f"GitHub import is [yellow]off[/] for {escape(project_path.name)}")
+
+
+@app.command()
+def sync(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Import your assigned GitHub issues now, and fetch origin. Builds nothing."""
+    load_settings(env_file)
+    from eng_crew import github_sync
+
+    result = github_sync.sync_project(str(project_path))
+    console.print(result.detail, markup=False, soft_wrap=True)
+    if not result.ok:
+        raise typer.Exit(1)
+    for ticket_id in result.imported:
+        _say_ticket(ticket_id)
+
+
+@app.command("wip-limit")
+def wip_limit(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    limit: str = typer.Argument(
+        "", help="A number, or 'default' for ENG_CREW_WIP_LIMIT. Omit to show it."
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show or set how many tickets one project may have in flight."""
+    cfg = load_settings(env_file)
+    from eng_crew import tickets
+
+    path = str(project_path)
+    wanted = limit.strip().lower()
+    if wanted:
+        try:
+            value = None if wanted == "default" else int(wanted)
+            saved = tickets.set_wip_limit(path, value)
+        except ValueError:
+            console.print("[red]give a number that is 1 or more, or 'default'[/red]")
+            raise typer.Exit(1) from None
+        if not saved:
+            console.print(f"[red]could not register {escape(path)}[/red]")
+            raise typer.Exit(1)
+    state = tickets.wip(path, cfg)
+    console.print(f"WIP limit for {escape(project_path.name)}: {state['limit']} "
+                  f"({state['in_flight']} in flight)", soft_wrap=True)
 
 
 @app.command()

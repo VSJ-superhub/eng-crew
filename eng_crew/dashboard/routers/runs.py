@@ -239,7 +239,7 @@ def launch_ticket_run(ticket_id: int, *, actor: str = "user",
     subprocess then runs `eng-crew ticket <id>`, which builds the ticket's own
     text and links its run back to the ticket.
     """
-    from ... import basing
+    from ... import basing, github_sync
 
     ticket = get_backlog_item(ticket_id)
     if not ticket:
@@ -250,6 +250,8 @@ def launch_ticket_run(ticket_id: int, *, actor: str = "user",
         return False, str(exc)
     if get_active_runs_for_project(ticket["project_path"]):
         return False, "Already running for this project"
+
+    github_sync.refresh_ticket(ticket_id)     # what blocks its issue, now
 
     # The ticket's prerequisites may be done on branches nobody has merged; the
     # build starts from them (eng_crew.basing). If they do not combine it cannot

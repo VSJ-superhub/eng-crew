@@ -3,10 +3,12 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ApiError, approveTicket, createProjectPlan, getProjectPlan, getRoadmap, getTicketQueue, getTicketEvents,
   diagnoseTicket, moveTicket, planFromClaudeMd, resolveConflicts, reviewTicket, runQueue, runTicket, setTicketArea,
-  setTicketBudget,
+  setTicketBudget, updateProject,
   ROADMAP_STATES,
 } from '../api/client';
 import ChangeStatus from '../components/ChangeStatus';
+import GitHubImport from '../components/GitHubImport';
+import { blockerName } from '../components/blockers';
 import SharedSwitch from '../components/SharedSwitch';
 import TechnicalDetails from '../components/TechnicalDetails';
 import WaitingOnYou from '../components/WaitingOnYou';
@@ -55,7 +57,17 @@ function errorText(e: unknown): string {
   return String(e)
 }
 
-function WipBar({ wip }: { wip: Wip }) {
+function wipProblem(value: string): string {
+  if (!value.trim()) return ''
+  return /^[1-9]\d*$/.test(value.trim()) ? '' : 'enter a whole number, 1 or more'
+}
+
+function WipBar({ wip, project, busy, onLimit }: {
+  wip: Wip
+  project: Project
+  busy: boolean
+  onLimit: (limit: number) => void
+}) {
   const pct = Math.min(100, (wip.in_flight / Math.max(1, wip.limit)) * 100)
   const over = wip.slots <= 0
   return (
@@ -77,6 +89,14 @@ function WipBar({ wip }: { wip: Wip }) {
           ? 'At the limit — finish something before starting more.'
           : `${counted(wip.slots, 'slot')} free. There are no sprints: pull from the queue when a slot opens.`}
       </p>
+      <div className='flex flex-wrap items-center gap-x-2'>
+        <InlineEdit label='Change limit' initial={String(project.wip_limit ?? '')} busy={busy}
+          placeholder='empty for default' validate={wipProblem}
+          onSave={value => onLimit(Number(value || 0))} />
+        <span className='mt-1.5 text-[11px] text-gray-400'>
+          {project.wip_limit ? 'This project has its own limit.' : 'Uses the default limit.'}
+        </span>
+      </div>
     </div>
   )
 }
@@ -237,14 +257,20 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
                 no acceptance criteria
               </span>
             )}
-            {prereqs.length > 0 && (
+            {ticket.github?.hold && (
+              <span className='text-[10px] text-amber-400'
+                title={'Autopilot does not start this ticket: ' + ticket.github.hold + '.'}>
+                held from autopilot
+              </span>
+            )}
+            {(prereqs.length > 0 || blocked) && (
               <span className={'text-[10px] ' + (blocked ? 'text-amber-400' : 'text-gray-600')}
                 title={blocked
                   ? 'This ticket waits on work that is not finished. A build is refused until it is.'
                   : 'Everything this ticket waited on is finished.'}>
                 {blocked
-                  ? 'blocked by ' + unmet.map(p => '#' + p.id).join(', ')
-                  : 'after ' + prereqs.map(p => '#' + p.id).join(', ')}
+                  ? 'blocked by ' + unmet.map(blockerName).join(', ')
+                  : 'after ' + prereqs.map(blockerName).join(', ')}
               </span>
             )}
             {overBudget && (
@@ -258,7 +284,7 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
         {ticket.status === 'ready' && (
           <button onClick={() => onRun(ticket.id)} disabled={busy || blocked}
             title={blocked
-              ? 'Blocked by ' + unmet.map(p => '#' + p.id + ' (' + p.status + ')').join(', ')
+              ? 'Blocked by ' + unmet.map(p => blockerName(p) + ' (' + p.status + ')').join(', ')
               : 'Build this ticket'}
             className='text-[11px] px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-40'>
             {busy ? '…' : 'Build'}
@@ -330,6 +356,19 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
         </div>
       )}
 
+      {ticket.github && (
+        <p className='mt-2 text-[11px] text-gray-400 break-words'>
+          GitHub issue{' '}
+          <a href={ticket.github.url} target='_blank' rel='noreferrer'
+            className='text-violet-300 underline underline-offset-2 hover:text-violet-200 active:text-violet-400 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+            {ticket.github.issue}
+          </a>
+          {ticket.github.hold && (
+            <span className='text-amber-400'> · Autopilot waits: {ticket.github.hold}.</span>
+          )}
+        </p>
+      )}
+
       {ticket.needs_approval && (
         <WaitingOnYou className='mt-2' busy={busy} label='Approve'
           reason='Read the summary and the checks. Approve the ticket if it is ready to build.'
@@ -355,12 +394,27 @@ function TicketCard({ ticket, busy, focus = false, error = '', onMove, onRun, on
             )}
           </div>
 
+          {unmet.some(u => u.issue) && (
+            <div>
+              <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>Blocked on GitHub</p>
+              {unmet.filter(u => u.issue).map(u => (
+                <p key={u.issue} className='text-xs text-amber-400 break-words'>
+                  <a href={u.url} target='_blank' rel='noreferrer'
+                    className='underline underline-offset-2 rounded hover:text-amber-300 active:text-amber-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-300'>
+                    {u.issue}
+                  </a>{' '}
+                  {u.title} — {u.status}
+                </p>
+              ))}
+            </div>
+          )}
+
           {prereqs.length > 0 && (
             <div>
               <p className='text-[10px] uppercase text-gray-500 font-bold mb-1'>Depends on</p>
               {prereqs.map(p => (
                 <p key={p.id} className={'text-xs ' +
-                  (unmet.some(u => u.id === p.id) ? 'text-amber-400' : 'text-gray-400')}>
+                  (unmet.some(u => !u.issue && u.id === p.id) ? 'text-amber-400' : 'text-gray-400')}>
                   #{p.id} {p.title} — {LANE_LABEL[p.status] ?? p.status}
                 </p>
               ))}
@@ -455,7 +509,7 @@ function RoadmapCardView({ card, busy, onArea }: {
       </div>
       {card.state === 'blocked' && (
         <p className='text-[11px] text-amber-400'>
-          waits on {card.unmet_prerequisites.map(p => '#' + p.id + ' (' + p.status + ')').join(', ')}
+          waits on {card.unmet_prerequisites.map(p => blockerName(p) + ' (' + p.status + ')').join(', ')}
         </p>
       )}
     </div>
@@ -599,6 +653,14 @@ export default function ProjectTasks() {
     await load()
   }
 
+  // 0 goes back to the default limit.
+  const handleLimit = async (limit: number) => {
+    setBusy(0); setError(''); setErrorTicket(null)
+    try { await updateProject(projectId, { wip_limit: limit }) }
+    catch (e) { setError(errorText(e)) }
+    finally { setBusy(null); await load() }
+  }
+
   const handleRunQueue = async () => {
     setError('')
     try {
@@ -653,6 +715,8 @@ export default function ProjectTasks() {
 
       <SharedSwitch key={project.id} project={project} onChanged={load} />
 
+      <GitHubImport key={'github-' + project.id} project={project} onChanged={load} />
+
       <div className='flex gap-1 border-b border-white/5'>
         {(['queue', 'roadmap'] as const).map(name => (
           <button key={name} onClick={() => setTab(name)}
@@ -665,7 +729,7 @@ export default function ProjectTasks() {
         ))}
       </div>
 
-      {wip && <WipBar wip={wip} />}
+      {wip && <WipBar wip={wip} project={project} busy={busy === 0} onLimit={handleLimit} />}
 
       {error && (
         <div className='p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-sm text-red-300'>
