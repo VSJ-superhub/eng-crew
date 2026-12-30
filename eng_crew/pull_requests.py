@@ -19,19 +19,18 @@ What it does and does not do:
     not on GitHub, and a change that holds a path of this computer, stop it.
     Commit messages that carry more than the ticket's name and the run line
     (the agent prompt, a path) are rewritten in what is pushed.
-  - A different person merges. The merged-work check (:mod:`eng_crew.shipping`)
+  - A different person merges, on GitHub or through
+    :mod:`eng_crew.shared_review`. The merged-work check (:mod:`eng_crew.shipping`)
     then ships the ticket.
   - A failure leaves the ticket ``done`` with a note saying why.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 import secrets
 import subprocess
-import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -390,7 +389,7 @@ def _body(ticket: dict[str, Any], run: dict[str, Any], closes: int | None,
         parts.append("## Also on this branch\n\n" + "\n".join(carried))
     footer = [
         "A different person than the author reviews and merges this pull request. "
-        "eng-crew never merges.",
+        "eng-crew does not merge it by itself.",
         # A squash merge keeps this line, and the merged-work check reads it.
         run_marker.commit_line(int(run["id"]), "verified",
                                str(run.get("commit_marker") or "")),
@@ -415,16 +414,7 @@ def _find(session: Any, branch: str) -> dict[str, Any] | None:
 
 
 def _create(session: Any, data: dict[str, str]) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory() as folder:
-        payload = Path(folder) / "pull.json"
-        payload.write_text(json.dumps(data), encoding="utf-8")
-        done = github_sync._gh(
-            ["api", "--hostname", session.repo.host, "--method", "POST",
-             "--input", str(payload), f"repos/{session.repo.name}/pulls"], session.env)
-    if done.returncode != 0:
-        raise github_sync.GitHubError(github_sync.redact(
-            (done.stderr or done.stdout or "gh failed").strip(), session.secrets)[:300])
-    return dict(json.loads(done.stdout))
+    return dict(session.send("POST", f"repos/{session.repo.name}/pulls", data))
 
 
 def _push(path: str, session: Any, sha: str, branch: str) -> None:

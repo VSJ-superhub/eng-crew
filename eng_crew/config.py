@@ -286,6 +286,10 @@ class Settings(BaseSettings):
     # on spending. Overridable per ticket (backlog_items.budget_usd).
     ticket_budget_usd: float = 20.0
 
+    # What one check of a shared pull request may spend on its reviewer call
+    # (eng_crew/shared_review.py).
+    pr_check_budget_usd: float = 1.0
+
     # --- General ---
     budget_usd: float = 5.0
     max_tokens: int = 8192

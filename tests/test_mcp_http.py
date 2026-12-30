@@ -40,6 +40,10 @@ EXPECTED_TOOLS = {
     "show_ticket",
     "show_roadmap",
     "set_autopilot",
+    "list_pull_requests",
+    "check_pull_request",
+    "merge_pull_request",
+    "request_pull_request_changes",
 }
 
 HEADERS = {

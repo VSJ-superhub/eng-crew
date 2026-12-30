@@ -300,6 +300,31 @@ def _command_reason(command: str, work_dir: str, main_project_path: str) -> str 
     return None
 
 
+def _gh_merge_reason(command: str) -> str | None:
+    """Why this `gh` command is refused in a shared project, or None.
+
+    A merge there is a person's act, through eng-crew's own checks
+    (:mod:`eng_crew.shared_review`), and so is an approval.
+    """
+    for segment in _SEGMENT_SPLIT.split(command):
+        words = [w.lower() for w in _tokens(segment)]
+        if not words or os.path.basename(words[0].replace("\\", "/")) not in ("gh", "gh.exe"):
+            continue
+        rest = words[1:]
+        merges = "pr" in rest and ("merge" in rest or (
+            "review" in rest and ("--approve" in rest or "-a" in rest)))
+        api = "api" in rest and any(
+            re.search(r"/merges?\b|mergepullrequest|enablepullrequestautomerge", w)
+            for w in rest)
+        if merges or api:
+            return (
+                "blocked by eng-crew: only a person can approve or merge a pull "
+                "request of a shared project. Ask the person to run `eng-crew "
+                "pr-check` and `eng-crew pr-merge`."
+            )
+    return None
+
+
 #: A character that continues a path name: `.eng-crew` is not `.eng-crew-x`.
 _NAME_CHAR = re.compile(r"[\w.\-]")
 
@@ -449,8 +474,12 @@ def guard_decision(
         return None
 
     if tool in _SHELL_TOOLS:
-        command = tool_input.get("command")
-        return _command_reason(str(command or ""), work_dir, main_project_path)
+        command = str(tool_input.get("command") or "")
+        if session.get("shared"):
+            reason = _gh_merge_reason(command)
+            if reason:
+                return reason
+        return _command_reason(command, work_dir, main_project_path)
 
     return None
 
@@ -548,6 +577,14 @@ def session_env(work_dir: str) -> dict[str, str]:
         print(f"[hooks] could not make the scratch data directory {scratch}: {exc}",
               file=sys.stderr)
     return {DATA_DIR_VAR: str(scratch), HOME_VAR: str(home)}
+
+
+def in_agent_session() -> bool:
+    """Whether this process runs inside an agent session or the verification
+    gate: each has a scratch data directory (:func:`session_env`). What only a
+    person may start (:mod:`eng_crew.shared_review`) is refused there."""
+    data_dir = os.environ.get(DATA_DIR_VAR) or ""
+    return bool(data_dir) and Path(data_dir).parent.name == SCRATCH_DIRNAME
 
 
 def live_data_paths() -> list[str]:
@@ -697,6 +734,7 @@ def settings_file(
     main_project_path: str | None = None,
     ticket: dict[str, str] | None = None,
     level: str = "",
+    shared: bool = False,
 ) -> Path:
     """Write the settings file a session is launched with; return its path."""
     session: dict[str, Any] = {
@@ -706,6 +744,8 @@ def settings_file(
         session["main_project_path"] = str(Path(main_project_path).expanduser().resolve())
     if ticket:
         session["ticket"] = ticket
+    if shared:
+        session["shared"] = True
     # What the guard keeps the session away from, and what it uses instead.
     session["live_data"] = live_data_paths()
     session["scratch_data_dir"] = str(scratch_data_dir(session["work_dir"]))
@@ -737,7 +777,7 @@ def cli_args(
     try:
         args += [SETTINGS_FLAG, str(settings_file(
             work_dir, main_project_path=main_project_path, ticket=ticket,
-            level=level))]
+            level=level, shared=level == ISOLATE_OUTSIDE))]
     except OSError as exc:
         if level:
             raise

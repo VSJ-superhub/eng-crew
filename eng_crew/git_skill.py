@@ -25,6 +25,8 @@ def _git(args: list[str], cwd: Path) -> str:
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        # Under the stdio MCP server, this process's stdin carries the protocol.
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         # Git emits UTF-8; the locale default on Windows is cp1252, which cannot
         # decode an em-dash and left stdout None — so most diffs read as nothing.
@@ -359,6 +361,7 @@ def rev_parse(project_path: str | Path, ref: str) -> str | None:
     result = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
         cwd=root, capture_output=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL,
     )
     sha = (result.stdout or "").strip()
     if result.returncode == 0 and sha:
@@ -615,7 +618,8 @@ def _rmtree(target: Path) -> None:
     shutil.rmtree(path, onerror=_writable)
 
 
-def pnpm_install(worktree: str | Path, *, timeout: int = 600) -> bool:
+def pnpm_install(worktree: str | Path, *, timeout: int = 600,
+                 env: dict[str, str] | None = None) -> bool:
     """A real ``pnpm install`` in a worktree, offline first. True on success.
 
     Offline uses only what pnpm's store already holds, which is everything the
@@ -632,8 +636,8 @@ def pnpm_install(worktree: str | Path, *, timeout: int = 600) -> bool:
             proc = subprocess.run(
                 [pnpm, "install", "--frozen-lockfile", mode],
                 cwd=str(worktree), capture_output=True, encoding="utf-8",
-                errors="replace", timeout=timeout,
-                env={**os.environ, "CI": "1"},   # never prompt
+                errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                env={**(os.environ if env is None else env), "CI": "1"},   # never prompt
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             log.warning("pnpm install %s in %s: %s", mode, worktree, exc)
@@ -665,13 +669,17 @@ def _link_candidates(worktree: Path, names: list[str], pnpm_workspace: bool) -> 
     return out
 
 
-def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[str]) -> list[str]:
+def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[str],
+                       *, env: dict[str, str] | None = None) -> list[str]:
     """Link build/dependency dirs from the main checkout into a worktree.
 
     A fresh worktree has no .venv or node_modules, so a project's tests cannot
     run there. Linking rather than copying keeps it cheap. Best-effort: a name
     that is missing, already present, or unlinkable is skipped, since a missing
     link degrades verification rather than breaking the run.
+
+    ``env`` is what an install step (pnpm) runs with, for a worktree whose
+    content must not see this process's environment.
 
     Returns the names actually linked.
     """
@@ -690,7 +698,7 @@ def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[
             # (ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH), and Turbopack will not
             # compile across one. pnpm installs from its content store by
             # hard-linking, so a real install costs seconds, not a download.
-            if pnpm_install(worktree):
+            if pnpm_install(worktree, env=env):
                 linked.append(name)
                 continue
             log.warning("pnpm install failed in %s — linking node_modules instead", worktree)
@@ -705,7 +713,7 @@ def link_into_worktree(main_root: str | Path, worktree: str | Path, names: list[
         if os.name == "nt":
             result = subprocess.run(
                 ["cmd", "/c", "mklink", "/J", str(dest), str(source)],
-                capture_output=True, text=True,
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
             )
             if result.returncode == 0:
                 linked.append(name)

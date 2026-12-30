@@ -361,6 +361,7 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
 #: eng-crew tools that only read: these may be always-allowed for a session.
 OWN_READ_ONLY_TOOLS = frozenset({
     "list_projects", "services_status", "list_tickets", "show_ticket", "show_roadmap",
+    "list_pull_requests",
 })
 
 #: What each eng-crew tool does, for the permission card: (action, note).
@@ -395,16 +396,34 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
         "On, the project's queue builds its next ready ticket whenever a slot frees, "
         "charged to that ticket's budget and the project's daily autopilot cap.",
     ),
+    "check_pull_request": (
+        "Check a pull request",
+        "This runs the tests of somebody else's pull request on this computer and "
+        "asks the reviewer about it. It is not full isolation. The review has its own "
+        "cost limit and does not count in this Console session's spend cap.",
+    ),
+    "merge_pull_request": (
+        "Approve and merge a pull request",
+        "This approves the pull request on GitHub and merges it into the default "
+        "branch. You cannot undo it here. Allow it only if you decided to merge.",
+    ),
+    "request_pull_request_changes": (
+        "Ask for changes on a pull request",
+        "This posts your reasons on GitHub as a review that asks for changes.",
+    ),
+    "list_pull_requests": ("List the pull requests that wait for you", "Read-only."),
     "list_projects": ("List the registered projects", "Read-only."),
     "services_status": ("Check which eng-crew services are running", "Read-only."),
     "list_tickets": ("List a project's tickets", "Read-only. The same view as Discord's /backlog."),
     "show_ticket": ("Show one ticket in full", "Read-only. The same view as Discord's /ticket."),
     "show_roadmap": ("Show a project's roadmap", "Read-only. The same view as Discord's /roadmap."),
 }
-_OWN_FIELD_ORDER = ("name", "goal", "users", "tech_stack", "constraints", "task",
+_OWN_FIELD_ORDER = ("number", "override_reason", "reasons",
+                    "name", "goal", "users", "tech_stack", "constraints", "task",
                     "service", "run_id", "project_path", "state", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
+    "number": "Pull request", "override_reason": "Override reason", "reasons": "Reasons",
     "name": "Name", "goal": "Goal", "users": "Users", "tech_stack": "Tech stack",
     "constraints": "Constraints",
     "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
@@ -489,6 +508,9 @@ _NEVER_SUBCOMMANDS = {
 _NEVER_ACTIONS = {("git", "submodule"): {"foreach"}, ("git", "bisect"): {"run"}}
 #: Arguments with which a program runs another command (`find . -exec …`).
 _EXEC_ARGS = {"find": {"-exec", "-execdir", "-ok", "-okdir"}}
+#: eng-crew's own commands that a person decides on, one call at a time.
+_OWN_PROGRAMS = frozenset({"eng-crew", "eng_crew"})
+_OWN_PERSON_COMMANDS = frozenset({"pr-check", "pr-merge", "pr-changes"})
 #: Shell grammar that is not a plain command; a part starting with one is not read.
 _KEYWORDS = frozenset({
     "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
@@ -653,6 +675,9 @@ def _part_rule(part: str) -> str | None:
                 or re.fullmatch(r"(?:python|pythonw|pypy|py)[\d.]*", name)):
             return None
     name = _program_name(program)
+    # Checking, merging and reviewing a pull request ask every time.
+    if name in _OWN_PROGRAMS and _OWN_PERSON_COMMANDS & set(words[1:]):
+        return None
     if _EXEC_ARGS.get(name, set()) & {w.lower() for w in words[1:]}:
         return None
     if name not in _SUBCOMMAND_TOOLS:
@@ -906,7 +931,8 @@ def _essential(name: str) -> bool:
     return name in _ESSENTIAL_ENV or name.startswith(_ESSENTIAL_PREFIXES)
 
 
-def session_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+def session_env(environ: dict[str, str] | None = None, *,
+                allowed: set[str] | None = None) -> dict[str, str]:
     """The environment a Console session's Claude process starts with.
 
     The dashboard's own environment, minus everything eng-crew's .env files
@@ -918,7 +944,7 @@ def session_env(environ: dict[str, str] | None = None) -> dict[str, str]:
     """
     source = dict(os.environ if environ is None else environ)
     from_env_files = {n for p in _eng_crew_env_files() for n in _env_names(p)}
-    allowed = env_allowlist()
+    allowed = env_allowlist() if allowed is None else allowed
     env = {}
     for name, value in source.items():
         key = name.upper()

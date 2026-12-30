@@ -443,6 +443,23 @@ class _Session:
         except ValueError:
             raise GitHubError("gh gave a reply that is not JSON") from None
 
+    def send(self, method: str, path: str, data: dict[str, Any]) -> Any:
+        """A call that writes. The body goes in a file, never on the command line."""
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "payload.json"
+            payload.write_text(json.dumps(data), encoding="utf-8")
+            done = _gh(["api", "--hostname", self.repo.host, "--method", method,
+                        "--input", str(payload), path], self.env)
+        if done.returncode != 0:
+            message = redact((done.stderr or done.stdout or "gh failed").strip(),
+                             self.secrets)[:300]
+            status = re.search(r"HTTP (\d{3})", message)
+            raise GitHubError(message, int(status.group(1)) if status else None)
+        try:
+            return json.loads(done.stdout or "null")
+        except ValueError:
+            raise GitHubError("gh gave a reply that is not JSON") from None
+
     def pages(self, path: str) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         joiner = "&" if "?" in path else "?"
