@@ -9,6 +9,8 @@ explicit, loud failure instead. A test that wants a model call stubs
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 
@@ -56,6 +58,17 @@ def worktree_cleanup_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS", "0")
     monkeypatch.setattr(config.settings, "worktree_cleanup_interval_hours", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def github_labels_settled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A ticket move labels its GitHub issue on a thread of its own. That thread
+    must finish while the test's database and fake `gh` are still in place:
+    asking for `monkeypatch` first means it is undone after this waits."""
+    yield
+    from eng_crew import github_sync
+
+    github_sync.wait_for_labels()
 
 
 @pytest.fixture(autouse=True)

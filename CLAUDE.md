@@ -336,6 +336,34 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   now; `eng-crew github-sync <path> on|off [--account NAME]` and the project
   page set it. A `gh` or network failure is logged and fails no build.
   Tests: `tests/test_github_import.py`.
+- A goal becomes **shared GitHub issues** (`eng_crew/github_publish.py`), for the
+  same projects, repository, `gh` account and redaction as the import. All the
+  rules are in that module; the CLI (`eng-crew issues …`), the MCP tools and the
+  user skill only ask. `draft` makes one model call with no tools
+  (`.claude/skills/draft-issues`), stores the list (`issue_drafts`, never a
+  ticket) and writes nothing. `publish` wants the approval code of the draft as
+  it is now (a hash of the repository and every field), refuses a robot actor,
+  and then creates the issues (blockers first), their assignees (only
+  `repos/…/assignees`) and `blocked by` relations. Each issue body ends with a
+  hidden `<!-- eng-crew:task … -->` marker, and a task is recorded as tried
+  before its request, so a repeat after a partial failure or a lost reply finds
+  what exists and creates only the rest. A change to one issue (text, assignee,
+  blocked by, close with a reason and comment) is stored with a fingerprint of
+  the issue as it was shown; `apply_update` refuses it if the issue differs.
+  `leaks` refuses, before anything is sent, text with a local path, an amount of
+  money, a token, a ticket's agent prompt, or another project's name, path or
+  ticket text; an update checks only the text it adds. The import reads the
+  body's `Done when` list and `**Area:**` line. An imported ticket whose build
+  started carries the label `in progress` (`github_sync.status_changed`, called
+  by `tickets.move` and `change_status`, on its own thread), removed when it goes
+  back to `backlog`/`ready` or is rejected; a failure is logged and the next sync
+  puts the label right. In the Console these tools, `show_issue_draft` apart,
+  and `eng-crew issues` shell commands offer only Allow once and Deny. The user
+  skill ships in `eng_crew/user_skills/` (apart from the prompt templates in
+  `.claude/skills`) and `eng-crew install-skills` (`eng_crew/skill_install.py`)
+  installs it, keeping any file the person changed. Builds get neither the tools
+  (no eng-crew MCP server) nor the skill (project settings only).
+  Tests: `tests/test_github_publish.py`.
 - A finished ticket gets one GitHub **pull request**
   (`eng_crew/pull_requests.py`) in the projects where a person switches it on
   (`projects.auto_pr`, off by default; `eng-crew auto-pr <path> on|off` and the

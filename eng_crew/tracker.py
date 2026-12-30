@@ -448,10 +448,28 @@ def _init_db() -> None:
                 -- Why autopilot holds the ticket, and what blocks the issue.
                 hold         TEXT NOT NULL DEFAULT '',
                 blockers     TEXT NOT NULL DEFAULT '[]',
+                -- 1 while eng-crew's "in progress" label is on the issue.
+                label_on     INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(project_key, host, repo, number)
             );
             CREATE INDEX IF NOT EXISTS idx_github_issues_ticket
                 ON github_issues(ticket_id);
+
+            -- A task list on its way to GitHub, and a change to one issue that
+            -- was shown to a person (eng_crew/github_publish.py). Neither is a
+            -- ticket: GitHub holds the only task list.
+            CREATE TABLE IF NOT EXISTS issue_drafts (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_key TEXT NOT NULL,
+                data        TEXT NOT NULL,
+                created_at  TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            );
+            CREATE TABLE IF NOT EXISTS issue_changes (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_key TEXT NOT NULL,
+                data        TEXT NOT NULL,
+                created_at  TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            );
 
             -- Facts about eng-crew as a whole rather than one project or run:
             -- the account-wide pause a Claude usage limit puts on autopilot
@@ -512,6 +530,10 @@ def _init_db() -> None:
             pp_cols = [r[1] for r in _mig.execute("PRAGMA table_info(project_plans)").fetchall()]
             if "review_result" not in pp_cols:
                 _alter(_mig, "ALTER TABLE project_plans ADD COLUMN review_result TEXT DEFAULT ''")
+            gh_cols = [r[1] for r in _mig.execute("PRAGMA table_info(github_issues)").fetchall()]
+            if "label_on" not in gh_cols:
+                _alter(_mig, "ALTER TABLE github_issues"
+                             " ADD COLUMN label_on INTEGER NOT NULL DEFAULT 0")
             if "preprocessor_details" not in se_cols:
                 _alter(_mig, "ALTER TABLE subtask_events ADD COLUMN preprocessor_details TEXT")
             if "business_summary" not in sp_cols:
@@ -1818,6 +1840,49 @@ def update_github_link(link_id: int, **fields: Any) -> None:
             set_clause = ", ".join(f"{k}=?" for k in fields)
             con.execute(f"UPDATE github_issues SET {set_clause} WHERE id=?",
                         [*fields.values(), link_id])
+
+
+# ── GitHub issue drafts and changes ──────────────────────────────────────────
+
+_ISSUE_RECORDS = ("issue_drafts", "issue_changes")
+
+
+def add_issue_record(table: str, project_key: str, data: dict[str, Any]) -> int:
+    assert table in _ISSUE_RECORDS
+    with _lock:
+        with _connect() as con:
+            cur = con.execute(f"INSERT INTO {table} (project_key, data) VALUES (?, ?)",
+                              (project_key, json.dumps(data)))
+            return int(cur.lastrowid or 0)
+
+
+def get_issue_record(table: str, record_id: int) -> dict[str, Any] | None:
+    assert table in _ISSUE_RECORDS
+    row = _connect().execute(f"SELECT * FROM {table} WHERE id=?", (record_id,)).fetchone()
+    if not row:
+        return None
+    return {**json.loads(row["data"]), "id": int(row["id"]),
+            "created_at": row["created_at"]}
+
+
+def save_issue_record(table: str, record: dict[str, Any]) -> None:
+    assert table in _ISSUE_RECORDS
+    data = {k: v for k, v in record.items() if k not in ("id", "created_at")}
+    with _lock:
+        with _connect() as con:
+            con.execute(f"UPDATE {table} SET data=? WHERE id=?",
+                        (json.dumps(data), record["id"]))
+
+
+def all_ticket_texts() -> list[dict[str, Any]]:
+    """The text of every ticket of every project, with the issue text it was
+    imported from, if any. For checking that an issue repeats none of it."""
+    rows = _connect().execute(
+        "SELECT b.project_path, b.title, b.description, b.acceptance_criteria,"
+        " b.name, b.summary, g.imported FROM backlog_items b"
+        " LEFT JOIN github_issues g ON g.ticket_id = b.id"
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 # ── Ticket lifecycle storage ─────────────────────────────────────────────────

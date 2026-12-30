@@ -433,6 +433,69 @@ eng-crew stores no GitHub token. With `--account`, it asks `gh` for the token of
 that account each time, and uses it for that command only. If you turn the
 shared switch off, the import also turns off.
 
+**In progress.** When the build of an imported ticket starts, eng-crew adds the
+label `in progress` to its issue. It removes the label when the ticket goes back
+to the queue or is rejected. A GitHub failure does not fail or delay the build.
+The next sync corrects the label.
+
+### Create and change shared issues
+
+For a shared project with the import on, eng-crew can also write the tasks of a
+group to GitHub. GitHub holds the only task list: a drafted task is not a local
+ticket. Each person's import then files the issues assigned to them.
+
+```bash
+eng-crew issues draft   /path/to/project "Let people export reports"
+eng-crew issues show    1                        # the whole list
+eng-crew issues show    1 --json > tasks.json    # edit this file, then:
+eng-crew issues edit    1 --file tasks.json
+eng-crew issues publish 1                        # shows the list and asks
+```
+
+- Each task has a title, a short description, a `Done when` checklist, an area,
+  a suggested assignee and the tasks that block it. One model call drafts them.
+  That call has no tools.
+- eng-crew writes nothing to GitHub until you approve the list as it is shown. A
+  changed list needs a new approval.
+- eng-crew creates the issues, the assignees and the GitHub `blocked by`
+  relations. It assigns only a person that GitHub says is assignable.
+- If it stops part way, publish the same draft again. It creates only the missing
+  issues. Each issue has a hidden comment that identifies its task.
+
+To change an issue:
+
+```bash
+eng-crew issues update /path/to/project 12                          # show the issue
+eng-crew issues update /path/to/project 12 --assignee bo --blocked-by 9,10
+eng-crew issues update /path/to/project 12 --close not_planned --comment "We do not need it."
+```
+
+eng-crew shows the change and asks before it writes. It refuses the change if the
+issue changed on GitHub after it was shown.
+
+**What an issue never holds.** eng-crew refuses text with a path on your
+computer, a cost or an amount of money, a token, the agent prompt of a ticket, or
+the name, path or ticket text of a different project of yours. Change the text
+and approve it again. These checks look for known shapes, so read the list
+before you approve it.
+
+### Ask Claude Code (the user skill)
+
+Install eng-crew's user skill for your own Claude Code sessions:
+
+```bash
+eng-crew install-skills
+```
+
+It goes to `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`). Run the command
+again after an upgrade. It updates a file that you did not change, and it keeps a
+file that you changed. Then ask Claude, for example, "create GitHub issues for
+this goal". The skill calls the MCP tools (`draft_issues`, `show_issue_draft`,
+`edit_issue_draft`, `publish_issues`, `preview_issue_update`,
+`apply_issue_update`) or the CLI. The rules are in eng-crew, not in the skill.
+Agents that build tickets get none of these tools. In the Console, a tool that
+writes to GitHub offers only **Allow once** and **Deny**.
+
 ### Pull requests for finished tickets
 
 eng-crew can open a GitHub pull request for each finished ticket. It is off for
@@ -653,6 +716,11 @@ eng-crew autopilot PATH [on|off] [--cap N] [--sweep]   Show or set whether the q
 eng-crew shared PATH [on|off]                          Show or set whether other people work on the repository too
 eng-crew github-sync PATH [on|off] [--account NAME]    Show or set the GitHub issue import of a shared project
 eng-crew sync     PATH                                 Import your assigned GitHub issues now
+eng-crew issues draft PATH "goal"                      Draft shared GitHub issues (writes nothing)
+eng-crew issues show|edit|publish DRAFT_ID             Show, change, or approve and create a draft
+eng-crew issues update PATH NUMBER [...]               Show a change to an issue, then write it
+eng-crew issues apply CHANGE_ID                        Write a change that you were shown
+eng-crew install-skills [--dir DIR]                    Install the user skills for Claude Code
 eng-crew auto-pr  PATH [on|off]                        Show or set automatic pull requests
 eng-crew pr       TICKET_ID                            Open or find a done ticket's pull request
 eng-crew wip-limit PATH [N|default]                    Show or set a project's own WIP limit
@@ -720,7 +788,8 @@ eng-crew refuses a resume, says why and starts nothing when:
 
 Claude Code launches eng-crew's tools (`run_task`, `new_project`,
 `list_projects`, `list_tickets`, `show_ticket`, `show_roadmap`, `resume_run`,
-`start_services`, `services_status`, `stop_services`) over stdio
+`start_services`, `services_status`, `stop_services`, `set_autopilot`, and the
+[shared issue tools](#create-and-change-shared-issues)) over stdio
 with `python -m eng_crew.mcp_server`. The dashboard also serves the same tools
 over streamable HTTP at `/mcp`, for a remote Claude connector.
 

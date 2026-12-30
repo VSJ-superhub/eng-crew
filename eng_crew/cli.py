@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import getpass
+import json
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
@@ -853,6 +857,178 @@ def sync(
         raise typer.Exit(1)
     for ticket_id in result.imported:
         _say_ticket(ticket_id)
+
+
+issues_app = typer.Typer(
+    help="Draft, create and change the GitHub issues of a shared project.",
+    no_args_is_help=True,
+)
+app.add_typer(issues_app, name="issues")
+
+
+@contextmanager
+def _issues(env_file: Path | None) -> Iterator[Any]:
+    """eng_crew.github_publish, with a refusal printed and a non-zero exit."""
+    load_settings(env_file)
+    from eng_crew import github_publish
+
+    try:
+        yield github_publish
+    except github_publish.PublishRefused as exc:
+        console.print(str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+
+
+def _say(text: str) -> None:
+    console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+
+def _current_user() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:
+        return "user"
+
+
+@issues_app.command("draft")
+def issues_draft(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    goal: str = typer.Argument(..., help="What the group wants to achieve."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Draft small tasks for a goal. Writes nothing to GitHub."""
+    with _issues(env_file) as publish:
+        _say(publish.render_draft(publish.draft(str(project_path), goal)["id"]))
+
+
+@issues_app.command("show")
+def issues_show(
+    draft_id: int = typer.Argument(..., help="The draft number."),
+    as_json: bool = typer.Option(False, "--json", help="The task list, to edit."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show a draft in full."""
+    with _issues(env_file) as publish:
+        if not as_json:
+            _say(publish.render_draft(draft_id))
+            return
+        fields = ("id", "title", "description", "done_when", "area", "assignee",
+                  "blocked_by")
+        typer.echo(json.dumps(
+            [{k: t[k] for k in fields} for t in publish.get_draft(draft_id)["tasks"]],
+            indent=2))
+
+
+@issues_app.command("edit")
+def issues_edit(
+    draft_id: int = typer.Argument(..., help="The draft number."),
+    tasks_file: Path = typer.Option(
+        ..., "--file", exists=True, dir_okay=False,
+        help="The whole new task list, as `eng-crew issues show <id> --json` prints it.",
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Replace a draft's task list from a JSON file."""
+    with _issues(env_file) as publish:
+        try:
+            tasks = json.loads(tasks_file.read_text(encoding="utf-8-sig"))
+            assert isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks)
+        except (ValueError, AssertionError):
+            raise publish.PublishRefused(
+                f"{tasks_file.name} is not a JSON list of tasks") from None
+        _say(publish.render_draft(publish.edit(draft_id, tasks)["id"]))
+
+
+@issues_app.command("publish")
+def issues_publish(
+    draft_id: int = typer.Argument(..., help="The draft number."),
+    approve: str | None = typer.Option(
+        None, "--approve", help="The approval code of the list you saw. Omit to be asked."
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show a draft and, when you approve it, create its GitHub issues."""
+    with _issues(env_file) as publish:
+        if approve is None:
+            shown = publish.get_draft(draft_id)
+            _say(publish.render_draft(draft_id))
+            if not typer.confirm("Create these issues on GitHub?", default=False):
+                _say("Nothing was sent.")
+                raise typer.Exit(1)
+            approve = publish.approval_code(shown)
+        done = publish.publish(draft_id, approve, _current_user())
+        _say(done.detail)
+        if not done.ok:
+            raise typer.Exit(1)
+
+
+@issues_app.command("update")
+def issues_update(
+    project_path: Path = typer.Argument(
+        ..., help="Path to the project root.", exists=True, file_okay=False, resolve_path=True
+    ),
+    number: int = typer.Argument(..., help="The issue number."),
+    title: str | None = typer.Option(None, "--title"),
+    body_file: Path | None = typer.Option(
+        None, "--body-file", exists=True, dir_okay=False, help="The whole new text."
+    ),
+    assignee: str | None = typer.Option(None, "--assignee", help='A login; "" unassigns.'),
+    blocked_by: str | None = typer.Option(
+        None, "--blocked-by", help='Every issue number that blocks it: "3,4"; "" for none.'
+    ),
+    close: str | None = typer.Option(None, "--close", help="completed | not_planned"),
+    comment: str | None = typer.Option(None, "--comment", help="Why, with --close."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Show a change to an issue and, when you approve it, write it.
+
+    With no option, only shows the issue.
+    """
+    with _issues(env_file) as publish:
+        from eng_crew import tickets
+
+        change = publish.plan_update(
+            str(project_path), number, title=title, assignee=assignee,
+            body=body_file.read_text(encoding="utf-8-sig") if body_file else None,
+            blocked_by=None if blocked_by is None else tickets.parse_dependencies(blocked_by),
+            close_reason=close, comment=comment,
+        )
+        _say(publish.render_change(change))
+        if change["id"] is None:
+            return
+        if not typer.confirm("Write this change to GitHub?", default=False):
+            _say("Nothing was sent.")
+            raise typer.Exit(1)
+        _say(publish.apply_update(change["id"], _current_user()))
+
+
+@issues_app.command("apply")
+def issues_apply(
+    change_id: int = typer.Argument(..., help="The change number you were shown."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Write a change that was shown to you."""
+    with _issues(env_file) as publish:
+        _say(publish.apply_update(change_id, _current_user()))
+
+
+@app.command("install-skills")
+def install_skills(
+    target: Path | None = typer.Option(
+        None, "--dir", help="Skills folder. Default: Claude Code's personal one."
+    ),
+) -> None:
+    """Install eng-crew's skills for your own Claude Code sessions.
+
+    A file you changed is kept as it is.
+    """
+    from eng_crew import skill_install
+
+    for path, outcome in skill_install.install(target):
+        note = " (you changed it — delete it to get the new one)" if outcome == "kept" else ""
+        console.print(f"{outcome}: {path}{note}", markup=False, highlight=False, soft_wrap=True)
 
 
 @app.command("auto-pr")

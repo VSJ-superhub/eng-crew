@@ -16,6 +16,9 @@ Tools:
   show_ticket(ticket_id)         — one ticket in full (Discord /ticket)
   show_roadmap(project_path)     — tickets by area, prerequisites first (/roadmap)
   set_autopilot(project_path, state) — turn a project's autopilot on/off (/autopilot)
+  draft_issues / show_issue_draft / edit_issue_draft / publish_issues
+                                 — a goal becomes GitHub issues a person approves
+  preview_issue_update / apply_issue_update — change one issue, shown first
 
 Design notes:
   - A dispatched task is a ticket (see eng_crew/dispatch.py), so its build gets
@@ -745,6 +748,120 @@ def set_autopilot(project_path: str, state: str) -> str:
         lines.append(f"  Paused by a Claude usage limit — it continues by itself at "
                      f"{now['paused_until_text']}.")
     return "\n".join(lines)
+
+
+# ── Shared GitHub issues ─────────────────────────────────────────────────────────
+# The rules are eng_crew.github_publish's: these tools only ask. Nothing reaches
+# GitHub except through publish_issues and apply_issue_update, and each of those
+# takes something a person was shown first.
+def _issues(action: Any) -> str:
+    from eng_crew import github_publish
+
+    try:
+        return str(action(github_publish))
+    except github_publish.PublishRefused as e:
+        return f"Refused: {e}"
+    except Exception as e:
+        return f"Error: {e}"
+
+
+@mcp.tool()
+def draft_issues(project_path: str, goal: str) -> str:
+    """
+    Draft small GitHub issues for a goal (one paid model call). Writes nothing to
+    GitHub and files no ticket. Only for a shared project with the GitHub import on.
+
+    Show the user the whole returned list. Do not call publish_issues until the
+    user approves that exact list.
+
+    Args:
+        project_path: Absolute path to the project root.
+        goal:         What the group wants to achieve.
+    """
+    return _issues(lambda p: p.render_draft(
+        p.draft(project_path, goal, actor=_MCP_ACTOR)["id"]))
+
+
+@mcp.tool()
+def show_issue_draft(draft_id: int) -> str:
+    """
+    Show a stored issue draft in full, with its approval code. Read-only.
+
+    Args:
+        draft_id: The draft number from draft_issues.
+    """
+    return _issues(lambda p: p.render_draft(int(draft_id)))
+
+
+@mcp.tool()
+def edit_issue_draft(draft_id: int, tasks: list[dict[str, Any]]) -> str:
+    """
+    Change an issue draft before it is approved. Writes nothing to GitHub.
+
+    Args:
+        draft_id: The draft number.
+        tasks:    The whole new list. An entry with the "id" of a task keeps the
+                  fields it does not give; an entry with no "id" is a new task; a
+                  task not listed is removed. Fields: title, description,
+                  done_when (list), area, assignee, blocked_by (list of task ids).
+    """
+    return _issues(lambda p: p.render_draft(p.edit(int(draft_id), tasks)["id"]))
+
+
+@mcp.tool()
+def publish_issues(draft_id: int, approval: str) -> str:
+    """
+    Create the GitHub issues of a draft the user approved, with their assignees
+    and "blocked by" relations. Call it only after the user saw the whole list
+    and said yes. Repeating it after a failure creates only the missing issues.
+
+    Args:
+        draft_id: The draft number.
+        approval: The approval code shown with the list the user approved.
+    """
+    def run(p: Any) -> str:
+        done = p.publish(int(draft_id), approval, _MCP_ACTOR)
+        return done.detail if done.ok else f"Not finished: {done.detail}"
+
+    return _issues(run)
+
+
+@mcp.tool()
+def preview_issue_update(project_path: str, number: int, title: str | None = None,
+                         body: str | None = None, assignee: str | None = None,
+                         blocked_by: list[int] | None = None,
+                         close_reason: str | None = None,
+                         comment: str | None = None) -> str:
+    """
+    Show what a change to an existing GitHub issue would do. Writes nothing to
+    GitHub. With no change, shows the issue as it is. Show the user the result and
+    get a yes before apply_issue_update.
+
+    Args:
+        project_path: Absolute path to the project root.
+        number:       The issue number.
+        title:        New title.
+        body:         The whole new text. Keep its "Done when" list.
+        assignee:     New assignee's login; "" unassigns.
+        blocked_by:   The whole new list of issue numbers that block it.
+        close_reason: "completed" or "not_planned" to close the issue.
+        comment:      A comment that says why, posted with a close.
+    """
+    return _issues(lambda p: p.render_change(p.plan_update(
+        project_path, number, title=title, body=body, assignee=assignee,
+        blocked_by=blocked_by, close_reason=close_reason, comment=comment)))
+
+
+@mcp.tool()
+def apply_issue_update(change_id: int) -> str:
+    """
+    Write a change that preview_issue_update showed and the user approved.
+    Refused if the issue changed on GitHub since it was shown.
+
+    Args:
+        change_id: The change number from preview_issue_update.
+    """
+    return _issues(lambda p: p.apply_update(int(change_id), _MCP_ACTOR))
 
 
 @mcp.tool()
