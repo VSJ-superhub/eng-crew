@@ -26,7 +26,10 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   database — so projects are read from a temporary copy, and the pure GitHub
   helpers it shares with the import are in `eng_crew/github_remote.py`. With no
   path it checks each shared project; a private project that is not named is
-  not looked at. A new setup requirement belongs in it. Tests:
+  not looked at. A new setup requirement belongs in it. The settings are read
+  when `eng_crew.config` is imported, so a wrong value in `.env` stops every
+  command: `config.InvalidSettings` names the setting, its file and the fix, but
+  never the value, and `cli.py` prints it as a `FAIL` line. Tests:
   `tests/test_doctor.py`.
 - Multi-agent pipeline: architect → critic → HITL approval → specialist coders → reviewer → executor
 - The unit of work is a **ticket** (`eng_crew/tickets.py`), not a sprint. Tickets

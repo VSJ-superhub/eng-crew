@@ -6,6 +6,7 @@ changed nothing" is checked and not assumed.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -387,6 +388,59 @@ def test_no_secret_value_is_shown(world: World, tmp_path: Path,
     assert _line(out, "default branch: widgets").startswith("FAIL")
     for secret in (SECRET, TOKEN, "webhooks/9", "ana@example.com"):
         assert secret not in out
+
+
+# --- output and settings that must not stop the command ----------------------------
+
+
+@pytest.mark.parametrize("command", [["doctor"], ["shared", "on"], ["github-sync", "on"]])
+def test_a_path_that_a_cp1252_pipe_cannot_show_still_prints(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    project = _project(tmp_path, "\u043f\u0440\u043e\u0435\u043a\u0442-\u65e5\u672c", shared=True)
+    raw = io.BytesIO()
+    pipe = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", pipe)
+
+    cli_app([command[0], str(project), *command[1:]], standalone_mode=False)
+
+    pipe.flush()
+    assert b"??????-??" in raw.getvalue()
+
+
+def _real_doctor(*args: str, **env: str) -> Any:
+    """The command in a process of its own: the settings are read at import."""
+    return subprocess.run([sys.executable, "-m", "eng_crew", "doctor", *args], cwd=ROOT,
+                          capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "PYTHONIOENCODING": "utf-8", **env})
+
+
+def test_a_wrong_value_that_stops_the_import_gives_a_fail_line() -> None:
+    done = _real_doctor(ENG_CREW_DASHBOARD_PORT=SECRET, ENG_CREW_WIP_LIMIT="many")
+    assert done.returncode == 1
+    lines = done.stderr.strip().splitlines()
+    assert len(lines) == 2 and all(ln.startswith("FAIL  settings: ") for ln in lines), lines
+    for name in ("ENG_CREW_DASHBOARD_PORT", "ENG_CREW_WIP_LIMIT"):
+        assert any(f"{name} in the environment" in ln and "Fix:" in ln for ln in lines), lines
+    assert SECRET not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("encoding, expected", [
+    ("utf-8", "ENG_CREW_DASHBOARD_PORT in {file}: "),
+    ("utf-16", "{file} is not a UTF-8 text file"),
+])
+def test_a_wrong_env_file_gives_a_fail_line_with_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, expected: str
+) -> None:
+    monkeypatch.delenv("ENG_CREW_DASHBOARD_PORT", raising=False)
+    env_file = tmp_path / "wrong.env"
+    env_file.write_text("ENG_CREW_DASHBOARD_PORT=abc\n", encoding=encoding)
+    result = CliRunner().invoke(cli_app, ["doctor", "--env", str(env_file)])
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    message = str(result.exception.code)
+    assert message.startswith("FAIL  settings: " + expected.format(file=env_file)), message
+    assert "Fix:" in message and "abc" not in message
 
 
 # --- criterion 3: a necessary item that is missing fails the command --------------

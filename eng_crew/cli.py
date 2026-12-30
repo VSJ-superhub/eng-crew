@@ -15,7 +15,26 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from eng_crew.config import load_settings
+
+def _stop_for_settings(problem: ValueError) -> SystemExit:
+    """The exit for settings that cannot be used: one line for each, no traceback."""
+    return SystemExit("\n".join(f"FAIL  settings: {line}" for line in str(problem).splitlines()))
+
+
+# The settings are read at import, so a wrong value in .env stops every command
+# here, before one can start.
+try:
+    from eng_crew import config
+except ValueError as exc:
+    raise _stop_for_settings(exc) from None
+
+
+def load_settings(env_file: Path | None = None) -> config.Settings:
+    try:
+        return config.load_settings(env_file)
+    except config.InvalidSettings as exc:
+        raise _stop_for_settings(exc) from None
+
 
 app = typer.Typer(
     name="eng-crew",
@@ -23,6 +42,16 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+@app.callback()
+def _any_character_prints() -> None:
+    # A path or a pull request holds any character, and a Windows pipe may take
+    # only cp1252: a command must not stop because it cannot show one. (Not a
+    # docstring: typer would show it as the help of `eng-crew`.)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 @app.command()
@@ -1119,11 +1148,6 @@ def _shared_review(env_file: Path | None) -> Any:
     cfg = load_settings(env_file)
     from eng_crew import shared_review
 
-    # A pull request holds any character, and a Windows pipe may take only
-    # cp1252: a result somebody paid for must still print.
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
     return cfg, shared_review
 
 
