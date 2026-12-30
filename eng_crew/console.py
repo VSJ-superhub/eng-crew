@@ -380,6 +380,7 @@ def summary(tool: str, tool_input: Json, limit: int = 300) -> str:
 OWN_READ_ONLY_TOOLS = frozenset({
     "list_projects", "services_status", "list_tickets", "show_ticket", "show_roadmap",
     "show_issue_draft",
+    "list_pull_requests",
 })
 
 #: What each eng-crew tool does, for the permission card: (action, note).
@@ -431,6 +432,22 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
         "Change a GitHub issue",
         "This writes to GitHub, where the whole group sees it. Read the change first.",
     ),
+    "check_pull_request": (
+        "Check a pull request",
+        "This runs the tests of somebody else's pull request on this computer and "
+        "asks the reviewer about it. It is not full isolation. The review has its own "
+        "cost limit and does not count in this Console session's spend cap.",
+    ),
+    "merge_pull_request": (
+        "Approve and merge a pull request",
+        "This approves the pull request on GitHub and merges it into the default "
+        "branch. You cannot undo it here. Allow it only if you decided to merge.",
+    ),
+    "request_pull_request_changes": (
+        "Ask for changes on a pull request",
+        "This posts your reasons on GitHub as a review that asks for changes.",
+    ),
+    "list_pull_requests": ("List the pull requests that wait for you", "Read-only."),
     "list_projects": ("List the registered projects", "Read-only."),
     "services_status": ("Check which eng-crew services are running", "Read-only."),
     "list_tickets": ("List a project's tickets", "Read-only. The same view as Discord's /backlog."),
@@ -439,17 +456,19 @@ _OWN_TOOLS: dict[str, tuple[str, str]] = {
 }
 _OWN_FIELD_ORDER = ("name", "goal", "users", "tech_stack", "constraints", "task",
                     "service", "run_id", "draft_id", "approval", "change_id", "number",
+                    "override_reason", "reasons",
                     "title", "body", "assignee", "blocked_by", "close_reason", "comment",
                     "tasks", "project_path", "state", "acceptance_criteria",
                     "base_branch")
 _OWN_FIELD_LABELS = {
+    "override_reason": "Override reason", "reasons": "Reasons",
     "name": "Name", "goal": "Goal", "users": "Users", "tech_stack": "Tech stack",
     "constraints": "Constraints",
     "task": "Task", "service": "Service", "run_id": "Run", "ticket_id": "Ticket",
     "project_path": "Project", "state": "Autopilot",
     "acceptance_criteria": "Acceptance criteria", "base_branch": "Base branch",
     "draft_id": "Draft", "approval": "Approval code", "change_id": "Change",
-    "number": "Issue", "title": "Title", "body": "Text", "blocked_by": "Blocked by",
+    "number": "Number", "title": "Title", "body": "Text", "blocked_by": "Blocked by",
     "close_reason": "Close as", "tasks": "Tasks",
 }
 
@@ -532,6 +551,9 @@ _NEVER_SUBCOMMANDS = {
 _NEVER_ACTIONS = {("git", "submodule"): {"foreach"}, ("git", "bisect"): {"run"}}
 #: Arguments with which a program runs another command (`find . -exec …`).
 _EXEC_ARGS = {"find": {"-exec", "-execdir", "-ok", "-okdir"}}
+#: eng-crew's own commands that a person decides on, one call at a time.
+_OWN_PROGRAMS = frozenset({"eng-crew", "eng_crew"})
+_OWN_PERSON_COMMANDS = frozenset({"pr-check", "pr-merge", "pr-changes"})
 #: Shell grammar that is not a plain command; a part starting with one is not read.
 _KEYWORDS = frozenset({
     "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
@@ -696,6 +718,9 @@ def _part_rule(part: str) -> str | None:
                 or re.fullmatch(r"(?:python|pythonw|pypy|py)[\d.]*", name)):
             return None
     name = _program_name(program)
+    # Checking, merging and reviewing a pull request ask every time.
+    if name in _OWN_PROGRAMS and _OWN_PERSON_COMMANDS & set(words[1:]):
+        return None
     if _EXEC_ARGS.get(name, set()) & {w.lower() for w in words[1:]}:
         return None
     if name not in _SUBCOMMAND_TOOLS:
@@ -882,7 +907,7 @@ def build_command(project_path: str, *, resume: str = "",
     # A shared project's session gets no configured server (see eng_crew.hooks).
     apart: dict[str, Any] = {"spec": ""} if hooks.isolation(project_path) else {}
     cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path), own=own, **apart)
-    cmd += hooks.cli_args(project_path)
+    cmd += hooks.cli_args(project_path, person_asks=True)
     if resume:
         cmd += ["--resume", resume]
     if budget_usd is not None:
@@ -949,7 +974,8 @@ def _essential(name: str) -> bool:
     return name in _ESSENTIAL_ENV or name.startswith(_ESSENTIAL_PREFIXES)
 
 
-def session_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+def session_env(environ: dict[str, str] | None = None, *,
+                allowed: set[str] | None = None) -> dict[str, str]:
     """The environment a Console session's Claude process starts with.
 
     The dashboard's own environment, minus everything eng-crew's .env files
@@ -961,7 +987,7 @@ def session_env(environ: dict[str, str] | None = None) -> dict[str, str]:
     """
     source = dict(os.environ if environ is None else environ)
     from_env_files = {n for p in _eng_crew_env_files() for n in _env_names(p)}
-    allowed = env_allowlist()
+    allowed = env_allowlist() if allowed is None else allowed
     env = {}
     for name, value in source.items():
         key = name.upper()

@@ -46,6 +46,10 @@ EXPECTED_TOOLS = {
     "publish_issues",
     "preview_issue_update",
     "apply_issue_update",
+    "list_pull_requests",
+    "check_pull_request",
+    "merge_pull_request",
+    "request_pull_request_changes",
 }
 
 HEADERS = {

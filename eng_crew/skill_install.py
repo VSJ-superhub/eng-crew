@@ -24,8 +24,13 @@ def default_target() -> Path:
     return (Path(base).expanduser() if base else Path.home() / ".claude") / "skills"
 
 
+def _lf(data: bytes) -> bytes:
+    """Line endings are not a change a person made: a checkout may convert them."""
+    return data.replace(b"\r\n", b"\n")
+
+
 def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(_lf(data)).hexdigest()
 
 
 def install(target: Path | None = None) -> list[tuple[Path, str]]:
@@ -42,10 +47,10 @@ def install(target: Path | None = None) -> list[tuple[Path, str]]:
             known = {}
         for source in sorted(p for p in skill.rglob("*") if p.is_file()):
             name = source.relative_to(skill).as_posix()
-            data = source.read_bytes()
+            data = _lf(source.read_bytes())
             path = folder / name
             current = path.read_bytes() if path.exists() else None
-            if current == data:
+            if current is not None and _lf(current) == data:
                 outcome = "unchanged"
             elif current is None:
                 outcome = "installed"

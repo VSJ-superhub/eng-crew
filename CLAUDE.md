@@ -359,17 +359,19 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   back to `backlog`/`ready` or is rejected; a failure is logged and the next sync
   puts the label right. In the Console these tools, `show_issue_draft` apart,
   and `eng-crew issues` shell commands offer only Allow once and Deny. The user
-  skill ships in `eng_crew/user_skills/` (apart from the prompt templates in
+  skills (`eng-crew-issues`, `eng-crew-pull-requests`) ship in
+  `eng_crew/user_skills/` (apart from the prompt templates in
   `.claude/skills`) and `eng-crew install-skills` (`eng_crew/skill_install.py`)
-  installs it, keeping any file the person changed. Builds get neither the tools
-  (no eng-crew MCP server) nor the skill (project settings only).
+  installs them, keeping any file the person changed. Builds get neither the tools
+  (no eng-crew MCP server) nor the skills (project settings only).
   Tests: `tests/test_github_publish.py`.
 - A finished ticket gets one GitHub **pull request**
   (`eng_crew/pull_requests.py`) in the projects where a person switches it on
   (`projects.auto_pr`, off by default; `eng-crew auto-pr <path> on|off` and the
   project page). It needs the GitHub import, so a shared project; turning the
   import or `shared` off turns it off. **A different person merges** — the one
-  whose eng-crew wrote the work does not, and eng-crew never merges. It opens by
+  whose eng-crew wrote the work does not. eng-crew never merges by itself; the
+  one exception is a person's merge (below). It opens by
   itself (from `tickets.move` to `done`, on a thread of its own) only when the
   latest run passed the gate and the reviewer approved it; a person can open one
   for any done, gate-passed ticket (`eng-crew pr <id>`, the card's Open pull
@@ -389,6 +391,41 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   note and is not retried. Shipping stays with the merged-work check, which in
   such a project also reads `origin`'s default branch. Tests:
   `tests/test_pull_requests.py`.
+- **A person can check and merge a shared pull request**
+  (`eng_crew/shared_review.py`), eng-crew's own or handmade, in a project that
+  is shared with the GitHub import on: its repository, `gh` account and
+  redaction. `auto_pr` is not needed, and any other project makes no call. This
+  is the only way eng-crew merges, and only a person can start it: a
+  `tickets.ROBOTS` actor and any agent session or verification gate process
+  (`hooks.in_agent_session`: its data directory is a scratch one) are refused.
+  The guard hook refuses `eng-crew pr-check|pr-merge|pr-changes` and a command
+  that takes `ENG_CREW_DATA_DIR` away in every session but the Console's
+  (`person_asks`), and `gh pr merge`, `gh pr review --approve` and a `gh api`
+  merge in a shared project's session, also behind `env` or `bash -c`. It reads
+  the command's text, so it does not see inside a script file.
+  In the Console a check, a merge and a request for changes are Allow once and
+  Deny only. `eng-crew pr-list|pr-check|pr-merge|pr-changes` and the MCP tools
+  `list_pull_requests`, `check_pull_request`, `merge_pull_request`,
+  `request_pull_request_changes` call the same functions.
+  A check runs other people's code here, so it takes only a branch of the same
+  repository by an `OWNER`, `MEMBER` or `COLLABORATOR`. It merges the exact head
+  into the newest `origin` default branch in a claimed detached worktree (the
+  checkout never moves) and runs the verification gate with
+  `shared_review.check_environment`: no eng-crew setting or secret, no
+  credential-named variable, a scratch data directory. It is not full isolation.
+  `ticket_reviewer` judges the diff against the linked issues' `Done when`
+  lists (general checks when there is none) with the prompt
+  `.claude/skills/review-pull-request`, where pull request text is data. The
+  result and its cost are one `pr_checks` row; `ENG_CREW_PR_CHECK_BUDGET_USD`
+  ($1) limits the reviewer call.
+  `merge` refuses: a pull request the signed-in account opened or wrote commits
+  of; tests that failed or did not run; a head or default branch that moved
+  since the check; a required GitHub check that is not green (or that cannot be
+  read). A changes-requested or missing verdict needs the person's override
+  reason, which is recorded and posted. It approves, merges through the API
+  bound to the checked head, closes the linked issues and runs the merged-work
+  check. When GitHub refuses the merge, it takes the approval back. It never pushes, never forces and never moves a local branch.
+  Tests: `tests/test_shared_review.py`.
 - A project can have its own **WIP limit** (`projects.wip_limit`,
   `eng-crew wip-limit <path> N|default`, or the project page); NULL reads as
   `ENG_CREW_WIP_LIMIT`.

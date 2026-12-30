@@ -471,6 +471,24 @@ def _init_db() -> None:
                 created_at  TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
 
+            -- One check of a shared pull request (eng_crew/shared_review.py):
+            -- the commits it saw, its result and cost, and what a person did.
+            CREATE TABLE IF NOT EXISTS pr_checks (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_key     TEXT NOT NULL,
+                host            TEXT NOT NULL,
+                repo            TEXT NOT NULL COLLATE NOCASE,
+                number          INTEGER NOT NULL,
+                checked_by      TEXT NOT NULL,
+                report          TEXT NOT NULL DEFAULT '{}',
+                cost_usd        REAL NOT NULL DEFAULT 0,
+                action          TEXT NOT NULL DEFAULT '',
+                action_by       TEXT NOT NULL DEFAULT '',
+                override_reason TEXT NOT NULL DEFAULT '',
+                created_at      TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                action_at       TEXT
+            );
+
             -- Facts about eng-crew as a whole rather than one project or run:
             -- the account-wide pause a Claude usage limit puts on autopilot
             -- (eng_crew/autopilot.py), shared by every process that pulls.
@@ -1883,6 +1901,46 @@ def all_ticket_texts() -> list[dict[str, Any]]:
         " LEFT JOIN github_issues g ON g.ticket_id = b.id"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ── Checks of shared pull requests ───────────────────────────────────────────
+
+def add_pr_check(*, project_key: str, host: str, repo: str, number: int,
+                 checked_by: str, report: dict[str, Any], cost_usd: float) -> int:
+    with _lock:
+        with _connect() as con:
+            cur = con.execute(
+                "INSERT INTO pr_checks (project_key, host, repo, number, checked_by,"
+                " report, cost_usd) VALUES (?,?,?,?,?,?,?)",
+                (project_key, host, repo, number, checked_by, json.dumps(report),
+                 cost_usd),
+            )
+            return int(cur.lastrowid or 0)
+
+
+def latest_pr_check(project_key: str, host: str, repo: str,
+                    number: int) -> dict[str, Any] | None:
+    """The newest check of a pull request, with ``report`` as a dict."""
+    row = _connect().execute(
+        "SELECT * FROM pr_checks WHERE project_key=? AND host=? AND repo=? AND number=?"
+        " ORDER BY id DESC LIMIT 1", (project_key, host, repo, number),
+    ).fetchone()
+    if not row:
+        return None
+    check = dict(row)
+    check["report"] = json.loads(check["report"] or "{}")
+    return check
+
+
+def set_pr_check_action(check_id: int, action: str, actor: str,
+                        override_reason: str = "") -> None:
+    with _lock:
+        with _connect() as con:
+            con.execute(
+                "UPDATE pr_checks SET action=?, action_by=?, override_reason=?,"
+                " action_at=? WHERE id=?",
+                (action, actor, override_reason, _now(), check_id),
+            )
 
 
 # ── Ticket lifecycle storage ─────────────────────────────────────────────────

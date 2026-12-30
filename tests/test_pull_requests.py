@@ -64,7 +64,7 @@ class FakeGitHub:
             return reply({"login": "ana"})
         if "--method" in args:
             assert args[args.index("--method") + 1] == "POST", args
-            assert args[-1] == "repos/acme/widgets/pulls", args
+            assert args[args.index("--method") + 2] == "repos/acme/widgets/pulls", args
             if self.fail_create:
                 return fail(self.fail_create)
             data = json.loads(Path(args[args.index("--input") + 1]).read_text("utf-8"))

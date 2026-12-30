@@ -127,6 +127,7 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once. A project can have its own limit: `eng-crew wip-limit` |
 | `ENG_CREW_GITHUB_SYNC_INTERVAL_SECONDS` | `300` | How often the periodic check imports [GitHub issues](#github-issues) |
+| `ENG_CREW_PR_CHECK_BUDGET_USD` | `1.00` | What one [check of a shared pull request](#review-and-merge-shared-pull-requests) may spend on its reviewer |
 | `ENG_CREW_AUTOPILOT_DAILY_CAP_USD` | `45.00` | What autopilot's own builds may cost one project in a day |
 | `ENG_CREW_AUTOPILOT_POLL_SECONDS` | `300` | How often autopilot's periodic check sweeps
 | `ENG_CREW_WORKTREE_CLEANUP_INTERVAL_HOURS` | `24` | Hours between two runs of the job that removes spent build worktrees (`0` = off). See [Build worktree cleanup](#build-worktree-cleanup) |
@@ -503,8 +504,9 @@ every project until you turn it on. It needs the [GitHub import](#github-issues)
 so the project is shared and `gh` is signed in.
 
 > **Rule: a different person merges.** The person whose eng-crew wrote the work
-> does not merge it. eng-crew never merges. Set a branch protection rule on
-> GitHub that requires one approval, because eng-crew cannot enforce this rule.
+> does not merge it. eng-crew never merges by itself. A different person can
+> [check and merge it with eng-crew](#review-and-merge-shared-pull-requests).
+> eng-crew cannot stop a merge on the GitHub website.
 
 ```bash
 eng-crew auto-pr /path/to/project on    # turn it on
@@ -523,7 +525,7 @@ the pull request with the button or `eng-crew pr`.
 **What it pushes.** eng-crew itself pushes one new branch,
 `eng-crew/issue-<n>-<name>-<random>`. The random part comes from the run, so two
 computers do not use the same name. It never pushes the default branch, never
-uses a force push and never merges. An agent session still cannot run
+uses a force push and never merges here. An agent session still cannot run
 `git push`.
 
 **What the pull request shows.** The ticket name, the summary, the "Done when"
@@ -548,6 +550,88 @@ link and the conflict.
 reads the `Run <id>` line in the commit messages. If your repository squashes
 pull requests, keep the pull request description or the commit messages in the
 squash message. With the title only, ship the ticket yourself.
+
+### Review and merge shared pull requests
+
+Check a friend's pull request with tests and a review, then approve and merge
+it or ask for changes. It works for pull requests that eng-crew opened and for
+pull requests that a person made by hand. The project must be shared with the
+[GitHub import](#github-issues) on.
+
+```bash
+eng-crew pr-list    /path/to/project                 # what waits for your review
+eng-crew pr-check   /path/to/project 12              # test and review #12
+eng-crew pr-merge   /path/to/project 12              # approve and merge it
+eng-crew pr-changes /path/to/project 12 --reason "Add a test for zero."
+```
+
+The same actions are MCP tools: `list_pull_requests`, `check_pull_request`,
+`merge_pull_request` and `request_pull_request_changes`.
+
+**The list** holds the open pull requests that you did not open, that are not
+drafts, and that you did not approve or ask changes on at their present commit.
+
+**The check** combines the exact head commit of the pull request with the newest
+default branch in a separate worktree. It runs the tests, build and configured
+linters there. Your checkout does not move. The reviewer then judges the change
+against the `Done when` list of the linked issue (`Closes #12`). Without such a
+list, it looks only for mistakes and harm, and the result says so. The result
+shows what changed, the tests, the verdict and the files that the reviewer did
+not see.
+
+> **Warning: a check runs somebody else's code on your computer. This is not
+> full isolation.** The code runs as your user. It can read your files, use the
+> network and use logins that are on disk or in the system keychain. It can
+> change the dependency folders (`.venv`, `node_modules`) that the worktree
+> shares with your checkout. Check only pull requests of people that you trust.
+
+eng-crew lowers the risk:
+
+- It runs only a branch of the same repository, by an owner, member or
+  collaborator. It does not run a pull request from a fork.
+- The test processes get no eng-crew setting or secret, no variable with a
+  credential name, and no live eng-crew data directory.
+
+**What stops a merge:**
+
+- You opened the pull request, or you wrote one of its commits.
+- The tests failed or did not run.
+- The pull request or the default branch changed after the check. Check it
+  again.
+- A required GitHub check failed, is pending or cannot be read.
+- The reviewer asked for changes or gave no verdict. Only this one has an
+  override: `--override "your reason"`. eng-crew records the reason and posts it
+  with your approval.
+
+Only a person can start a merge. eng-crew refuses its own robots, autopilot and
+every agent session. In the Console, a check, a merge and a request for changes
+offer only **Allow once** and **Deny**.
+
+eng-crew merges through the GitHub API, bound to the commit that you checked. It
+does not force a push and does not push the default branch. Your local default
+branch does not change. After the merge, the linked issue closes. The ticket
+moves to `shipped` in the eng-crew that built it, at its next merged-work check.
+
+**GitHub's free plan does not stop a merge on the website.** A private
+repository on the free plan has no branch protection. A person with write access
+can merge there and skip every rule above. These rules apply only to a merge
+through eng-crew. Agree with your team to merge only through eng-crew, or use a
+plan or a public repository with branch protection that requires one approval.
+
+**Cost.** A check is one reviewer call. eng-crew records its cost, and
+`ENG_CREW_PR_CHECK_BUDGET_USD` (default $1.00) limits it. If the change is too
+large for the limit, the reviewer sees less of it, and the result names the
+files it did not see.
+
+**Ask Claude Code.** One command installs a skill for your own Claude Code
+sessions, so you can say "check pull request 12":
+
+```bash
+eng-crew install-skills
+```
+
+It writes to `~/.claude/skills` (or `CLAUDE_CONFIG_DIR`). It never overwrites a
+file that you changed.
 
 ### A WIP limit for one project
 
@@ -723,6 +807,10 @@ eng-crew issues apply CHANGE_ID                        Write a change that you w
 eng-crew install-skills [--dir DIR]                    Install the user skills for Claude Code
 eng-crew auto-pr  PATH [on|off]                        Show or set automatic pull requests
 eng-crew pr       TICKET_ID                            Open or find a done ticket's pull request
+eng-crew pr-list  PATH                                 List the pull requests that wait for your review
+eng-crew pr-check PATH NUMBER                          Test and review one pull request
+eng-crew pr-merge PATH NUMBER [--override REASON]      Approve and merge a checked pull request
+eng-crew pr-changes PATH NUMBER --reason TEXT          Ask for changes on a pull request
 eng-crew wip-limit PATH [N|default]                    Show or set a project's own WIP limit
 eng-crew discord  [--check]                             Run the Discord bot, or say why it will not start
 ```

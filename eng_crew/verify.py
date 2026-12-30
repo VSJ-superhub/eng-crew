@@ -24,6 +24,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import hooks
 
@@ -340,7 +341,7 @@ def detect_checks(project_path: str | Path, *, lint: bool = True) -> list[Check]
     return checks
 
 
-def _tool_available(check: Check) -> bool:
+def _tool_available(check: Check, env: dict[str, str] | None = None) -> bool:
     """Is the executable for this check present?"""
     exe = check.cmd[0]
     if exe == sys.executable or Path(exe).stem.startswith("python"):
@@ -352,6 +353,8 @@ def _tool_available(check: Check) -> bool:
                 [exe, "-c", f"import {module}"],
                 capture_output=True,
                 text=True,
+                env=env,
+                stdin=None if env is None else subprocess.DEVNULL,
             )
             return probe.returncode == 0
         return True
@@ -402,17 +405,23 @@ def _launch_failure(printable: str, exc: OSError) -> str:
     return f"could not launch {printable}: {exc}"
 
 
-def _launch(cmd: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+def _launch(cmd: list[str], cwd: Path, timeout: int,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Run a detected check command. Never with a shell.
 
     With eng-crew's data directory pointed at the run's scratch one, as the
     builder's own session is: the project's tests — eng-crew's, when it builds
     itself — must not open the live tracker (see eng_crew.hooks.session_env).
+
+    A caller that runs code from somebody else gives ``env``, the whole
+    environment of the process; it then also gets no standard input.
     """
+    given: dict[str, Any] = {} if env is None else {"stdin": subprocess.DEVNULL}
     return subprocess.run(
         resolved_cmd(cmd),
         cwd=cwd,
-        env={**os.environ, **hooks.session_env(str(cwd))},
+        env={**os.environ, **hooks.session_env(str(cwd))} if env is None else env,
+        **given,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -427,6 +436,7 @@ def run_check(
     project_path: str | Path,
     timeout: int = 300,
     max_output: int | None = MAX_CHECK_OUTPUT,
+    env: dict[str, str] | None = None,
 ) -> CheckResult:
     """Run one check. ``max_output`` caps the stored output; None keeps it whole,
     which is what the lint path needs — its baseline comparison has to see every
@@ -435,12 +445,13 @@ def run_check(
     is_python = check.cmd[0] == sys.executable or Path(check.cmd[0]).stem.startswith("python")
     printable = ("python " + " ".join(check.cmd[1:])) if is_python else " ".join(check.cmd)
 
-    if not _tool_available(check):
+    if not (_tool_available(check) if env is None else _tool_available(check, env)):
         log.info("verify: %s unavailable — skipping", check.name)
         return CheckResult(check.name, check.kind, SKIPPED, "toolchain not installed", printable)
 
     try:
-        proc = _launch(check.cmd, root, timeout)
+        proc = (_launch(check.cmd, root, timeout) if env is None
+                else _launch(check.cmd, root, timeout, env))
     except subprocess.TimeoutExpired:
         return CheckResult(
             check.name, check.kind, FAILED, f"timed out after {timeout}s", printable
@@ -558,6 +569,7 @@ def _findings_at_base(
     base: str,
     relevant: list[str],
     timeout: int,
+    env: dict[str, str] | None = None,
 ) -> list[str] | None:
     """The same check's findings against pre-change code, or None if unknowable.
 
@@ -572,13 +584,15 @@ def _findings_at_base(
     worktree = None
     try:
         worktree = git_skill.create_detached_worktree(root, base, claim=True)
-        git_skill.link_into_worktree(root, worktree, _LINK_DIRS)
+        git_skill.link_into_worktree(root, worktree, _LINK_DIRS,
+                                     **({} if env is None else {"env": env}))
         existing = [p for p in relevant if (worktree / p).is_file()]
         if check.accepts_paths and not existing:
             return []  # every file the check judges is new in this run
         cmd = [*check.cmd, *existing] if check.accepts_paths else list(check.cmd)
         try:
-            proc = _launch(cmd, worktree, timeout)
+            proc = (_launch(cmd, worktree, timeout) if env is None
+                    else _launch(cmd, worktree, timeout, env))
         except OSError as exc:
             # The check started in the project tree, so this is the same broken
             # environment every other launch path reports — not a baseline we
@@ -605,6 +619,7 @@ def run_lint_check(
     changed: list[str],
     timeout: int = 300,
     base: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> CheckResult:
     """Run one lint check and hold the run to what it introduced.
 
@@ -629,7 +644,8 @@ def run_lint_check(
         scoped = dataclasses.replace(check, cmd=[*check.cmd, *relevant])
 
     # Uncapped: the comparison below has to see every finding of both runs.
-    result = run_check(scoped, project_path, timeout=timeout, max_output=None)
+    given: dict[str, Any] = {} if env is None else {"env": env}
+    result = run_check(scoped, project_path, timeout=timeout, max_output=None, **given)
     if result.launch_error:
         # A launch failure names no file, so the filters below would read it as
         # "no findings of ours" and skip the check. It stands as a failure.
@@ -646,7 +662,8 @@ def run_lint_check(
         )
 
     try:
-        before = _findings_at_base(check, project_path, base, relevant, timeout) if base else None
+        before = (_findings_at_base(check, project_path, base, relevant, timeout, **given)
+                  if base else None)
     except LaunchFailed as exc:
         return dataclasses.replace(
             result,
@@ -674,6 +691,8 @@ def verify(
     timeout: int = 300,
     base: str = "HEAD",
     lint: bool = True,
+    env: dict[str, str] | None = None,
+    changed: list[str] | None = None,
 ) -> VerificationResult:
     """Run every detected check. ``agent_output`` is scanned for truncation.
 
@@ -681,6 +700,10 @@ def verify(
     for a re-verify that deliberately ignores the agent's own narration.
     ``base`` is the commit the run started from; the lint checks are scoped to
     what changed since it.
+
+    ``env`` is the whole environment of every check, for code from somebody
+    else. ``changed`` names the changed files, so that no git command has to
+    run in such a tree.
     """
     truncated = truncated or TRUNCATION_MARKER in (agent_output or "")
     checks = detect_checks(project_path, lint=lint)
@@ -689,16 +712,16 @@ def verify(
         return VerificationResult(results=[], truncated=truncated)
 
     results: list[CheckResult] = []
-    changed: list[str] | None = None
+    given: dict[str, Any] = {} if env is None else {"env": env}
     for c in checks:
         if c.kind == LINT:
             if changed is None:
                 changed = changed_files(project_path, base)
             results.append(
-                run_lint_check(c, project_path, changed, timeout=timeout, base=base)
+                run_lint_check(c, project_path, changed, timeout=timeout, base=base, **given)
             )
         else:
-            results.append(run_check(c, project_path, timeout=timeout))
+            results.append(run_check(c, project_path, timeout=timeout, **given))
     result = VerificationResult(results=results, truncated=truncated)
     log.info("verify: %s", result.summary())
     return result

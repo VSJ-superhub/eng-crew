@@ -7,6 +7,7 @@ import tempfile
 import time
 from typing import Any
 
+from .. import hooks
 from .base import LLMResult, Provider, calculate_cost
 
 # Windows CreateProcess / cmd.exe limit is 32767 chars; stay well under it.
@@ -31,6 +32,8 @@ class GeminiCLIProvider(Provider):
         pipe it via stdin so the command itself stays short.
         """
         use_shell = platform.system() == "Windows"
+        # A scratch data directory, as every agent session has (eng_crew.hooks).
+        env = {**os.environ, **hooks.session_env(cwd)}
         if platform.system() == "Windows" and len(prompt) > _WIN_PROMPT_LIMIT:
             tmp = tempfile.NamedTemporaryFile(
                 mode="w", suffix=".txt", delete=False, encoding="utf-8"
@@ -43,7 +46,7 @@ class GeminiCLIProvider(Provider):
                     return subprocess.run(
                         cmd, stdin=stdin_f,
                         capture_output=True, text=True, encoding="utf-8", errors="replace",
-                        cwd=cwd, shell=use_shell,
+                        cwd=cwd, shell=use_shell, env=env,
                     )
             finally:
                 try:
@@ -54,7 +57,7 @@ class GeminiCLIProvider(Provider):
             full_cmd = cmd + ["-p", prompt]
             return subprocess.run(
                 full_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                cwd=cwd, shell=use_shell,
+                cwd=cwd, shell=use_shell, env=env,
             )
 
     def call(

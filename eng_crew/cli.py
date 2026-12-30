@@ -1042,7 +1042,8 @@ def auto_pr_switch(
     """Show or set whether a finished ticket gets a pull request by itself.
 
     Needs the GitHub import (`eng-crew github-sync <path> on`). Off for every
-    project until you turn it on. eng-crew never merges: a different person does.
+    project until you turn it on. A different person merges (`eng-crew pr-check`,
+    then `eng-crew pr-merge`).
     """
     load_settings(env_file)
     from eng_crew import pull_requests
@@ -1082,6 +1083,91 @@ def pull_request(
     if result.conflicts:
         console.print("It conflicts with the default branch. Merge that branch into "
                       "it before it can be merged.", style="yellow", soft_wrap=True)
+
+
+def _shared_review(env_file: Path | None) -> Any:
+    """The settings and module behind the pull request commands."""
+    cfg = load_settings(env_file)
+    from eng_crew import shared_review
+
+    # A pull request holds any character, and a Windows pipe may take only
+    # cp1252: a result somebody paid for must still print.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    return cfg, shared_review
+
+
+def _refused(exc: Exception) -> typer.Exit:
+    console.print(f"Refused: {exc}", style="red", markup=False, soft_wrap=True)
+    return typer.Exit(1)
+
+
+_SHARED_PATH = typer.Argument(..., help="Path to the shared project.", exists=True,
+                              file_okay=False, resolve_path=True)
+
+
+@app.command("pr-list")
+def pr_list(
+    project_path: Path = _SHARED_PATH,
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """List the open pull requests of a shared project that wait for your review."""
+    _, shared_review = _shared_review(env_file)
+    try:
+        rows = shared_review.waiting(str(project_path))
+    except shared_review.Refused as exc:
+        raise _refused(exc) from None
+    _say(shared_review.waiting_text(rows))
+
+
+@app.command("pr-check")
+def pr_check(
+    project_path: Path = _SHARED_PATH,
+    number: int = typer.Argument(..., help="The pull request number."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Test and review one pull request. It runs its code on this computer."""
+    cfg, shared_review = _shared_review(env_file)
+    try:
+        report = shared_review.check(str(project_path), number, "user", settings=cfg)
+    except shared_review.Refused as exc:
+        raise _refused(exc) from None
+    _say(shared_review.report_text(report))
+
+
+@app.command("pr-merge")
+def pr_merge(
+    project_path: Path = _SHARED_PATH,
+    number: int = typer.Argument(..., help="The pull request number."),
+    override: str = typer.Option(
+        "", "--override",
+        help="Your reason to merge although the review did not approve it."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Approve a checked pull request and merge it into the default branch."""
+    _, shared_review = _shared_review(env_file)
+    try:
+        result = shared_review.merge(str(project_path), number, "user", override=override)
+    except shared_review.Refused as exc:
+        raise _refused(exc) from None
+    _say(shared_review.merged_text(result))
+
+
+@app.command("pr-changes")
+def pr_changes(
+    project_path: Path = _SHARED_PATH,
+    number: int = typer.Argument(..., help="The pull request number."),
+    reason: str = typer.Option(..., "--reason", help="What has to change."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Ask for changes on a pull request, with your reasons."""
+    _, shared_review = _shared_review(env_file)
+    try:
+        url = shared_review.request_changes(str(project_path), number, reason, "user")
+    except shared_review.Refused as exc:
+        raise _refused(exc) from None
+    _say(f"Asked for changes: {url}")
 
 
 @app.command("wip-limit")
