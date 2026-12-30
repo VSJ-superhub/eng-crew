@@ -300,28 +300,48 @@ def _command_reason(command: str, work_dir: str, main_project_path: str) -> str 
     return None
 
 
-def _gh_merge_reason(command: str) -> str | None:
-    """Why this `gh` command is refused in a shared project, or None.
+#: A `gh` command that merges or approves a pull request, anywhere in the text:
+#: behind `env`, a variable, a subshell or a quoted `bash -c`.
+_GH_MERGE = re.compile(
+    r"\bgh(?:\.exe)?[\"']?\s[^;&|\n]*?(?:"
+    r"\bpr\b[^;&|\n]*\bmerge\b"
+    r"|\bpr\b[^;&|\n]*\breview\b[^;&|\n]*\s(?:--approve\b|-[a-z]*a[a-z]*\b)"
+    r"|\bapi\b.*?(?:/merges?\b|mergepullrequest|enablepullrequestautomerge))",
+    re.IGNORECASE | re.DOTALL)
 
-    A merge there is a person's act, through eng-crew's own checks
-    (:mod:`eng_crew.shared_review`), and so is an approval.
+#: eng-crew's own commands that only a person starts (eng_crew.shared_review).
+_PERSON_COMMAND = re.compile(
+    r"eng[-_]crew\b[^;&|\n]*\bpr-(?:merge|check|changes)\b", re.IGNORECASE)
+
+#: Taking away the variable that marks an agent session (:func:`in_agent_session`).
+#: Without it eng-crew would also open the live tracker.
+_MARKER_REMOVED = re.compile(
+    r"(?:-u|--unset)[\s=]*[\"']?ENG_CREW_DATA_DIR\b"
+    r"|\b(?:unset|unsetenv|delenv|pop|del|remove-item|ri|rm|clear-item)\b"
+    r"[^;&|\n]*\bENG_CREW_DATA_DIR\b"
+    r"|\bENG_CREW_DATA_DIR\s*=\s*(?:\"\"|''|\$null\b)?(?=[\s;&|)\"']|$)"
+    r"|\benv\s+(?:-\S+\s+)*(?:-i|--ignore-environment|-)\s[^;&|\n]*eng[-_]crew",
+    re.IGNORECASE)
+
+
+def _person_only_reason(command: str, *, shared: bool) -> str | None:
+    """Why a command that only a person may start is refused, or None.
+
+    Merging, approving and checking a pull request are a person's acts. The
+    text is searched whole, so a mention in a quoted string is refused too: a
+    refusal costs the agent a rewording, a merge cannot be taken back.
     """
-    for segment in _SEGMENT_SPLIT.split(command):
-        words = [w.lower() for w in _tokens(segment)]
-        if not words or os.path.basename(words[0].replace("\\", "/")) not in ("gh", "gh.exe"):
-            continue
-        rest = words[1:]
-        merges = "pr" in rest and ("merge" in rest or (
-            "review" in rest and ("--approve" in rest or "-a" in rest)))
-        api = "api" in rest and any(
-            re.search(r"/merges?\b|mergepullrequest|enablepullrequestautomerge", w)
-            for w in rest)
-        if merges or api:
-            return (
-                "blocked by eng-crew: only a person can approve or merge a pull "
-                "request of a shared project. Ask the person to run `eng-crew "
-                "pr-check` and `eng-crew pr-merge`."
-            )
+    if _PERSON_COMMAND.search(command) or (shared and _GH_MERGE.search(command)):
+        return (
+            "blocked by eng-crew: only a person can check, approve or merge a pull "
+            "request of a shared project. Ask the person to run `eng-crew "
+            "pr-check` and `eng-crew pr-merge`."
+        )
+    if _MARKER_REMOVED.search(command):
+        return (
+            f"blocked by eng-crew: a session must keep {DATA_DIR_VAR}. It points "
+            f"eng-crew at a scratch data directory, not at the live one."
+        )
     return None
 
 
@@ -475,10 +495,16 @@ def guard_decision(
 
     if tool in _SHELL_TOOLS:
         command = str(tool_input.get("command") or "")
-        if session.get("shared"):
-            reason = _gh_merge_reason(command)
-            if reason:
-                return reason
+        reason = None
+        if not session.get("person_asks"):
+            reason = _person_only_reason(command, shared=bool(session.get("shared")))
+        elif session.get("shared") and _GH_MERGE.search(command):
+            # The Console asks a person each time, but only eng-crew's own merge
+            # applies the rules.
+            reason = ("blocked by eng-crew: merge or approve a pull request of a shared "
+                      "project with `eng-crew pr-check` and `eng-crew pr-merge`.")
+        if reason:
+            return reason
         return _command_reason(command, work_dir, main_project_path)
 
     return None
@@ -735,6 +761,7 @@ def settings_file(
     ticket: dict[str, str] | None = None,
     level: str = "",
     shared: bool = False,
+    person_asks: bool = False,
 ) -> Path:
     """Write the settings file a session is launched with; return its path."""
     session: dict[str, Any] = {
@@ -746,6 +773,8 @@ def settings_file(
         session["ticket"] = ticket
     if shared:
         session["shared"] = True
+    if person_asks:
+        session["person_asks"] = True
     # What the guard keeps the session away from, and what it uses instead.
     session["live_data"] = live_data_paths()
     session["scratch_data_dir"] = str(scratch_data_dir(session["work_dir"]))
@@ -764,8 +793,12 @@ def cli_args(
     main_project_path: str | None = None,
     ticket: dict[str, str] | None = None,
     unattached: bool = False,
+    person_asks: bool = False,
 ) -> list[str]:
     """The flags every agent CLI session carries.
+
+    ``person_asks`` is for the Console alone: a person answers a permission card
+    there before each command, so eng-crew's pull request commands may run.
 
     ``--setting-sources project`` alone is the part that must not be lost, so a
     settings file that cannot be written costs the hooks and nothing else —
@@ -777,7 +810,7 @@ def cli_args(
     try:
         args += [SETTINGS_FLAG, str(settings_file(
             work_dir, main_project_path=main_project_path, ticket=ticket,
-            level=level, shared=level == ISOLATE_OUTSIDE))]
+            level=level, shared=level == ISOLATE_OUTSIDE, person_asks=person_asks))]
     except OSError as exc:
         if level:
             raise

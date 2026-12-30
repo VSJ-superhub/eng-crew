@@ -368,8 +368,12 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   redaction. `auto_pr` is not needed, and any other project makes no call. This
   is the only way eng-crew merges, and only a person can start it: a
   `tickets.ROBOTS` actor and any agent session or verification gate process
-  (`hooks.in_agent_session`: its data directory is a scratch one) are refused, and the guard hook refuses `gh pr merge`,
-  `gh pr review --approve` and a `gh api` merge in a shared project's session.
+  (`hooks.in_agent_session`: its data directory is a scratch one) are refused.
+  The guard hook refuses `eng-crew pr-check|pr-merge|pr-changes` and a command
+  that takes `ENG_CREW_DATA_DIR` away in every session but the Console's
+  (`person_asks`), and `gh pr merge`, `gh pr review --approve` and a `gh api`
+  merge in a shared project's session, also behind `env` or `bash -c`. It reads
+  the command's text, so it does not see inside a script file.
   In the Console a check, a merge and a request for changes are Allow once and
   Deny only. `eng-crew pr-list|pr-check|pr-merge|pr-changes` and the MCP tools
   `list_pull_requests`, `check_pull_request`, `merge_pull_request`,
@@ -391,7 +395,7 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   read). A changes-requested or missing verdict needs the person's override
   reason, which is recorded and posted. It approves, merges through the API
   bound to the checked head, closes the linked issues and runs the merged-work
-  check. It never pushes, never forces and never moves a local branch.
+  check. When GitHub refuses the merge, it takes the approval back. It never pushes, never forces and never moves a local branch.
   Tests: `tests/test_shared_review.py`.
 - eng-crew's **Claude Code skills for a person's session** are in
   `eng_crew/claude_skills/`, apart from the agent prompts in `.claude/skills`.

@@ -633,6 +633,32 @@ def _close_issues(session: Any, numbers: list[int], result: Merged) -> None:
             result.issues_open.append(number)
 
 
+def _after_failed_merge(session: Any, number: int, approval: Any,
+                        exc: github_sync.GitHubError) -> dict[str, Any]:
+    """The merge if GitHub made it although the call failed (a lost reply).
+
+    Otherwise takes the approval back, so that the pull request waits for the
+    person again, and raises :class:`Refused`.
+    """
+    why = ("the pull request changed after the check — check it again"
+           if exc.status == 409 else f"GitHub did not merge it: {exc}")
+    route = f"repos/{session.repo.name}/pulls/{number}"
+    try:
+        pull = session.api(route) or {}
+    except github_sync.GitHubError:
+        raise Refused(f"{why}. Look at the pull request on GitHub: eng-crew could not "
+                      f"read whether it was merged, and your approval stays") from None
+    if pull.get("merged"):
+        return {"sha": pull.get("merge_commit_sha")}
+    try:
+        session.send("PUT", f"{route}/reviews/{int((approval or {})['id'])}/dismissals",
+                     {"event": "DISMISS", "message": "eng-crew could not merge it."})
+    except (github_sync.GitHubError, KeyError, TypeError, ValueError) as error:
+        log.warning("could not take back the approval of #%s: %s", number, error)
+        raise Refused(f"{why}. Your approval stays on GitHub: dismiss it there") from None
+    raise Refused(f"{why}. eng-crew took your approval back")
+
+
 def merge(project_path: str, number: int, actor: str, *, override: str = "") -> Merged:
     """Approve a checked pull request and merge it. Raises :class:`Refused`.
 
@@ -690,16 +716,14 @@ def merge(project_path: str, number: int, actor: str, *, override: str = "") -> 
             body = f"Approved through eng-crew after a check of {report.head_sha[:12]}."
             if not approved:
                 body += f"\n\nMerged although the review did not approve it: {reason}"
-            session.send("POST", f"repos/{session.repo.name}/pulls/{int(number)}/reviews",
-                         {"event": "APPROVE", "commit_id": report.head_sha, "body": body})
+            approval = session.send(
+                "POST", f"repos/{session.repo.name}/pulls/{int(number)}/reviews",
+                {"event": "APPROVE", "commit_id": report.head_sha, "body": body})
             try:
                 done = session.send(
                     "PUT", f"repos/{session.repo.name}/pulls/{int(number)}/merge", payload)
             except github_sync.GitHubError as exc:
-                if exc.status == 409:
-                    raise Refused("the pull request changed after the check — "
-                                  "check it again") from None
-                raise
+                done = _after_failed_merge(session, int(number), approval, exc)
             result = Merged(int(number), report.url, str((done or {}).get("sha") or ""),
                             override_reason="" if approved else reason)
             tracker.set_pr_check_action(last["id"], "merged", who, result.override_reason)
@@ -777,7 +801,7 @@ def report_text(report: Report) -> str:
         f"By {report.author} — {report.url}",
         "",
         f"What changed: {report.changed or report.title}",
-        f"  {count} file{'' if count == 1 else 's'}, +{report.added} −{report.removed}: "
+        f"  {count} file{'' if count == 1 else 's'}, +{report.added} -{report.removed}: "
         f"{_listed(report.files)}",
         "",
         f"Tests (the pull request combined with {report.default_branch} at "

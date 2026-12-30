@@ -8,6 +8,7 @@ friend who wrote the pull request is `bob`.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import subprocess
 from collections.abc import Iterator
@@ -57,6 +58,9 @@ class FakeGitHub:
         self.check_runs: list[dict[str, Any]] = []
         self.merges: list[dict[str, Any]] = []
         self.calls: list[list[str]] = []
+        self.merge_error = ""
+        self.lost_reply = False
+        self.dismiss_fails = False
 
     def ref(self, branch: str) -> str:
         return _git("rev-parse", f"refs/heads/{branch}", cwd=self.bare)
@@ -102,11 +106,18 @@ class FakeGitHub:
             if parts[2] == "reviews":
                 if method == "POST":
                     self.reviews.setdefault(number, []).append({
-                        **data, "user": {"login": self.login},
+                        **data, "id": len(self.reviews.get(number, [])) + 1,
+                        "user": {"login": self.login},
                         "state": {"APPROVE": "APPROVED",
                                   "REQUEST_CHANGES": "CHANGES_REQUESTED"}[data["event"]],
                     })
-                    return reply({"html_url": f"https://github.com/acme/widgets/pull/{number}#r1"})
+                    return reply({"id": len(self.reviews[number]),
+                                  "html_url": f"https://github.com/acme/widgets/pull/{number}#r1"})
+                if parts[-1] == "dismissals":
+                    if self.dismiss_fails:
+                        return fail("gh: Forbidden (HTTP 403)")
+                    self.reviews[number][int(parts[3]) - 1]["state"] = "DISMISSED"
+                    return reply({})
                 return reply(self.reviews.get(number, []) if page == "1" else [])
             if parts[2] == "commits":
                 head = self.pull(number)["head"]["sha"]
@@ -148,6 +159,8 @@ class FakeGitHub:
         head = pull["head"]["sha"]
         if data.get("sha") != head:
             return fail("gh: Head branch was modified (HTTP 409)")
+        if self.merge_error:
+            return fail(self.merge_error)
         main = self.ref("main")
         tree = _git("merge-tree", "--write-tree", main, head, cwd=self.bare).split()[0]
         message = f"{data.get('commit_title') or 'Merge'}\n\n{data.get('commit_message') or ''}"
@@ -156,6 +169,9 @@ class FakeGitHub:
         _git("update-ref", "refs/heads/main", sha, cwd=self.bare)
         pull.update(state="closed", merged=True)
         self.merges.append(dict(data))
+        if self.lost_reply:
+            pull["merge_commit_sha"] = sha
+            return fail("gh: connection reset")
         return reply({"merged": True, "sha": sha})
 
 
@@ -498,6 +514,36 @@ def test_merge_refuses_a_required_github_check_that_is_not_green(
     assert gh.merges[0]["sha"] == gh.ref("bob/change-12")
 
 
+@pytest.mark.parametrize("dismiss_fails", [False, True])
+def test_a_merge_that_github_refuses_leaves_no_silent_approval(
+    db: Path, gh: FakeGitHub, dismiss_fails: bool
+) -> None:
+    path = project(db)
+    open_pull(gh, path)
+    shared_review.check(path, 12, "ana")
+    gh.merge_error, gh.dismiss_fails = "gh: not mergeable (HTTP 405)", dismiss_fails
+
+    said = "approval stays" if dismiss_fails else "took your approval back"
+    with pytest.raises(shared_review.Refused, match=f"not mergeable.*{said}"):
+        shared_review.merge(path, 12, "ana")
+
+    assert gh.merges == [] and last_check(path)["action"] != "merged"
+    if not dismiss_fails:
+        assert [w.number for w in shared_review.waiting(path)] == [12]
+
+
+def test_a_merge_whose_reply_was_lost_counts_as_merged(db: Path, gh: FakeGitHub) -> None:
+    path = project(db)
+    open_pull(gh, path)
+    shared_review.check(path, 12, "ana")
+    gh.lost_reply = True
+
+    merged = shared_review.merge(path, 12, "ana")
+
+    assert merged.sha == gh.ref("main") and merged.issues_closed == [7]
+    assert gh.reviews[12][0]["state"] == "APPROVED"
+
+
 # --- criterion 5: only a person ------------------------------------------------
 
 
@@ -548,10 +594,15 @@ def test_an_agent_in_a_shared_project_cannot_merge_with_gh(db: Path) -> None:
 
     for command in ("gh pr merge 12 --squash", "gh -R acme/widgets pr merge 12",
                     "gh api -X PUT repos/acme/widgets/pulls/12/merge",
-                    "gh pr review 12 --approve"):
+                    "gh pr review 12 --approve", "gh pr review 12 -ab ok",
+                    "env gh pr merge 12", "GH_TOKEN=x gh pr merge 12",
+                    "bash -c 'gh pr merge 12'", "echo $(gh pr merge 12)",
+                    "(gh.exe pr merge 12)"):
         assert decide(command, shared=True), command
         assert decide(command) is None, command      # a private project: as before
-    assert decide("gh pr view 12", shared=True) is None
+    for command in ("gh pr view 12", "gh pr view 12 --json mergeable,author",
+                    "gh pr review 12 --comment", "git merge feature"):
+        assert decide(command, shared=True) is None, command
 
     path = project(db)
     args = hooks.cli_args(path)
@@ -559,6 +610,46 @@ def test_an_agent_in_a_shared_project_cannot_merge_with_gh(db: Path) -> None:
     command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     session_file = Path(command.split('--session "')[1].rstrip('"'))
     assert json.loads(session_file.read_text("utf-8"))["shared"] is True
+
+
+def test_no_agent_can_run_the_commands_of_a_person_or_drop_its_marker(db: Path) -> None:
+    def decide(command: str, **session: Any) -> str | None:
+        return hooks.guard_decision(
+            {"tool_name": "Bash", "tool_input": {"command": command}},
+            {"work_dir": str(db), **session})
+
+    for command in ("eng-crew pr-merge /x 12", "python -m eng_crew.cli pr-merge /x 12",
+                    "env -u ENG_CREW_DATA_DIR eng-crew pr-merge /x 12",
+                    "bash -c 'eng-crew pr-check /x 12'",
+                    "eng-crew pr-changes /x 12 --reason no"):
+        assert decide(command), command              # in a private project too
+        assert decide(command, shared=True), command
+    for command in ("unset ENG_CREW_DATA_DIR", "ENG_CREW_DATA_DIR= python x.py",
+                    "ENG_CREW_DATA_DIR='' python x.py", "env -uENG_CREW_DATA_DIR python x.py",
+                    "env -i eng-crew status", "Remove-Item Env:ENG_CREW_DATA_DIR",
+                    "$env:ENG_CREW_DATA_DIR = $null; python x.py",
+                    "python -c \"import os; os.environ.pop('ENG_CREW_DATA_DIR')\""):
+        assert decide(command), command
+    for command in ("pytest tests/test_shared_review.py", "eng-crew pr-list /x",
+                    "grep -n pr-merge eng_crew/cli.py", "echo $ENG_CREW_DATA_DIR",
+                    "ENG_CREW_DATA_DIR=scratch pytest", "env -i PATH=/bin make"):
+        assert decide(command, shared=True) is None, command
+
+
+def test_a_person_can_still_merge_from_the_console(db: Path) -> None:
+    path = project(db)
+
+    def recorded(args: list[str]) -> dict[str, Any]:
+        settings = json.loads(Path(args[args.index("--settings") + 1]).read_text("utf-8"))
+        command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        return dict(json.loads(
+            Path(command.split('--session "')[1].rstrip('"')).read_text("utf-8")))
+
+    in_console, in_build = recorded(console.build_command(path)), recorded(hooks.cli_args(path))
+    for command, refused in (("eng-crew pr-merge /x 12", False), ("gh pr merge 12", True)):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        assert bool(hooks.guard_decision(payload, in_console)) is refused, command
+        assert hooks.guard_decision(payload, in_build), command
 
 
 # --- criterion 6: whose code runs ----------------------------------------------
@@ -733,6 +824,21 @@ def test_the_cli_and_the_mcp_tools_drive_the_same_flow(db: Path, gh: FakeGitHub)
     assert gh.pulls[12]["merged"]
     refused = runner.invoke(cli_app, ["pr-merge", path, "12"])
     assert refused.exit_code == 1
+
+
+def test_a_result_prints_on_a_pipe_that_takes_only_cp1252(
+    db: Path, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = project(db)
+    open_pull(gh, path)["title"] = "Add \u2212 and \U0001f389"
+    raw = io.BytesIO()
+    pipe = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", pipe)
+
+    cli_app(["pr-check", path, "12"], standalone_mode=False)
+
+    pipe.flush()
+    assert b"Pull request #12: Add ? and ?" in raw.getvalue()
 
 
 def test_install_skills_never_overwrites_a_file_the_person_changed(

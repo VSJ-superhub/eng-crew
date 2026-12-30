@@ -864,7 +864,7 @@ def build_command(project_path: str, *, resume: str = "",
     # A shared project's session gets no configured server (see eng_crew.hooks).
     apart: dict[str, Any] = {"spec": ""} if hooks.isolation(project_path) else {}
     cmd += mcp_policy.cli_args(extra=_extra_mcp_servers(project_path), own=own, **apart)
-    cmd += hooks.cli_args(project_path)
+    cmd += hooks.cli_args(project_path, person_asks=True)
     if resume:
         cmd += ["--resume", resume]
     if budget_usd is not None:

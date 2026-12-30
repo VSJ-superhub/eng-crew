@@ -914,6 +914,11 @@ def _shared_review(env_file: Path | None) -> Any:
     cfg = load_settings(env_file)
     from eng_crew import shared_review
 
+    # A pull request holds any character, and a Windows pipe may take only
+    # cp1252: a result somebody paid for must still print.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     return cfg, shared_review
 
 
