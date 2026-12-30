@@ -32,9 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -43,9 +41,20 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from . import git_skill, tickets, tracker
+from .github_remote import (
+    _SECRET,
+    GitHubError,
+    Repo,
+    environment,
+    parse_origin,
+    redact,
+)
+from .github_remote import base_env as _base_env
+from .github_remote import gh as _gh  # the seam the tests replace
+from .github_remote import run as _run
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +64,6 @@ NOTE_PREFIX = "github:"
 
 #: How often the periodic check imports, when nothing is configured.
 DEFAULT_INTERVAL_SECONDS = 300.0
-GH_TIMEOUT_SECONDS = 30.0
 FETCH_TIMEOUT_SECONDS = 60.0
 
 #: What an issue carries while its ticket's build is under way or waits for review.
@@ -73,9 +81,6 @@ _LEASE_PREFIX = "github.sync:"
 _SYNCED_AT_PREFIX = "github.synced_at:"
 _LEASE_STALE_SECONDS = 900.0
 
-_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-_SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{10,})")
-_URL_AUTH = re.compile(r"(?<=://)[^/\s'\"]+@")
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 
 
@@ -83,140 +88,14 @@ class SyncRefused(ValueError):
     """A setting that cannot be stored."""
 
 
-class GitHubError(Exception):
-    """A ``gh`` call or an origin that could not be used. Already redacted."""
-
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
-        self.status = status
-
-
-def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
-    """``text`` with no token and no credential from a URL in it."""
-    out = str(text or "")
-    for secret in secrets:
-        if secret:
-            out = out.replace(secret, "[redacted]")
-    return _SECRET.sub("[redacted]", _URL_AUTH.sub("", out))
-
-
-# ── Processes ─────────────────────────────────────────────────────────────────
-
-def _run(cmd: list[str], *, cwd: str | Path | None = None,
-         env: dict[str, str] | None = None,
-         timeout: float = GH_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[str]:
-    """One command that talks to the network. Never raises, never prompts.
-
-    Output goes to files, not pipes: on a timeout a surviving grandchild (ssh,
-    a credential helper) would otherwise hold the pipe open and the wait.
-    """
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try:
-            code = subprocess.run(
-                cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                stdout=out, stderr=err, timeout=timeout,
-            ).returncode
-            failure = ""
-        except subprocess.TimeoutExpired:
-            code, failure = 124, f"timed out after {timeout:.0f}s"
-        except OSError as exc:
-            code, failure = 127, str(exc)
-        out.seek(0)
-        err.seek(0)
-        return subprocess.CompletedProcess(
-            cmd, code, out.read().decode("utf-8", "replace"),
-            failure or err.read().decode("utf-8", "replace"),
-        )
-
-
-def _gh(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    """One ``gh`` call. The seam the tests replace."""
-    exe = shutil.which("gh")
-    if not exe:
-        return subprocess.CompletedProcess(
-            args, 127, "", "the GitHub CLI (gh) is not installed or not on PATH")
-    return _run([exe, *args], env=env)
-
-
-def _base_env() -> dict[str, str]:
-    return {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-            "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
-
+# ── The gh account ────────────────────────────────────────────────────────────
 
 def _environment(host: str, account: str) -> tuple[dict[str, str], tuple[str, ...]]:
     """The environment a call runs in, and the secrets to redact from it."""
-    env = _base_env()
-    if not account:
-        return env, ()
-    for name in _TOKEN_VARS:                    # they would win over --user
-        env.pop(name, None)
-    done = _gh(["auth", "token", "--hostname", host, "--user", account], env)
-    token = (done.stdout or "").strip()
-    if done.returncode != 0 or not token:
-        raise GitHubError(f"gh has no login for the account {account} on {host} — "
-                          f"run `gh auth login`")
-    name = ("GH_TOKEN" if host == "github.com" or host.endswith(".ghe.com")
-            else "GH_ENTERPRISE_TOKEN")
-    env[name] = token
-    return env, (token,)
+    return environment(host, account, _gh)
 
 
 # ── The repository ────────────────────────────────────────────────────────────
-
-@dataclass(frozen=True)
-class Repo:
-    host: str
-    name: str          # owner/repo
-
-
-def _ssh_host(alias: str) -> str:
-    """The real host behind an ssh alias, as several-login setups use. No network."""
-    exe = shutil.which("ssh")
-    if not exe:
-        return alias
-    done = _run([exe, "-G", alias], timeout=5)
-    for line in (done.stdout or "").splitlines():
-        key, _, value = line.partition(" ")
-        if key == "hostname" and value.strip():
-            return value.strip().lower()
-    return alias
-
-
-def parse_origin(url: str) -> Repo | None:
-    """The host and owner/repo a remote address names, or None.
-
-    A local path or an address with any other shape is not guessed at.
-    """
-    text = str(url or "").strip()
-    ssh = False
-    if "://" in text:
-        try:
-            parts = urlsplit(text)
-            host, path = parts.hostname or "", parts.path
-        except ValueError:
-            return None
-        if parts.scheme not in ("http", "https", "ssh", "git", "git+ssh", "ssh+git"):
-            return None
-        ssh = "ssh" in parts.scheme
-    else:
-        # scp style. Two characters at least, so `C:\repo` is not a host.
-        match = re.match(r"^(?:[^@/\\:]+@)?([^@/\\:]{2,}):(?!//)(.+)$", text)
-        if not match:
-            return None
-        host, path, ssh = match.group(1), match.group(2), True
-    segments = [s for s in path.strip("/").split("/") if s]
-    if len(segments) != 2 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", host):
-        return None
-    owner, name = segments[0], segments[1].removesuffix(".git")
-    if not all(re.fullmatch(r"[A-Za-z0-9_.-]+", s) and s.strip(".") for s in (owner, name)):
-        return None
-    host = host.lower()
-    if ssh:
-        host = _ssh_host(host)
-    if host in ("ssh.github.com", "www.github.com"):
-        host = "github.com"
-    return Repo(host, f"{owner}/{name}")
-
 
 def _git(project_path: str, *args: str) -> str:
     """A local, read-only git question about the project."""

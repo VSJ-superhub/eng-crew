@@ -15,7 +15,26 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from eng_crew.config import load_settings
+
+def _stop_for_settings(problem: ValueError) -> SystemExit:
+    """The exit for settings that cannot be used: one line for each, no traceback."""
+    return SystemExit("\n".join(f"FAIL  settings: {line}" for line in str(problem).splitlines()))
+
+
+# The settings are read at import, so a wrong value in .env stops every command
+# here, before one can start.
+try:
+    from eng_crew import config
+except ValueError as exc:
+    raise _stop_for_settings(exc) from None
+
+
+def load_settings(env_file: Path | None = None) -> config.Settings:
+    try:
+        return config.load_settings(env_file)
+    except config.InvalidSettings as exc:
+        raise _stop_for_settings(exc) from None
+
 
 app = typer.Typer(
     name="eng-crew",
@@ -23,6 +42,16 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+@app.callback()
+def _any_character_prints() -> None:
+    # A path or a pull request holds any character, and a Windows pipe may take
+    # only cp1252: a command must not stop because it cannot show one. (Not a
+    # docstring: typer would show it as the help of `eng-crew`.)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 @app.command()
@@ -82,6 +111,35 @@ def run(
         )
     except ImportError:
         console.print("[red]Pipeline modules not yet installed. Run `pip install eng-crew[full]`.[/red]")
+        raise typer.Exit(1)
+
+
+@app.command()
+def doctor(
+    project_path: Path | None = typer.Argument(
+        None, help="A project to check too. Without it, each shared project is checked.",
+        resolve_path=True,
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Find setup problems and show how to correct each one.
+
+    Changes no file, makes no paid model call and shows no secret value. Exits
+    with code 1 if a necessary item is missing.
+    """
+    from eng_crew import doctor as setup
+
+    checks = setup.check(load_settings(env_file), project_path, env_file)
+    colours = {setup.PASS: "green", setup.WARN: "yellow", setup.FAIL: "red"}
+    for check in checks:
+        rest = check.line().removeprefix(check.status)
+        console.print(f"[{colours[check.status]}]{check.status}[/]{escape(rest)}",
+                      highlight=False, soft_wrap=True)
+
+    failed = sum(check.status == setup.FAIL for check in checks)
+    warnings = sum(check.status == setup.WARN for check in checks)
+    console.print(f"\nFailed: {failed}. Warnings: {warnings}.", highlight=False)
+    if failed:
         raise typer.Exit(1)
 
 
@@ -1090,11 +1148,6 @@ def _shared_review(env_file: Path | None) -> Any:
     cfg = load_settings(env_file)
     from eng_crew import shared_review
 
-    # A pull request holds any character, and a Windows pipe may take only
-    # cp1252: a result somebody paid for must still print.
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
     return cfg, shared_review
 
 

@@ -6,104 +6,246 @@ The pipeline runs: **architect → critic → approval → coders → reviewer �
 
 ## Quickstart
 
-### 1. Install
+eng-crew is not on PyPI. Install it from a clone of this repository.
+
+### Before you start
+
+Install these programs:
+
+- [Python](https://www.python.org/downloads/) 3.11 or newer.
+- [git](https://git-scm.com/downloads).
+- [Claude Code](https://claude.ai/code). eng-crew builds with it and uses your Claude login.
+
+Tell git who you are:
 
 ```bash
-pip install eng-crew
+git config --global user.name "Your Name"
+git config --global user.email "you@example.com"
 ```
 
-Or run from source:
+Install Claude Code on Windows, in PowerShell:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+Install Claude Code on macOS or Linux:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+Then open a new terminal and sign in:
+
+```bash
+claude auth login
+```
+
+On Windows, use this installer. eng-crew cannot start the `claude.cmd` script
+that an npm installation makes.
+
+### 1. Install
+
+On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/VSJ-superhub/eng-crew
+cd eng-crew
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[mcp]"
+```
+
+If PowerShell does not run the activation script, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` one time.
+
+On macOS or Linux:
 
 ```bash
 git clone https://github.com/VSJ-superhub/eng-crew
 cd eng-crew
-pip install -e ".[dev]"
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[mcp]"
 ```
+
+The `eng-crew` command works in a terminal where the virtual environment is
+active. To work on eng-crew itself, install `".[dev,mcp]"`.
 
 ### 2. Configure
 
+In the `eng-crew` folder:
+
 ```bash
 cp .env.example .env
 ```
+
+With only a Claude login, add these two lines to `.env`:
+
+```dotenv
+ENG_CREW_TICKET_REVIEWER_PROVIDER=claude_cli
+ENG_CREW_ARCHITECT_PROVIDER=claude_cli
+```
+
+Without them, the ticket review and the planner call the Anthropic API, which
+needs `ANTHROPIC_API_KEY`.
 
 **Where `.env` and the data live.** Running from a clone of this repository,
 eng-crew uses the `.env` and `.eng-crew/` directory beside `eng_crew/` — if you
-already have those, nothing moves. Installed with `pip install eng-crew`, there
-is no such directory to use (it would be `site-packages`), so eng-crew reads
-`~/.eng-crew/.env` and then a `.env` in the directory you run it from, which
-wins; and it keeps its database, logs and run artifacts under `~/.eng-crew`.
-Point that elsewhere with `ENG_CREW_HOME`, or set `ENG_CREW_DATA_DIR` to put
-only the data somewhere specific.
+already have those, nothing moves. Installed as a package (not from a clone),
+there is no such directory to use (it would be `site-packages`), so eng-crew
+reads `~/.eng-crew/.env` and then a `.env` in the directory you run it from,
+which wins; and it keeps its database, logs and run artifacts under
+`~/.eng-crew`. Point that elsewhere with `ENG_CREW_HOME`, or set
+`ENG_CREW_DATA_DIR` to put only the data somewhere specific.
 
-**Free option — Claude CLI (no API key needed):**
+**Other providers.** `ENG_CREW_STACK` selects the models for each role.
+`ENG_CREW_PROVIDER` alone does not change the models of a stack.
 
-```dotenv
-ENG_CREW_PROVIDER=claude_cli
-```
+| `ENG_CREW_STACK` | Builds run on | Plan and review use | You need |
+|---|---|---|---|
+| `quality` (default) | Claude Code | Anthropic API, or your Claude login with the two lines above | A Claude login |
+| `fast` | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | Gemini API | `GEMINI_API_KEY` |
+| `free` | Claude Code | OpenRouter free models | `OPENROUTER_API_KEY` and a Claude login |
 
-Requires [Claude Code CLI](https://claude.ai/code) installed and authenticated:
+For a stack that is not `quality`, delete the `ENG_CREW_*_MODEL` lines from
+`.env`. For the `fast` stack, install the CLI with
+`npm install -g @google/gemini-cli` and run `gemini` one time to sign in. Claude
+Code also drafts acceptance criteria and runs Ideate, in every stack.
 
-```bash
-npm install -g @anthropic-ai/claude-code
-claude   # follow the login prompt once
-```
-
-**Free option — Gemini CLI (no API key needed):**
-
-```dotenv
-ENG_CREW_PROVIDER=gemini_cli
-```
-
-Requires [Gemini CLI](https://github.com/google-gemini/gemini-cli) installed and authenticated:
+### 3. Check the setup
 
 ```bash
-npm install -g @google/gemini-cli
-gemini   # follow the Google login prompt once
+eng-crew doctor                        # this computer, and each shared project
+eng-crew doctor /path/to/your/project  # this computer and one project
 ```
 
-**Paid API options:**
+`doctor` prints one line for each check: `PASS`, `WARN` or `FAIL`, with the
+correction. It checks Python, git and your git identity, the provider CLI and
+its sign-in, the keys that the roles need, the MCP extra, the data directory,
+the dashboard port, the `.env` files and the user skills. For a project with the
+[GitHub import](#github-issues) on, it also checks the `gh` sign-in, access to
+the repository and the default branch.
 
-```dotenv
-# Anthropic API
-ENG_CREW_PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
+It changes no file, makes no paid model call and shows no secret value. It exits
+with code 1 if a necessary item is missing.
 
-# Google Gemini API
-ENG_CREW_PROVIDER=gemini
-GEMINI_API_KEY=...
+### 4. Add eng-crew to Claude Code
 
-# OpenRouter (access many models via one key)
-ENG_CREW_PROVIDER=openrouter
-OPENROUTER_API_KEY=...
+This registers eng-crew's MCP server for all your Claude Code sessions. Run the
+command in the `eng-crew` folder.
+
+On Windows, in PowerShell:
+
+```powershell
+claude mcp add --scope user project-starter -- "$PWD\.venv\Scripts\python.exe" -m eng_crew.mcp_server
 ```
 
-### 3. Run a task
+On macOS or Linux:
 
 ```bash
-eng-crew run --project /path/to/your/project "Add pagination to the users table — 20 rows per page"
+claude mcp add --scope user project-starter -- "$PWD/.venv/bin/python" -m eng_crew.mcp_server
 ```
 
-The dashboard opens automatically at **http://localhost:9000** where you can approve the plan and watch progress live.
-
-### 4. Approve and go
-
-The pipeline pauses for human-in-the-loop approval after the architect produces a plan. Visit the dashboard, review the subtasks, then click **Approve** to start coding.
-
-To skip approval (fully autonomous mode):
+Then install eng-crew's [user skills](#ask-claude-code-the-user-skill):
 
 ```bash
-eng-crew run --no-approval --project /path/to/project "Fix the login bug"
+eng-crew install-skills
 ```
 
-## Docker
+### 5. Run a task
+
+Start the dashboard in a second terminal. Activate the virtual environment there
+too.
 
 ```bash
-cp .env.example .env
-# edit .env with your API key
-docker compose up
+eng-crew dashboard
 ```
 
-Dashboard: **http://localhost:9000**
+Open **http://localhost:9000**. Then run a task:
+
+```bash
+eng-crew run "Add pagination to the users table, 20 rows per page" /path/to/your/project
+```
+
+The dashboard shows the progress. The work is on a new branch of your project.
+
+With `ENG_CREW_ENABLE_MULTI_AGENT=true`, the run stops after the architect makes
+a plan. Review the subtasks on the dashboard, then click **Approve**. To skip the
+approval:
+
+```bash
+eng-crew run --no-approval "Fix the login bug" /path/to/your/project
+```
+
+## Set up one shared project for a group
+
+Each person runs a separate eng-crew: a separate tracker database and a separate
+Claude login. The group shares one GitHub repository. GitHub holds the task list
+and the pull requests.
+
+### One time, for the repository
+
+1. Create the repository on GitHub.
+2. Give each person write access to it.
+3. Write the team decisions in the `CLAUDE.md` of the repository. Each person's
+   builds read it.
+4. Add `.env` and `.yourmemory/` to the `.gitignore` of the repository.
+5. Agree to merge only through eng-crew. See
+   [Review and merge shared pull requests](#review-and-merge-shared-pull-requests).
+
+### Each person, one time
+
+1. Do the [Quickstart](#quickstart) steps 1 to 3.
+2. Install the [GitHub CLI](https://cli.github.com/).
+3. Sign in to GitHub and get the project. Replace `OWNER`, `REPO` and
+   `YOUR-LOGIN` with your values.
+
+```bash
+gh auth login
+gh auth setup-git
+git clone https://github.com/OWNER/REPO
+```
+
+4. Mark the project as shared, then turn on the import with your login.
+
+```bash
+eng-crew shared      /path/to/REPO on
+eng-crew github-sync /path/to/REPO on --account YOUR-LOGIN
+eng-crew auto-pr     /path/to/REPO on   # optional: a pull request for each finished ticket
+```
+
+5. Install the user skills.
+
+```bash
+eng-crew install-skills
+```
+
+6. Register the MCP server with `claude mcp add`, as in
+   [Quickstart step 4](#4-add-eng-crew-to-claude-code).
+7. Check the setup. Correct each `FAIL` line.
+
+```bash
+eng-crew doctor /path/to/REPO
+```
+
+### Day to day
+
+1. One person [creates the issues](#create-and-change-shared-issues) from a goal
+   and assigns them.
+2. Each person imports the assigned issues with `eng-crew sync /path/to/REPO`.
+3. Each person approves and builds their tickets.
+4. A different person [checks and merges](#review-and-merge-shared-pull-requests)
+   each pull request.
+
+To update eng-crew, run these commands in the `eng-crew` folder. All persons must
+use the same version or a newer one.
+
+```bash
+git pull
+pip install -e ".[mcp]"
+eng-crew install-skills
+```
 
 ## Configuration reference
 
@@ -111,7 +253,8 @@ All settings are environment variables (see `.env.example` for the full list).
 
 | Variable | Default | Description |
 |---|---|---|
-| `ENG_CREW_PROVIDER` | `claude_cli` | LLM provider: `claude_cli`, `gemini_cli`, `anthropic`, `gemini`, `openrouter` |
+| `ENG_CREW_STACK` | `quality` | The models for each role: `quality`, `fast`, `local`, `deepseek`, `free` |
+| `ENG_CREW_PROVIDER` | `claude_cli` | LLM provider for a role that the stack does not name: `claude_cli`, `gemini_cli`, `anthropic`, `gemini`, `openrouter` |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key (only needed for `anthropic` provider) |
 | `GEMINI_API_KEY` | — | Google Gemini API key (only needed for `gemini` provider) |
 | `OPENROUTER_API_KEY` | — | OpenRouter API key (only needed for `openrouter` provider) |
@@ -648,7 +791,7 @@ The bot is an optional surface for the same ticket queue, so a plan made at a
 desk can be worked from a phone.
 
 ```bash
-pip install 'eng-crew[discord]'         # the bot's one extra dependency
+pip install -e ".[discord]"             # in the eng-crew folder: the bot's extra dependency
 # put DISCORD_BOT_TOKEN=... in your .env, then:
 eng-crew discord --check                # will it start? says what is missing
 eng-crew discord                        # run it in the foreground
@@ -784,7 +927,8 @@ way — asking for it is asking for it.
 ## CLI reference
 
 ```
-eng-crew run      --project PATH  "task description"   Run a task
+eng-crew run      "task description" PATH              Run a task
+eng-crew doctor   [PATH]                               Check the setup and show how to correct it
 eng-crew show     TICKET_ID [--prompt]                 Show one ticket
 eng-crew ticket   TICKET_ID                            Build one ticket
 eng-crew move     TICKET_ID STATUS [--reason TEXT]     Change a ticket's status by hand
@@ -817,8 +961,12 @@ eng-crew discord  [--check]                             Run the Discord bot, or 
 
 ## Troubleshooting
 
+**Something does not work after the installation**
+Run `eng-crew doctor`. It names each problem and its correction.
+
 **`ModuleNotFoundError: No module named 'eng_crew'`**
-Run `pip install -e .` from the project root, or `pip install eng-crew` from PyPI.
+Activate the virtual environment, then run `pip install -e .` in the `eng-crew`
+folder.
 
 **Dashboard not opening**
 Check `ENG_CREW_DASHBOARD_PORT` is not in use: `lsof -i :9000` (macOS/Linux) or `netstat -ano | findstr 9000` (Windows).
@@ -837,7 +985,7 @@ or turn the step off with `ENG_CREW_TICKET_REVIEW_ENABLED=false`.
 **The Discord bot will not come online**
 Run `eng-crew discord` and it prints the reason instead of hiding it in a log:
 no `DISCORD_BOT_TOKEN`, the optional extra not installed
-(`pip install 'eng-crew[discord]'`), a token Discord rejects, or the Message
+(`pip install -e ".[discord]"` in the `eng-crew` folder), a token Discord rejects, or the Message
 Content intent not enabled for your app in the Discord Developer Portal
 (your app -> Bot -> Privileged Gateway Intents). Started as a service, the
 bot's output is in `<data dir>/logs/discord_bot.log`.
@@ -910,39 +1058,60 @@ empty, `/mcp` ignores the header and fetches no keys. The keys are cached for
 
 ## Optional MCP integrations
 
-eng-crew works alongside yourmemory, an MCP server that gives the agents and your Claude/Gemini CLI sessions persistent memory. It is optional but recommended.
+eng-crew works without any other MCP server. yourmemory is one that you can add
+to your own Claude Code sessions.
 
 ---
 
 ### yourmemory — persistent memory across sessions
 
-A local, offline-first memory store built in Rust. Any Claude Code or Gemini CLI session running in your project directory shares the same memory — agents remember past decisions, context, and lessons without re-reading files from scratch each time.
+yourmemory is optional. It is a personal memory for your own Claude Code
+sessions: a local, offline-first store. Source:
+[github.com/VSJ-superhub/rusty-mempalace](https://github.com/VSJ-superhub/rusty-mempalace).
 
-**Install:**
+It is not on crates.io, so build it from the source. You need:
+
+- Rust, from [rustup.rs](https://rustup.rs).
+- A C compiler. On Windows, install the Visual Studio C++ Build Tools. On macOS,
+  install the Xcode Command Line Tools. On Linux, install `build-essential`,
+  `pkg-config` and `libssl-dev`, or the equivalent packages.
+
+Build and install it:
+
 ```bash
-cargo install yourmemory        # installs yourmemory + yourmemory-mcp binaries
-cd /your/project
-yourmemory init                 # creates .yourmemory/ in the project
-yourmemory setup claude         # wires the MCP server into Claude Code
+git clone https://github.com/VSJ-superhub/rusty-mempalace
+cd rusty-mempalace
+cargo install --locked --path cli
 ```
 
-Open a new Claude Code session and memory is active. Source: [github.com/VSJ-superhub/rusty-mempalace](https://github.com/VSJ-superhub/rusty-mempalace)
+This installs `yourmemory` and `yourmemory-mcp` in the Cargo `bin` folder, which
+rustup adds to your `PATH`. Open a new terminal, then register the server.
 
-**One canonical palace across all projects (recommended).** `yourmemory setup claude` wires the server automatically, but by default each project's `.yourmemory/` is a separate store — so lessons scatter instead of compounding. To make every project share **one cross-project brain** (the substrate that lets the crew actually get better over time), pin the palace with `YOURMEMORY_PALACE` in `~/.claude/settings.json`:
-```json
-{
-  "mcpServers": {
-    "yourmemory": {
-      "command": "yourmemory-mcp",
-      "args": [],
-      "env": { "YOURMEMORY_PALACE": "/absolute/path/to/your/.yourmemory" }
-    }
-  }
-}
+On Windows, in PowerShell:
+
+```powershell
+claude mcp add --scope user yourmemory -e YOURMEMORY_PALACE="$HOME\.yourmemory" -- yourmemory-mcp
 ```
-> `YOURMEMORY_PALACE` points at the directory holding `palace.db`. When set, every project's agents read and write the same shared palace regardless of working directory; unset, the server falls back to per-project walk-up resolution.
 
-**Tools exposed:** `wakeup`, `search`, `store_fact`, `recall` (plus `persist`, `update_fact`, `invalidate_fact`, knowledge-graph and maintenance tools).
+On macOS or Linux:
+
+```bash
+claude mcp add --scope user yourmemory -e YOURMEMORY_PALACE="$HOME/.yourmemory" -- yourmemory-mcp
+```
+
+`YOURMEMORY_PALACE` is the folder of the database. With it, all your projects use
+one database in your home folder, and no project folder gets one. Open a new
+Claude Code session to use it.
+
+> **Warning: do not share a memory database.** It holds facts from every project
+> of its owner, the private projects too. Do not send it to another person, do
+> not commit it and do not put it in a shared folder. Write team decisions in the
+> `CLAUDE.md` of the shared repository.
+
+The main tools are `wakeup`, `search`, `store_fact`, `recall` and `persist`.
+
+Builds do not get yourmemory unless you add it to `ENG_CREW_AGENT_MCP_SERVERS`.
+Builds of a shared project never get it.
 
 ---
 

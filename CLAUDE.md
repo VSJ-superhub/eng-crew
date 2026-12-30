@@ -14,7 +14,23 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   keeps its data under `~/.eng-crew` (`ENG_CREW_HOME`), never in site-packages
   (`eng_crew/config.py`: `is_source_checkout`, `env_files`, `default_data_dir`).
 - Cross-platform (Windows, macOS, Linux)
-- Clean install: `pip install eng-crew` or `docker compose up`
+- Clean install: `pip install eng-crew` or `docker compose up` (the goal; today
+  the package is not on PyPI and there are no Docker files, so the README gives
+  the install from a clone and must name no command that fails)
+- `eng-crew doctor [project]` (`eng_crew/doctor.py`) checks a person's setup,
+  one `PASS`/`WARN`/`FAIL` line per check with the fix, and exits 1 on a `FAIL`
+  (a necessary item); an optional part only warns. It is read-only: it writes no
+  file, makes no model call (of `claude` it asks only `auth status`, after the
+  help text shows that the version has it) and shows no secret value. It must
+  not import a module that opens the tracker — that creates and migrates the
+  database — so projects are read from a temporary copy, and the pure GitHub
+  helpers it shares with the import are in `eng_crew/github_remote.py`. With no
+  path it checks each shared project; a private project that is not named is
+  not looked at. A new setup requirement belongs in it. The settings are read
+  when `eng_crew.config` is imported, so a wrong value in `.env` stops every
+  command: `config.InvalidSettings` names the setting, its file and the fix, but
+  never the value, and `cli.py` prints it as a `FAIL` line. Tests:
+  `tests/test_doctor.py`.
 - Multi-agent pipeline: architect → critic → HITL approval → specialist coders → reviewer → executor
 - The unit of work is a **ticket** (`eng_crew/tickets.py`), not a sprint. Tickets
   carry acceptance criteria and move along a fixed lifecycle: backlog → ready →

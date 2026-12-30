@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from typing import Literal, Optional, Dict
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import models
@@ -60,6 +60,15 @@ def default_data_dir(root: Path = _ENG_CREW_ROOT) -> Path:
     if is_source_checkout(root):
         return root / ".eng-crew"
     return user_dir()
+
+
+#: The key each API provider needs. A CLI session or a local model needs none.
+API_KEY_VARS = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+}
 
 
 class Settings(BaseSettings):
@@ -396,10 +405,50 @@ class Settings(BaseSettings):
         return self.data_dir
 
 
+class InvalidSettings(ValueError):
+    """A setting that cannot be used. The message names it and the correction,
+    and never holds its value, which can be a secret in the wrong place."""
+
+
+def _setting_source(name: str, files: list[Path]) -> str:
+    """Where the value of ``name`` comes from: the environment wins over a file."""
+    if any(key.upper() == name for key in os.environ):
+        return "the environment"
+    for path in reversed(files):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        keys = (ln.partition("=")[0].strip().removeprefix("export ").strip() for ln in lines)
+        if any(key.upper() == name for key in keys):
+            return str(path)
+    return "your settings"
+
+
+def _invalid_settings(exc: ValidationError, files: list[Path]) -> InvalidSettings:
+    problems = []
+    for error in exc.errors(include_url=False, include_input=False):
+        field = str(error["loc"][0]) if error["loc"] else ""
+        name = (f"ENG_CREW_{field}" if field in Settings.model_fields else field).upper()
+        # A validator of our own can quote the value; pydantic's messages do not.
+        reason = ("the value is not valid" if error["type"] in ("value_error", "assertion_error")
+                  else error["msg"])
+        problems.append(f"{name} in {_setting_source(name, files)}: {reason}. "
+                        "Fix: correct the value or remove the setting")
+    return InvalidSettings("\n".join(problems))
+
+
 def load_settings(env_file: str | Path | None = None) -> Settings:
-    if env_file is not None:
-        return Settings(_env_file=str(env_file))
-    return Settings(_env_file=[str(p) for p in env_files()])
+    files = [Path(env_file)] if env_file is not None else env_files()
+    try:
+        return Settings(_env_file=[str(p) for p in files])
+    except ValidationError as exc:
+        raise _invalid_settings(exc, files) from None
+    except UnicodeDecodeError:
+        # PowerShell's `>` writes UTF-16.
+        names = " or ".join(str(p) for p in files if p.is_file())
+        raise InvalidSettings(f"{names} is not a UTF-8 text file. "
+                              "Fix: save it again with the encoding UTF-8") from None
 
 
 def load_env_into_environ(env_file: str | Path | None = None) -> None:
