@@ -86,6 +86,35 @@ def run(
 
 
 @app.command()
+def doctor(
+    project_path: Path | None = typer.Argument(
+        None, help="A project to check too. Without it, each shared project is checked.",
+        resolve_path=True,
+    ),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Find setup problems and show how to correct each one.
+
+    Changes no file, makes no paid model call and shows no secret value. Exits
+    with code 1 if a necessary item is missing.
+    """
+    from eng_crew import doctor as setup
+
+    checks = setup.check(load_settings(env_file), project_path, env_file)
+    colours = {setup.PASS: "green", setup.WARN: "yellow", setup.FAIL: "red"}
+    for check in checks:
+        rest = check.line().removeprefix(check.status)
+        console.print(f"[{colours[check.status]}]{check.status}[/]{escape(rest)}",
+                      highlight=False, soft_wrap=True)
+
+    failed = sum(check.status == setup.FAIL for check in checks)
+    warnings = sum(check.status == setup.WARN for check in checks)
+    console.print(f"\nFailed: {failed}. Warnings: {warnings}.", highlight=False)
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command()
 def dashboard(
     host: str = typer.Option("127.0.0.1", "--host", help="Host to bind the dashboard server."),
     port: int = typer.Option(0, "--port", "-p", help="Port for the dashboard (0 = use config value)."),

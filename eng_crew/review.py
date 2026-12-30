@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import models, prompts, tracing, tracker
+from .config import API_KEY_VARS
 
 log = logging.getLogger(__name__)
 
@@ -106,15 +107,6 @@ NO_TOOLS = (
 SANDBOX_KWARGS = {
     "disallowed_tools": ",".join(NO_TOOLS), "no_mcp": True, "max_turns": 1,
     "effort": models.CAREFUL_EFFORT,
-}
-
-#: The key each API provider needs. A provider with no key cannot be reached,
-#: and that is an outage, not a rejection.
-_API_KEYS = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-    "deepseek": "DEEPSEEK_API_KEY",
 }
 
 #: The review is one call on a bounded prompt; a huge diff is truncated rather
@@ -195,7 +187,7 @@ def _settings(settings: Any = None) -> Any:
 
 def _missing_key(provider: str, settings: Any) -> str | None:
     """The name of the credential this provider needs and does not have."""
-    var = _API_KEYS.get(provider)
+    var = API_KEY_VARS.get(provider)
     if not var:
         return None          # a CLI session or a local model: nothing to hold
     if os.environ.get(var):

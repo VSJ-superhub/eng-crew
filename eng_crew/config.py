@@ -62,6 +62,15 @@ def default_data_dir(root: Path = _ENG_CREW_ROOT) -> Path:
     return user_dir()
 
 
+#: The key each API provider needs. A CLI session or a local model needs none.
+API_KEY_VARS = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="ENG_CREW_",
