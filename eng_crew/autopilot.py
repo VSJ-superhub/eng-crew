@@ -665,12 +665,14 @@ def sweep(settings: Any = None) -> list[Pull]:
     hold the WIP slot the pull is looking for. It is done here and not in
     :func:`pull`, which runs no git command.
     """
-    from . import github_sync, shipping
+    from . import github_sync, pull_requests, shipping
 
     results: list[Pull] = []
     # The GitHub import first, so holds and blockers are current for the pulls.
     try:
-        github_sync.sweep(settings)
+        for synced in github_sync.sweep(settings):
+            if synced.ok:                    # just fetched
+                pull_requests.keep_mergeable(synced.project_path)
     except Exception as exc:                                  # pragma: no cover
         log.warning("the GitHub sync could not run: %s", exc)
     try:

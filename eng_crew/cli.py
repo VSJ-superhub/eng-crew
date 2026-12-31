@@ -907,12 +907,15 @@ def sync(
 ) -> None:
     """Import your assigned GitHub issues now, and fetch origin. Builds nothing."""
     load_settings(env_file)
-    from eng_crew import github_sync
+    from eng_crew import github_sync, pull_requests
 
     result = github_sync.sync_project(str(project_path))
     console.print(result.detail, markup=False, soft_wrap=True)
     if not result.ok:
         raise typer.Exit(1)
+    for ticket_id in pull_requests.keep_mergeable(str(project_path)):
+        console.print(f"Ticket {ticket_id}: its pull request keeps both lessons now.",
+                      markup=False, soft_wrap=True)
     for ticket_id in result.imported:
         _say_ticket(ticket_id)
 
@@ -1141,6 +1144,28 @@ def pull_request(
     if result.conflicts:
         console.print("It conflicts with the default branch. Merge that branch into "
                       "it before it can be merged.", style="yellow", soft_wrap=True)
+
+
+@app.command("lesson")
+def lesson(
+    ticket_id: int = typer.Argument(..., help="A ticket with no open pull request."),
+    text: str = typer.Argument(..., help="One rule for the team, 200 characters maximum."),
+    actor: str = typer.Option("user", "--actor", help="Who writes it."),
+    env_file: Path | None = typer.Option(None, "--env", help="Path to .env file."),
+) -> None:
+    """Write the lesson that a ticket's pull request adds to CLAUDE.md.
+
+    It takes the place of the drafted one. Only a person can write it.
+    """
+    load_settings(env_file)
+    from eng_crew import lessons
+
+    try:
+        stored = lessons.set_by_hand(ticket_id, text, actor)
+    except lessons.Refused as exc:
+        raise _refused(exc) from None
+    console.print(f"Ticket {ticket_id}: its pull request will add this lesson: {stored}",
+                  markup=False, highlight=False, soft_wrap=True)
 
 
 def _shared_review(env_file: Path | None) -> Any:

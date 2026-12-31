@@ -861,3 +861,27 @@ def test_the_pull_request_skill_is_installed_with_the_others(
     skill.write_bytes(original + b"\nMy own note.\n")
     assert dict(skill_install.install())[skill] == "kept"
     assert skill.read_bytes().endswith(b"My own note.\n")
+
+
+def test_the_check_keeps_both_lessons_when_two_pull_requests_add_one(
+    db: Path, gh: FakeGitHub
+) -> None:
+    path = project(db)
+    head = "## Lessons learned\n\n- Keep the old rule.\n"
+    commit_on(path, "main", {"CLAUDE.md": head}, who="ana")
+    pull = open_pull(gh, path, files={**FEATURE, "CLAUDE.md": head + "- Rule of Bob.\n"})
+    # An eng-crew pull request: only its lesson conflicts are corrected by eng-crew.
+    _git("push", "-q", "origin", f"{pull['head']['sha']}:refs/heads/eng-crew/change-12",
+         cwd=Path(path))
+    pull["head"]["ref"] = "eng-crew/change-12"
+    commit_on(path, "main", {"CLAUDE.md": head + "- Rule of Cleo.\n"}, who="cleo")
+    before = checkout_state(path)
+
+    report = shared_review.check(path, 12, "ana")
+
+    assert report.tests == shared_review.PASSED, report.tests_detail
+    assert report.head_sha == gh.ref("eng-crew/change-12") != pull["base"]["ref"]
+    assert checkout_state(path) == before
+    shared_review.merge(path, 12, "ana")
+    text = _git("show", "main:CLAUDE.md", cwd=gh.bare)
+    assert "- Rule of Cleo.\n- Rule of Bob." in text and "<<<<<<<" not in text

@@ -14,7 +14,11 @@ What it does and does not do:
 
   - It pushes one new branch under :data:`REMOTE_PREFIX`, named with the run's
     random marker so two installations cannot collide. It never pushes the
-    default branch, never forces and never merges.
+    default branch, never forces and never merges a pull request.
+  - A difficult ticket's lesson goes into the same pull request
+    (:mod:`eng_crew.lessons`). The only later push is :func:`keep_mergeable`'s:
+    the default branch merged into the branch, to keep both lessons of two pull
+    requests.
   - It publishes only this ticket's work. Commits of a local branch that are
     not on GitHub, and a change that holds a path of this computer, stop it.
     Commit messages that carry more than the ticket's name and the run line
@@ -33,11 +37,14 @@ import secrets
 import subprocess
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
-from . import git_skill, github_sync, run_marker, tickets, tracker
+from . import git_skill, github_sync, lessons, run_marker, tickets, tracker
+from .github_remote import redact
 
 log = logging.getLogger(__name__)
 
@@ -370,7 +377,7 @@ _REVIEW_LINES = {
 
 
 def _body(ticket: dict[str, Any], run: dict[str, Any], closes: int | None,
-          carried: list[str]) -> str:
+          carried: list[str], lesson: str = "") -> str:
     parts = []
     path = str(ticket.get("project_path") or "")
     if closes:
@@ -378,6 +385,8 @@ def _body(ticket: dict[str, Any], run: dict[str, Any], closes: int | None,
     summary = tickets.display_summary(ticket)
     if summary:
         parts.append(_public(summary, path))
+    if lesson:                      # near the top: the reviewer approves it
+        parts.append(lesson)
     criteria = [re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]?\]\s*)?", "", line).strip()
                 for line in tickets.criteria_of(ticket).splitlines()]
     listed = "\n".join(f"- {_public(c, path)}" for c in criteria if c)
@@ -515,8 +524,16 @@ def _open(ticket_id: int, settings: Any) -> Result:
              for row in [ticket, *prerequisites]
              for r in tracker.get_ticket_runs(int(row["id"]))}
     tip = _clean_history(path, base, sha, ticket, run, names)
-    body = _body(ticket, run, issue, _carried(path, base, sha, prerequisites))
+    lesson = lessons.for_pull_request(ticket, run, tip, base, settings)
+    # Another pull request's lesson may be on the default branch by now.
+    tip = lessons.mergeable(path, lesson.tip, base)
+    body = _body(ticket, run, issue, _carried(path, base, sha, prerequisites), lesson.body)
 
+    # An earlier attempt may have pushed a different commit. Nothing is forced,
+    # so that one stays and this one gets a name of its own.
+    pushed = git_skill.rev_parse(path, f"refs/remotes/origin/{remote}")
+    if pushed and not git_skill.is_contained_in(path, pushed, tip):
+        remote = f"{remote}-{tip[:8]}"
     # Kept before the push, so a repeat after a failure uses the same branch.
     tracker.update_run_pull_request(run["id"], pr_branch=remote)
     _push(path, session, tip, remote)
@@ -534,15 +551,24 @@ def _open(ticket_id: int, settings: Any) -> Result:
                    default=default, settings=settings)
 
 
+@contextmanager
+def lease(ticket_id: int) -> Iterator[None]:
+    """One writer of a ticket's pull request at a time, across processes."""
+    key, token = f"{_LEASE_PREFIX}{ticket_id}", uuid.uuid4().hex
+    if not tracker.claim_app_state(key, token, stale_after=_LEASE_STALE_SECONDS):
+        raise Refused("a pull request for this ticket is being opened now")
+    try:
+        yield
+    finally:
+        tracker.delete_app_state(key, expected=token)
+
+
 def _attempt(ticket_id: int, settings: Any) -> Result:
     """:func:`_open`, one at a time for a ticket, with a failure noted on it."""
     if settings is None:
         from .config import settings as _default
         settings = _default
-    key, token = f"{_LEASE_PREFIX}{ticket_id}", uuid.uuid4().hex
-    if not tracker.claim_app_state(key, token, stale_after=_LEASE_STALE_SECONDS):
-        raise Refused("a pull request for this ticket is being opened now")
-    try:
+    with lease(ticket_id):
         ticket = tracker.get_backlog_item(ticket_id) or {}
         try:
             return _open(ticket_id, settings)
@@ -554,8 +580,49 @@ def _attempt(ticket_id: int, settings: Any) -> Result:
                     ticket.get("project_path") or ""):
                 tickets.note(ticket_id, ACTOR, f"{_FAILED} {reason}")
             raise Refused(reason) from exc
-    finally:
-        tracker.delete_app_state(key, expected=token)
+
+
+def keep_mergeable(project_path: str) -> list[int]:
+    """Correct the open pull requests whose only conflict is in the lessons.
+
+    Run after a fetch, by the periodic check and `eng-crew sync`. Returns the
+    tickets whose branch got the default branch merged into it. Never raises.
+    """
+    updated: list[int] = []
+    if not enabled(project_path):
+        return updated
+    base = github_sync.default_ref(project_path)
+    if not base:
+        return updated
+    for run in tracker.list_pull_request_runs(project_path):
+        ticket_id = int(run["ticket_id"])
+        try:
+            branch = str(run.get("pr_branch") or "")
+            # A shipped ticket's pull request is merged: nothing to ask about.
+            if (not branch.startswith(REMOTE_PREFIX)
+                    or (tracker.get_backlog_item(ticket_id) or {}).get("status")
+                    != tickets.DONE):
+                continue
+            head = git_skill.rev_parse(project_path, f"refs/remotes/origin/{branch}")
+            if (not head or git_skill.is_contained_in(project_path, head, base)
+                    or git_skill.merges_cleanly(project_path, base, head) is not False):
+                continue
+            tip = lessons.mergeable(project_path, head, base)
+            if tip == head:
+                continue
+            session = github_sync._Session(project_path)
+            pull = session.api(f"repos/{session.repo.name}/pulls/{run['pr_number']}")
+            if pull.get("state") != "open":
+                continue
+            _push(project_path, session, tip, branch)
+            updated.append(ticket_id)
+            tickets.note(ticket_id, lessons.ACTOR,
+                         f"{lessons.NOTE_PREFIX} merged {base.removeprefix('origin/')} into "
+                         f"the pull request branch, to keep both lessons")
+        except Exception as exc:
+            log.warning("could not keep the pull request of ticket %s mergeable: %s",
+                        ticket_id, redact(str(exc)))
+    return updated
 
 
 def open_pull_request(ticket_id: int, actor: str, *, settings: Any = None) -> Result:

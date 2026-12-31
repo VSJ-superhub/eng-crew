@@ -2244,6 +2244,16 @@ def get_ticket_runs(ticket_id: int) -> list[dict]:
         return []
 
 
+def list_pull_request_runs(project_path: str) -> list[dict[str, Any]]:
+    """The runs of this project's tickets that have a pull request, oldest first."""
+    key = project_path_key(project_path)
+    rows = _connect().execute(
+        "SELECT * FROM runs WHERE COALESCE(pr_url,'') != '' AND ticket_id IS NOT NULL"
+        " ORDER BY id ASC"
+    ).fetchall()
+    return [dict(r) for r in rows if project_path_key(r["project_path"]) == key]
+
+
 def get_running_ticket_run(ticket_id: int) -> dict[str, Any] | None:
     """The run of this ticket still in status ``running``, newest first, if any."""
     con = _connect()
