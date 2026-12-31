@@ -407,6 +407,38 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   note and is not retried. Shipping stays with the merged-work check, which in
   such a project also reads `origin`'s default branch. Tests:
   `tests/test_pull_requests.py`.
+- A difficult ticket's **lesson** goes into its own pull request
+  (`eng_crew/lessons.py`), so only with `auto_pr` on, however the pull request
+  is opened. It is one line in the "Lessons learned" section of the root
+  `CLAUDE.md` (appended; the section or file is created when absent; every other
+  byte stays). It is committed with git plumbing on top of what is pushed, never
+  on the default branch or in the checkout, and shown in the pull request body.
+  The merge is the approval. A ticket gets one only if its record shows a failed
+  run, a repair pass or a `changes_requested` verdict. A `usage_limit` or
+  `resumed` run does not count, nor a failure of one computer: triage says
+  `environment`, the gate logged `verify_environment` (every failing check timed
+  out or did not launch), or a crash reads as a missing tool, timeout or
+  sign-in. A clean ticket makes no model call. The call
+  (`.claude/skills/write-lesson`, Haiku, no tools, no MCP) is asked once per run,
+  charged to that run, capped at what the ticket has left, and skipped when the
+  budget is spent. `lessons.problems` refuses more than one line or 200
+  characters, HTML comments, headings, `@` mentions, hidden characters and
+  whatever `github_publish.leaks` refuses; a lesson already in the section
+  (normalized) is skipped. At 30 lessons nothing is drafted or added, and the
+  ticket note and pull request say so; nothing is pruned. `eng-crew lesson
+  <ticket_id> "text"` stores a person's line, which replaces the draft; it is
+  refused for a `tickets.ROBOTS` actor, an agent session or an open pull request.
+  A failure is a `lesson:` note and stops nothing. The local retro is unchanged.
+  **Conflicts:** two open pull requests append at the same place, and GitHub
+  honours no merge driver (`merge=union`). So eng-crew keeps both lines itself
+  (`lessons.keep_both`): when the only conflicted file is `CLAUDE.md`, and all of
+  it but the new lessons merges cleanly, it merges the default branch into the
+  `eng-crew/` branch and pushes without force. It does this at open, after each
+  sync (periodic check and `eng-crew sync`, `pull_requests.keep_mergeable`) and
+  at `check` of a shared pull request (the one push that module makes). The merge
+  commit is authored as `eng-crew`, so it makes the reviewer no author of the
+  pull request. Any other conflict is a person's. Such a merge can take the
+  section one past 30. Tests: `tests/test_lessons.py`.
 - **A person can check and merge a shared pull request**
   (`eng_crew/shared_review.py`), eng-crew's own or handmade, in a project that
   is shared with the GitHub import on: its repository, `gh` account and

@@ -40,6 +40,7 @@ from . import (
     git_skill,
     github_sync,
     hooks,
+    lessons,
     models,
     prompts,
     pull_requests,
@@ -123,6 +124,8 @@ class Report:
     limit_usd: float = DEFAULT_LIMIT_USD
     #: Why this person cannot merge it, or "".
     cannot_merge: str = ""
+    #: The check merged the default branch into it to keep two lessons.
+    kept_lessons: bool = False
 
 
 @dataclass
@@ -318,6 +321,23 @@ def _combine(worktree: Path, head_sha: str) -> bool:
     return done.returncode == 0
 
 
+def _keep_lessons(session: Any, path: str, pull: dict[str, Any], base_sha: str,
+                  head_sha: str) -> str:
+    """The head to check. An eng-crew pull request whose only conflict is two
+    lessons first gets the default branch merged into it (eng_crew.lessons)."""
+    branch = str((pull.get("head") or {}).get("ref") or "")
+    if not branch.startswith(pull_requests.REMOTE_PREFIX):
+        return head_sha
+    tip = lessons.mergeable(path, head_sha, base_sha)
+    if tip != head_sha:
+        try:
+            pull_requests._push(path, session, tip, branch)
+        except pull_requests.Refused as exc:
+            log.warning("could not keep both lessons of %s: %s", branch, exc)
+            return head_sha
+    return tip
+
+
 def _run_gate(path: str, number: int, default: str, base_sha: str, head_sha: str,
               files: list[str], settings: Any) -> tuple[str, str, str]:
     """(status, one line, failure output) of the checks on the combined code."""
@@ -507,6 +527,7 @@ def check(project_path: str, number: int, actor: str, *, settings: Any = None) -
             root = git_skill.repo_root(path)
             if not git_skill.rev_parse(root, head_sha):
                 raise Refused("could not fetch the head commit — check it again")
+            listed, head_sha = head_sha, _keep_lessons(session, path, pull, base_sha, head_sha)
             span = f"{base_sha}...{head_sha}"
             files, added, removed = [], 0, 0
             for line in git_skill._git(
@@ -526,7 +547,10 @@ def check(project_path: str, number: int, actor: str, *, settings: Any = None) -
                 files=files, added=added, removed=removed, issues=issues,
                 judged_against=judged,
                 limit_usd=float(getattr(cfg, "pr_check_budget_usd", DEFAULT_LIMIT_USD)),
-                cannot_merge=_own_reason(session, path, pull, base_sha),
+                cannot_merge=_own_reason(session, path,
+                                         {**pull, "head": {**pull["head"], "sha": head_sha}},
+                                         base_sha),
+                kept_lessons=head_sha != listed,
             )
             report.tests, report.tests_detail, report.tests_output = _run_gate(
                 path, int(number), default, base_sha, head_sha, files, cfg)
@@ -814,6 +838,9 @@ def report_text(report: Report) -> str:
     lines.append(f"  Judged against: {report.judged_against}.")
     lines += ["", "Files the reviewer did not see: "
               + (_listed(report.unseen) if report.unseen else "none")]
+    if report.kept_lessons:
+        lines.append(f"eng-crew merged {report.default_branch} into the branch and pushed "
+                     f"it, to keep the lessons of both.")
     if report.generated:
         lines.append(f"Generated files left out of the review: {_listed(report.generated)}")
     lines.append(f"Cost of this check: ${report.cost_usd:.2f} "

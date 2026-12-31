@@ -313,6 +313,10 @@ _GH_MERGE = re.compile(
 _PERSON_COMMAND = re.compile(
     r"eng[-_]crew\b[^;&|\n]*\bpr-(?:merge|check|changes)\b", re.IGNORECASE)
 
+#: And only a person writes a lesson (eng_crew.lessons).
+_LESSON_COMMAND = re.compile(
+    r"eng[-_]crew\b[^;&|\n]*\s+lesson\s+[\"']?\d", re.IGNORECASE)
+
 #: Taking away the variable that marks an agent session (:func:`in_agent_session`).
 #: Without it eng-crew would also open the live tracker.
 _MARKER_REMOVED = re.compile(
@@ -337,6 +341,9 @@ def _person_only_reason(command: str, *, shared: bool) -> str | None:
             "request of a shared project. Ask the person to run `eng-crew "
             "pr-check` and `eng-crew pr-merge`."
         )
+    if _LESSON_COMMAND.search(command):
+        return ("blocked by eng-crew: only a person writes a lesson. Say in your "
+                "summary what the team must learn.")
     if _MARKER_REMOVED.search(command):
         return (
             f"blocked by eng-crew: a session must keep {DATA_DIR_VAR}. It points "

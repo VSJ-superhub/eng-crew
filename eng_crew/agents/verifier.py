@@ -24,6 +24,9 @@ CONTINUATION_TESTS_EVENT = "verify_continuation_tests"
 #: Run event naming the test files a repair changed that the failures never
 #: named. In warn mode the run still passes, so the reviewer is told too.
 TEST_LOCK_EVENT = "verify_test_lock"
+#: Run event: the gate failed only because checks could not start or end on this
+#: computer, so the run teaches the team nothing (eng_crew/lessons.py).
+ENVIRONMENT_EVENT = "verify_environment"
 
 
 def repair_prompt(task: str, result: verify_mod.VerificationResult, *,
@@ -174,6 +177,8 @@ class VerifierAgent(BaseAgent):
                 self._note(run_id, TEST_LOCK_EVENT, "\n".join(violations))
 
         lock_failed = bool(violations) and lock_mode == verify_mod.LOCK_STRICT
+        if result.environment_only:
+            self._note(run_id, ENVIRONMENT_EVENT, result.summary())
 
         # Only worth asking "do these tests prove anything?" once the suite is
         # green. On a broken tree the answer is noise, and it costs a checkout.

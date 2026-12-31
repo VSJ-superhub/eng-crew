@@ -553,7 +553,7 @@ _NEVER_ACTIONS = {("git", "submodule"): {"foreach"}, ("git", "bisect"): {"run"}}
 _EXEC_ARGS = {"find": {"-exec", "-execdir", "-ok", "-okdir"}}
 #: eng-crew's own commands that a person decides on, one call at a time.
 _OWN_PROGRAMS = frozenset({"eng-crew", "eng_crew"})
-_OWN_PERSON_COMMANDS = frozenset({"pr-check", "pr-merge", "pr-changes"})
+_OWN_PERSON_COMMANDS = frozenset({"pr-check", "pr-merge", "pr-changes", "lesson"})
 #: Shell grammar that is not a plain command; a part starting with one is not read.
 _KEYWORDS = frozenset({
     "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case",
@@ -718,7 +718,7 @@ def _part_rule(part: str) -> str | None:
                 or re.fullmatch(r"(?:python|pythonw|pypy|py)[\d.]*", name)):
             return None
     name = _program_name(program)
-    # Checking, merging and reviewing a pull request ask every time.
+    # Checking, merging and reviewing a pull request, and a lesson, ask every time.
     if name in _OWN_PROGRAMS and _OWN_PERSON_COMMANDS & set(words[1:]):
         return None
     if _EXEC_ARGS.get(name, set()) & {w.lower() for w in words[1:]}:

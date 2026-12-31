@@ -164,7 +164,8 @@ def bare_refs(tmp_path: Path) -> dict[str, str]:
 def build(path: str, *, filename: str = "loader.py", name: str = "Load the page faster",
           base: str = "origin/main", gate: str = "completed",
           depends_on: list[int] | None = None, issue: int | None = 7,
-          content: str = "FAST = True\n") -> tuple[int, int]:
+          content: str = "FAST = True\n",
+          before_run: Any = None) -> tuple[int, int]:
     """A ticket in review whose run left one commit on its own branch."""
     github = None
     if issue is not None:
@@ -179,12 +180,14 @@ def build(path: str, *, filename: str = "loader.py", name: str = "Load the page 
         tickets.set_dependencies(ticket_id, depends_on)
     tickets.move(ticket_id, tickets.READY, "ana")
     tickets.move(ticket_id, tickets.IN_PROGRESS, "ana", settings=Settings(wip_limit=20))
+    if before_run:
+        before_run(ticket_id)                       # an earlier build of the ticket
     run_id = tracker.create_run(f"{name} {AGENT_PROMPT}", path, ticket_id=ticket_id)
     branch = f"ai-team/{run_id}-{filename.replace('.', '-')}"
     worktree = Path(path).parent / f"wt-{run_id}"
     _git("worktree", "add", "-q", "--no-track", "-b", branch, str(worktree), base,
          cwd=Path(path))
-    (worktree / filename).write_text(content, encoding="utf-8")
+    (worktree / filename).write_text(content, encoding="utf-8", newline="")
     _git("add", "-A", cwd=worktree)
     marker = (tracker.get_run_detail(run_id) or {})["commit_marker"]
     _git("commit", "-qm",

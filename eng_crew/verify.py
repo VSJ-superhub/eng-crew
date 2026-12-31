@@ -90,6 +90,13 @@ class VerificationResult:
     truncated: bool = False
 
     @property
+    def environment_only(self) -> bool:
+        """Every failure is a check that could not start or did not end here:
+        a fact about this computer more than about the change."""
+        return bool(self.failures) and not self.truncated and all(
+            r.launch_error or r.output.startswith("timed out after") for r in self.failures)
+
+    @property
     def failures(self) -> list[CheckResult]:
         return [r for r in self.results if r.status == FAILED]
 

@@ -667,9 +667,10 @@ the pull request with the button or `eng-crew pr`.
 
 **What it pushes.** eng-crew itself pushes one new branch,
 `eng-crew/issue-<n>-<name>-<random>`. The random part comes from the run, so two
-computers do not use the same name. It never pushes the default branch, never
-uses a force push and never merges here. An agent session still cannot run
-`git push`.
+computers do not use the same name. It never pushes the default branch and never
+uses a force push. It never merges the pull request here. It updates the branch
+later only to keep two [lessons](#lessons-for-the-team). An agent session still
+cannot run `git push`.
 
 **What the pull request shows.** The ticket name, the summary, the "Done when"
 checks, the check result, and `Closes #<issue>`. It does not show the agent
@@ -694,6 +695,47 @@ reads the `Run <id>` line in the commit messages. If your repository squashes
 pull requests, keep the pull request description or the commit messages in the
 squash message. With the title only, ship the ticket yourself.
 
+### Lessons for the team
+
+A difficult ticket can leave one short lesson for your team. eng-crew adds it to
+the "Lessons learned" section of `CLAUDE.md` in the ticket's own pull request.
+Every teammate and every build reads that file. The person who merges the pull
+request approves the lesson. This works only with automatic pull requests on.
+
+```bash
+eng-crew lesson TICKET_ID "Run the migration test after you add a column."
+```
+
+**Which tickets.** A ticket gets a lesson only after a failed build, a repair
+pass or a request for changes. A clean ticket gets none and costs nothing. A
+usage limit does not count. A fault of one computer (a missing tool, a timeout,
+a sign-in) does not count.
+
+**Who writes it.** One cheap model call with no tools drafts it from the recorded
+history. The call counts against the ticket's budget. To write the lesson
+yourself, use `eng-crew lesson` before the pull request opens. Your line replaces
+the draft. An agent cannot use this command.
+
+**What eng-crew refuses.** A lesson is one line of 200 characters maximum. It
+must not hold a local path, a cost, a secret, an agent prompt or data of a
+different project. It must not hold an HTML comment, a heading or an `@` mention.
+eng-crew does not add a lesson that is in the section already. A refusal is a
+note on the ticket, and the pull request opens without a lesson.
+
+**The limit is 30 lessons.** At the limit, eng-crew adds none. It says so on the
+ticket and in the pull request. Delete old lines to make room. eng-crew does not
+delete them.
+
+**Two open pull requests.** Both add a line at the same place, so GitHub shows a
+conflict after you merge the first one. eng-crew corrects this: it merges the
+default branch into the second branch and keeps both lines. It does this at the
+periodic check of the dashboard or the Discord bot, at `eng-crew sync` and at
+`eng-crew pr-check`. It pushes without force. A conflict of any other kind stays
+for a person.
+
+> Wait for this correction before you merge on the GitHub website. Do not use the
+> website's conflict editor for these lines.
+
 ### Review and merge shared pull requests
 
 Check a friend's pull request with tests and a review, then approve and merge
@@ -715,8 +757,10 @@ The same actions are MCP tools: `list_pull_requests`, `check_pull_request`,
 drafts, and that you did not approve or ask changes on at their present commit.
 
 **The check** combines the exact head commit of the pull request with the newest
-default branch in a separate worktree. It runs the tests, build and configured
-linters there. Your checkout does not move. The reviewer then judges the change
+default branch in a separate worktree. If an eng-crew pull request conflicts only
+because of two [lessons](#lessons-for-the-team), the check first pushes a merge
+that keeps both. It runs the tests, build and configured linters in the
+worktree. Your checkout does not move. The reviewer then judges the change
 against the `Done when` list of the linked issue (`Closes #12`). Without such a
 list, it looks only for mistakes and harm, and the result says so. The result
 shows what changed, the tests, the verdict and the files that the reviewer did
@@ -951,6 +995,7 @@ eng-crew issues apply CHANGE_ID                        Write a change that you w
 eng-crew install-skills [--dir DIR]                    Install the user skills for Claude Code
 eng-crew auto-pr  PATH [on|off]                        Show or set automatic pull requests
 eng-crew pr       TICKET_ID                            Open or find a done ticket's pull request
+eng-crew lesson   TICKET_ID "TEXT"                     Write the lesson its pull request adds
 eng-crew pr-list  PATH                                 List the pull requests that wait for your review
 eng-crew pr-check PATH NUMBER                          Test and review one pull request
 eng-crew pr-merge PATH NUMBER [--override REASON]      Approve and merge a checked pull request
