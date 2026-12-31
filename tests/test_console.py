@@ -600,7 +600,10 @@ def test_a_card_left_waiting_by_a_restart_is_closed_as_denied(
 def test_interrupt_stops_the_turn_and_denies_what_was_waiting(
     tmp_path: Path, project: Path, enabled: None,
 ) -> None:
-    spawner = Spawner([BASH])
+    # The second tool keeps the turn open after the denial, as the real CLI does.
+    # With one tool the fake ends its turn at once, and the Console can close stdin
+    # before it writes the interrupt request.
+    spawner = Spawner([BASH, EDIT])
     session = make_manager(tmp_path, spawner).create(str(project))
     session.send("run the tests")
     wait_for(lambda: session.pending())
