@@ -765,6 +765,24 @@ This is a generalized, pip-installable version of a private internal tool. It mu
 - Every execution tier (simple / single-agent / full graph) exits through a deterministic
   verification gate (`eng_crew/verify.py`) that runs the project's own tests and build.
   A run that leaves the tree broken is recorded as `failed`, not `completed`.
+- The gate runs pytest in parallel only for a project that opted in with
+  `[tool.eng-crew] parallel-tests = true` in its `pyproject.toml`
+  (`verify.parallel_opt_in`) and whose interpreter (`python_for`) has
+  pytest-xdist; else it runs the tests as before. Nothing is installed into a
+  project. The command gets `-n N --dist=loadfile`, N from
+  `ENG_CREW_VERIFICATION_TEST_WORKERS` (2; 0 or 1 is serial). N is never derived
+  from the core count (no `-n auto`): 10 processes with antivirus once hung a
+  computer. The red phase stays serial. eng-crew opts in, so its tests must be
+  safe under workers: `tests/conftest.py` gives each worker its own
+  `ENG_CREW_DATA_DIR`. While you work on eng-crew, never run the suite with
+  more than 2 workers, and run no other heavy check at the same time.
+- A check that passes `ENG_CREW_VERIFICATION_TIMEOUT` has its whole process
+  tree killed (`eng_crew/process_tree.py`: a Windows job object, a POSIX process
+  group). The summary names the limit and the setting
+  (`VerificationResult.time_limit_note`), as do the ticket's run note and the
+  dashboard. A pytest run that only timed out, with no failing test reported,
+  gets no repair pass, in a build or a calibration replay (`only_slow`); the
+  run still fails.
 - The gate also runs the linters and type checkers the project has *configured*
   — ruff, mypy, eslint/`npm run lint`, tsc/`npm run typecheck`, cargo clippy —
   detected from files in the repo, never from what happens to be installed, so

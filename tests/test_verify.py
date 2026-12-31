@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -212,19 +213,19 @@ def test_run_check_launches_a_shimmed_command_by_its_resolved_path():
     _shim(bin_dir, "npmshim", "shim-ran")
 
     launched: list[list[str]] = []
-    real_run = verify.subprocess.run
+    real_popen = subprocess.Popen
 
     def spy(cmd, *a, **kw):
         launched.append(list(cmd))
-        return real_run(cmd, *a, **kw)
+        return real_popen(cmd, *a, **kw)
 
     old_path = os.environ["PATH"]
-    verify.subprocess.run = spy
+    setattr(subprocess, "Popen", spy)
     os.environ["PATH"] = str(bin_dir) + os.pathsep + old_path
     try:
         res = run_check(Check("npmshim", ["npmshim", "run", "lint"], "lint"), _tmp(), timeout=30)
     finally:
-        verify.subprocess.run = real_run
+        setattr(subprocess, "Popen", real_popen)
         os.environ["PATH"] = old_path
 
     # Launched by the path shutil.which resolved, not the bare name, and
@@ -239,18 +240,18 @@ def test_run_check_launches_a_shimmed_command_by_its_resolved_path():
 def test_run_check_fails_when_an_available_command_cannot_be_launched():
     """A positive probe followed by an OSError is a failure, never a skip."""
     boom = OSError(2, "[WinError 2] The system cannot find the file specified")
-    real_run = verify.subprocess.run
+    real_popen = subprocess.Popen
     real_which = verify.shutil.which
 
     def explode(cmd, *a, **kw):
         raise boom
 
-    verify.subprocess.run = explode
+    setattr(subprocess, "Popen", explode)
     verify.shutil.which = lambda exe, *a, **kw: f"/usr/bin/{exe}"
     try:
         res = run_check(Check("npm test", ["npm", "test", "--silent"], "test"), _tmp(), timeout=30)
     finally:
-        verify.subprocess.run = real_run
+        setattr(subprocess, "Popen", real_popen)
         verify.shutil.which = real_which
 
     assert res.status == FAILED

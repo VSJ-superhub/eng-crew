@@ -9,9 +9,33 @@ explicit, loud failure instead. A test that wants a model call stubs
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from collections.abc import Iterator
 
 import pytest
+
+
+def _give_this_worker_its_own_data_directory() -> None:
+    """pytest-xdist workers inherit one ENG_CREW_DATA_DIR, so they would share
+    one tracker database. Runs at import, before eng_crew reads the variable.
+
+    The verification gate's scratch directory gets a sibling for each worker,
+    not a child: its parent folder is what marks an agent session
+    (eng_crew.hooks.in_agent_session).
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not worker:
+        return
+    shared = os.environ.get("ENG_CREW_DATA_DIR", "").rstrip("/\\")
+    own = (f"{shared}-{worker}" if shared
+           else tempfile.mkdtemp(prefix=f"eng-crew-test-{worker}-"))
+    os.environ["ENG_CREW_DATA_DIR"] = own
+    if os.environ.get("ENG_CREW_HOME"):
+        os.environ["ENG_CREW_HOME"] = os.path.join(own, "home")
+
+
+_give_this_worker_its_own_data_directory()
 
 
 @pytest.fixture(autouse=True)

@@ -13,7 +13,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import autopilot, budget, resolve, retry, review, tickets, tracker, triage
+from . import autopilot, budget, resolve, retry, review, tickets, tracker, triage, verify
 
 #: A project with nothing building and no activity for this long is "quiet".
 QUIET_AFTER = timedelta(days=7)
@@ -37,6 +37,10 @@ _RUN_WAITS = {
     "awaiting_approval": ("approval", "the plan waits for your approval"),
     "awaiting_clarification": ("clarification", "the agent has a question for you"),
 }
+
+
+def _listed(words: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]]))
 
 
 def plain_name(ticket: dict[str, Any]) -> str:
@@ -68,12 +72,22 @@ def plain_failure(line: str) -> str:
     if found:
         names = [n.strip() for n in re.split(r"[;,]", found["names"]) if n.strip()]
         cut = "truncated output" in names
+        seconds, slow = verify.time_limit_parts(line) or (0, [])
         failed = list(dict.fromkeys(
-            _CHECKS.get(n, n) for n in names if n != "truncated output"))
+            _CHECKS.get(n, n) for n in names
+            if n != "truncated output" and n not in slow))
+        said = []
         if failed:
-            listed = " and ".join(filter(None, [", ".join(failed[:-1]), failed[-1]]))
-            text = f"The {listed} failed."
-            return text + " The agent also stopped before it finished." if cut else text
+            said.append(f"The {_listed(failed)} failed.")
+        if slow:
+            late = _listed(list(dict.fromkeys(_CHECKS.get(n, n) for n in slow)))
+            # Short: the card cuts a long line, and the setting must stay.
+            said.append(f"The {late} did not finish within the {seconds}-second time "
+                        f"limit ({verify.TIME_LIMIT_SETTING}).")
+        if said:
+            if cut:
+                said.append("The agent also stopped before it finished.")
+            return " ".join(said)
     if "truncated before completion" in line:
         return "The agent stopped before it finished."
     return line

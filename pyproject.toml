@@ -48,6 +48,7 @@ dev = [
     "pytest>=8.2.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=5.0.0",
+    "pytest-xdist>=3.5.0",
     "ruff>=0.4.0",
     "mypy>=1.10.0",
 ]
@@ -94,6 +95,10 @@ select = ["E", "F", "I", "UP"]
 python_version = "3.11"
 strict = true
 ignore_missing_imports = true
+
+# The verification gate runs this suite in parallel (eng_crew/verify.py).
+[tool.eng-crew]
+parallel-tests = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

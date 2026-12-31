@@ -69,6 +69,8 @@ class VerifierAgent(BaseAgent):
         max_fixes = getattr(self.settings, "verification_max_fix_attempts", 1)
 
         lint = getattr(self.settings, "verification_lint", True)
+        workers = getattr(self.settings, "verification_test_workers",
+                          verify_mod.DEFAULT_TEST_WORKERS)
 
         agent_output = self._agent_output(state)
         result = verify_mod.verify(
@@ -77,6 +79,7 @@ class VerifierAgent(BaseAgent):
             timeout=timeout,
             base=self._base(state),
             lint=lint,
+            test_workers=workers,
         )
         # Truncation is a fact about the implementation, not about the repair's
         # account of it, so it has to survive the re-verify below.
@@ -101,7 +104,9 @@ class VerifierAgent(BaseAgent):
 
         attempts = 0
         repair_account = ""
-        while not result.passed and attempts < max_fixes:
+        # A test run that was only too slow is not repaired: no change to the
+        # code is known to be needed, and the pass would cost money for nothing.
+        while not result.passed and not result.only_slow and attempts < max_fixes:
             # A repair pass is a new paid step. The build that just overran its
             # ticket's budget was allowed to finish — this is where the spending
             # stops, before another agent session starts. A run with no ticket
@@ -139,6 +144,7 @@ class VerifierAgent(BaseAgent):
                 timeout=timeout,
                 base=self._base(state),
                 lint=lint,
+                test_workers=workers,
             )
             if was_truncated and result.ran_any and not result.failures:
                 # Real checks ran and vouch for the tree: positive evidence that
@@ -177,6 +183,9 @@ class VerifierAgent(BaseAgent):
                 self._note(run_id, TEST_LOCK_EVENT, "\n".join(violations))
 
         lock_failed = bool(violations) and lock_mode == verify_mod.LOCK_STRICT
+        if result.only_slow:
+            print(f"[verify] no repair for a time limit: {result.time_limit_note()}",
+                  file=sys.stderr)
         if result.environment_only:
             self._note(run_id, ENVIRONMENT_EVENT, result.summary())
 
@@ -223,8 +232,9 @@ class VerifierAgent(BaseAgent):
             summary = f"FAILED (untested) — {note}" if untested_failed else f"{summary} [WARNING: {note}]"
         if violations:
             note = "test files rewritten during repair: " + ", ".join(violations)
+            slow = result.time_limit_note()
             summary = (
-                f"FAILED (test lock) — {note}"
+                f"FAILED (test lock) — {note}" + (f"; a check {slow}" if slow else "")
                 if lock_failed
                 else f"{summary} [WARNING: {note}]"
             )

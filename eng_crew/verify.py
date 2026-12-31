@@ -22,11 +22,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import hooks
+from . import hooks, process_tree
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,29 @@ TRUNCATION_MARKER = "[TRUNCATED:"
 # a storage cap, never a judgement cap: the lint baseline comparison is done on
 # the complete output and only the result it produces is cut down to this.
 MAX_CHECK_OUTPUT = 4000
+
+#: How many pytest processes a project that opted in runs
+#: (ENG_CREW_VERIFICATION_TEST_WORKERS). A fixed number, never the core count:
+#: several builds and the dashboard share the computer, and an antivirus that
+#: examines each new program can stop all of them.
+DEFAULT_TEST_WORKERS = 2
+
+#: The setting that limits each check's run time.
+TIME_LIMIT_SETTING = "ENG_CREW_VERIFICATION_TIMEOUT"
+#: A summary's words for checks that hit that limit. Read back by
+#: :func:`time_limit_of`, for the ticket's note and the dashboard.
+_TIME_LIMIT = re.compile(
+    r"hit the time limit of (?P<seconds>\d+)s \(" + TIME_LIMIT_SETTING
+    + r"\): (?P<names>[^\[\n]+)")
+
+#: A failing test as pytest reports it while it runs: an F or E among the
+#: progress dots, or a FAILED/ERROR line that names a test (verbose, xdist).
+_PROGRESS_FAILURE = re.compile(
+    r"^(?=[.sxXR]*[FE])[.FEsxXR]+(?:\s+\[\s*\d+%\])?\s*$", re.MULTILINE)
+_NAMED_FAILURE = re.compile(
+    r"^.*(?:(?:FAILED|ERROR) \S+::|::\S+ (?:FAILED|ERROR)\b)", re.MULTILINE)
+#: The section at the end of pytest's output that names each failed test.
+_SHORT_SUMMARY = "short test summary info"
 
 PASSED = "passed"
 FAILED = "failed"
@@ -78,6 +102,17 @@ class CheckResult:
     # filters downstream of a check — which look for findings that name the
     # run's own files — cannot mistake the absence of findings for a clean run.
     launch_error: bool = False
+    # The check was stopped at its time limit, which is ``time_limit`` seconds.
+    timed_out: bool = False
+    time_limit: int = 0
+    # A timed-out check had already reported a failing test.
+    failing_reported: bool = False
+
+    @property
+    def only_slow(self) -> bool:
+        """A test run that hit its time limit with no failing test reported.
+        No change to the code is known to be needed, so no repair is paid for."""
+        return self.name == "pytest" and self.timed_out and not self.failing_reported
 
     @property
     def ok(self) -> bool:
@@ -94,7 +129,24 @@ class VerificationResult:
         """Every failure is a check that could not start or did not end here:
         a fact about this computer more than about the change."""
         return bool(self.failures) and not self.truncated and all(
-            r.launch_error or r.output.startswith("timed out after") for r in self.failures)
+            r.launch_error
+            or (r.output.startswith("timed out after") and not r.failing_reported)
+            for r in self.failures)
+
+    @property
+    def only_slow(self) -> bool:
+        """Every failure is :attr:`CheckResult.only_slow`, and the build is
+        complete: there is nothing for a repair pass to do."""
+        return (bool(self.failures) and not self.truncated
+                and all(r.only_slow for r in self.failures))
+
+    def time_limit_note(self) -> str:
+        """Which checks hit the time limit, naming it and its setting, or ""."""
+        slow = [r for r in self.failures if r.timed_out]
+        if not slow:
+            return ""
+        return (f"hit the time limit of {slow[0].time_limit}s ({TIME_LIMIT_SETTING}): "
+                + ", ".join(r.name for r in slow))
 
     @property
     def failures(self) -> list[CheckResult]:
@@ -120,7 +172,8 @@ class VerificationResult:
         if self.failures:
             names = ", ".join(r.name for r in self.failures)
             prefix = "FAILED (truncated output; " if self.truncated else "FAILED ("
-            return f"{prefix}{names})"
+            note = self.time_limit_note()
+            return f"{prefix}{names})" + (f" — {note}" if note else "")
         if self.unverified:
             return "UNVERIFIED — no test or build command detected"
         ran = [r.name for r in self.results if r.status == PASSED]
@@ -134,10 +187,45 @@ class VerificationResult:
                 "The previous attempt hit its turn limit and stopped mid-implementation. "
                 "Finish the incomplete work."
             )
+        note = self.time_limit_note()
+        if note:
+            # First, so that no cut of a long report can drop it.
+            chunks.append(f"A check {note}. A time limit is not a failing test.")
         for r in self.failures:
             chunks.append(f"--- {r.name} (`{r.cmd}`) ---\n{r.output}")
         report = "\n\n".join(chunks)
         return report[:max_chars]
+
+
+def time_limit_of(text: str) -> str:
+    """The time-limit words of a summary that :meth:`VerificationResult.summary`
+    wrote, or ""."""
+    found = _TIME_LIMIT.search(text or "")
+    return found.group(0).strip() if found else ""
+
+
+def time_limit_parts(text: str) -> tuple[int, list[str]] | None:
+    """(seconds, names of the checks that hit the limit) in a summary, or None."""
+    found = _TIME_LIMIT.search(text or "")
+    if not found:
+        return None
+    return int(found["seconds"]), [n.strip() for n in found["names"].split(",")]
+
+
+def parallel_opt_in(root: str | Path) -> bool:
+    """Did the repository ask for its pytest suite to run in parallel?
+
+    ``[tool.eng-crew] parallel-tests = true`` in its ``pyproject.toml``. It is
+    the project's own statement that its tests do not depend on their order or
+    on state they share, which nothing here can find out.
+    """
+    try:
+        data = tomllib.loads((Path(root) / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    tool = data.get("tool")
+    ours = tool.get("eng-crew") if isinstance(tool, dict) else None
+    return isinstance(ours, dict) and ours.get("parallel-tests") is True
 
 
 def _has_python_tests(root: Path) -> bool:
@@ -397,6 +485,23 @@ def resolved_cmd(cmd: list[str]) -> list[str]:
     return [found, *cmd[1:]] if found else list(cmd)
 
 
+def _in_parallel(
+    check: Check, root: Path, workers: int, env: dict[str, str] | None = None
+) -> Check:
+    """The pytest check with pytest-xdist, where the project opted in and its
+    interpreter has xdist. Otherwise the check as it is: eng-crew installs
+    nothing into a project."""
+    if check.name != "pytest" or workers < 2 or not parallel_opt_in(root):
+        return check
+    probe = dataclasses.replace(check, cmd=[check.cmd[0], "-m", "xdist"])
+    if not (_tool_available(probe) if env is None else _tool_available(probe, env)):
+        log.info("verify: the project has no pytest-xdist — running its tests one at a time")
+        return check
+    # loadfile keeps one file's tests in one process, in their order.
+    return dataclasses.replace(
+        check, cmd=[*check.cmd, "-n", str(workers), "--dist=loadfile"])
+
+
 class LaunchFailed(Exception):
     """A check the availability probe found, launched, and would not start."""
 
@@ -424,18 +529,45 @@ def _launch(cmd: list[str], cwd: Path, timeout: int,
     environment of the process; it then also gets no standard input.
     """
     given: dict[str, Any] = {} if env is None else {"stdin": subprocess.DEVNULL}
-    return subprocess.run(
+    return process_tree.run(
         resolved_cmd(cmd),
         cwd=cwd,
         env={**os.environ, **hooks.session_env(str(cwd))} if env is None else env,
-        **given,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
-        shell=False,
+        **given,
     )
+
+
+def _timed_out(
+    check: Check, timeout: int, printable: str, exc: subprocess.TimeoutExpired
+) -> CheckResult:
+    """The result of a check stopped at its time limit, in words that nobody
+    can read as a failing test."""
+    parts = [p.decode("utf-8", "replace") if isinstance(p, bytes) else p or ""
+             for p in (exc.output, exc.stderr)]
+    partial = "".join(parts).strip()
+    failing = check.name == "pytest" and bool(
+        _PROGRESS_FAILURE.search(partial) or _NAMED_FAILURE.search(partial))
+    text = (f"timed out after {timeout}s: the check hit its time limit and was stopped. "
+            f"The limit is {TIME_LIMIT_SETTING} ({timeout} seconds).")
+    if check.name == "pytest":
+        text += (" Tests had already failed before the stop." if failing
+                 else " No failing test was reported before the stop.")
+    if partial:
+        text += f"\n\nThe end of the output before the stop:\n{partial[-2000:]}"
+    return CheckResult(check.name, check.kind, FAILED, text, printable,
+                       timed_out=True, time_limit=timeout, failing_reported=failing)
+
+
+def _cap_test_output(output: str, limit: int) -> str:
+    """A failed pytest run cut to ``limit``, with the names of its failed tests
+    first: pytest prints them last, where a cut from the start would lose them."""
+    at = output.rfind(_SHORT_SUMMARY)
+    if len(output) <= limit or at == -1:
+        return output[:limit]
+    start = output.rfind("\n", 0, at) + 1
+    names = output[start:][: limit * 3 // 4]
+    return f"{names}\n\n{output[:start]}"[:limit]
 
 
 def run_check(
@@ -459,10 +591,8 @@ def run_check(
     try:
         proc = (_launch(check.cmd, root, timeout) if env is None
                 else _launch(check.cmd, root, timeout, env))
-    except subprocess.TimeoutExpired:
-        return CheckResult(
-            check.name, check.kind, FAILED, f"timed out after {timeout}s", printable
-        )
+    except subprocess.TimeoutExpired as exc:
+        return _timed_out(check, timeout, printable, exc)
     except OSError as exc:
         return CheckResult(
             check.name,
@@ -481,7 +611,8 @@ def run_check(
 
     status = PASSED if proc.returncode == 0 else FAILED
     if max_output is not None:
-        output = output[:max_output]
+        output = (_cap_test_output(output, max_output)
+                  if check.name == "pytest" and status == FAILED else output[:max_output])
     return CheckResult(check.name, check.kind, status, output, printable)
 
 
@@ -653,9 +784,10 @@ def run_lint_check(
     # Uncapped: the comparison below has to see every finding of both runs.
     given: dict[str, Any] = {} if env is None else {"env": env}
     result = run_check(scoped, project_path, timeout=timeout, max_output=None, **given)
-    if result.launch_error:
-        # A launch failure names no file, so the filters below would read it as
-        # "no findings of ours" and skip the check. It stands as a failure.
+    if result.launch_error or result.timed_out:
+        # Neither a launch failure nor a time limit names a file, so the
+        # filters below would read it as "no findings of ours" and skip the
+        # check. It stands as a failure.
         return result
     if result.status != FAILED:
         return dataclasses.replace(result, output=result.output[:MAX_CHECK_OUTPUT])
@@ -700,6 +832,7 @@ def verify(
     lint: bool = True,
     env: dict[str, str] | None = None,
     changed: list[str] | None = None,
+    test_workers: int = DEFAULT_TEST_WORKERS,
 ) -> VerificationResult:
     """Run every detected check. ``agent_output`` is scanned for truncation.
 
@@ -710,7 +843,8 @@ def verify(
 
     ``env`` is the whole environment of every check, for code from somebody
     else. ``changed`` names the changed files, so that no git command has to
-    run in such a tree.
+    run in such a tree. ``test_workers`` is the most pytest processes a
+    project that opted in runs (:func:`parallel_opt_in`); under 2 is serial.
     """
     truncated = truncated or TRUNCATION_MARKER in (agent_output or "")
     checks = detect_checks(project_path, lint=lint)
@@ -728,6 +862,7 @@ def verify(
                 run_lint_check(c, project_path, changed, timeout=timeout, base=base, **given)
             )
         else:
+            c = _in_parallel(c, Path(project_path).expanduser().resolve(), test_workers, env)
             results.append(run_check(c, project_path, timeout=timeout, **given))
     result = VerificationResult(results=results, truncated=truncated)
     log.info("verify: %s", result.summary())
@@ -1061,7 +1196,9 @@ def _replay_at(
         try:
             proc = _launch(cmd, worktree, timeout)
         except subprocess.TimeoutExpired:
-            return CheckResult(name, RED, SKIPPED, f"timed out after {timeout}s", printable)
+            return CheckResult(
+                name, RED, SKIPPED,
+                f"timed out after {timeout}s (the time limit, {TIME_LIMIT_SETTING})", printable)
         except OSError as exc:
             return CheckResult(
                 name, RED, FAILED, _launch_failure(printable, exc), printable,
