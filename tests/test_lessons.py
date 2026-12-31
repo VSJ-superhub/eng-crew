@@ -336,8 +336,11 @@ def test_a_full_section_gets_no_lesson_and_the_ticket_says_so(
 
 # ── Two open pull requests ───────────────────────────────────────────────────
 
-@pytest.mark.parametrize("shape", ["no file", "a file with no section", "a section",
-                                   "a ticket that edits CLAUDE.md too"])
+@pytest.mark.parametrize("shape", [
+    "no file", "a file with no section", "a section", "a ticket that edits CLAUDE.md too",
+    "an empty section", "an empty section before other text",
+    "a last lesson with no line end", "an edit and a last lesson with no line end",
+])
 def test_two_open_pull_requests_with_lessons_both_merge(
     db: Path, gh: FakeGitHub, writer: Writer, pushes: list[list[str]], shape: str
 ) -> None:
@@ -345,13 +348,19 @@ def test_two_open_pull_requests_with_lessons_both_merge(
     text = b"# Widgets\n\nStack: Python.\n\nMore notes.\n"
     if shape in ("a section", "a ticket that edits CLAUDE.md too"):
         text += b"\n## Lessons learned\n\n- Keep the old rule.\n"
+    elif shape.startswith("an empty section"):
+        text += b"\n## Lessons learned\n"
+        if shape.endswith("other text"):
+            text += b"\n## Releases\n\nTag them.\n"
+    elif shape.endswith("no line end"):
+        text += b"\n## Lessons learned\n\n- Keep the old rule."
     if shape != "no file":
         publish_claude(path, text)
 
     first, _ = difficult(path, filename="a.py", name="Add the cache", issue=1)
     finish(first)
     writer.lesson = OTHER
-    edits = shape == "a ticket that edits CLAUDE.md too"
+    edits = shape == "a ticket that edits CLAUDE.md too" or shape.startswith("an edit")
     second, _ = difficult(
         path, filename="CLAUDE.md" if edits else "b.py", name="Add a column", issue=2,
         content=(text.decode().replace("Stack: Python.", "Stack: Python 3.12.")
@@ -370,8 +379,36 @@ def test_two_open_pull_requests_with_lessons_both_merge(
     assert final.count("## Lessons learned") == 1 and "<<<<<<<" not in final
     if edits:
         assert "Stack: Python 3.12." in final
+    if shape.endswith("no line end"):
+        assert rules(final) == ["Keep the old rule.", LESSON, OTHER]
+    if shape.endswith("other text"):
+        assert final.endswith("\n## Releases\n\nTag them.\n")
     assert _git("rev-parse", "HEAD", cwd=Path(path)) == head
     assert not any(a.startswith(("--force", "+")) or a == "-f" for p in pushes for a in p)
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["lesson only", "with an edit"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("base", [
+    "# P\n\nx\n", "# P\n\nx", "# P\n\nx\n\n\n",
+    "# P\n\n## Lessons learned\n", "# P\n\n## Lessons learned", "# P\n\n## Lessons learned\n\n",
+    "# P\n\n## Lessons learned\n\n## More\n\ny\n", "# P\n\n## Lessons learned\n## More\n",
+    "# P\n\n## Lessons learned\n\n- Old.\n", "# P\n\n## Lessons learned\n\n- Old.",
+    "# P\n\n## Lessons learned\n\n- Old.\n\n## More\n\ny",
+])
+def test_a_lesson_taken_out_again_leaves_no_trace(base: str, eol: str, edited: bool) -> None:
+    """Any blank line or line end left behind is a conflict with the other lesson."""
+    base = base.replace("\n", eol)
+    before = base.replace("# P", "# Q") if edited else base
+    after = lessons.append(lessons.append(before, LESSON), OTHER)
+    assert rules(after)[-2:] == [LESSON, OTHER]
+    assert lessons._without(after, [LESSON, OTHER], base) == before
+
+
+def test_text_added_after_a_last_lesson_stays_on_its_own_line() -> None:
+    base = "# P\n\n## Lessons learned\n\n- Old."
+    ours = lessons.append(base, LESSON) + "\n## More\n\ny\n"
+    assert lessons._without(ours, [LESSON], base).endswith("- Old.\n\n## More\n\ny\n")
 
 
 def test_a_pull_request_opened_after_another_lesson_merged_has_no_conflict(

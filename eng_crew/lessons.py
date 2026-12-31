@@ -142,8 +142,19 @@ def append(text: str, lesson: str) -> str:
     return "".join(lines)
 
 
+def _filled(lines: list[str]) -> list[str]:
+    """The lines that are not blank; the line end of the last one is left out."""
+    filled = [line for line in lines if line.strip()]
+    return filled[:-1] + [filled[-1].rstrip("\r\n")] if filled else []
+
+
 def _without(text: str, added: list[str], base: str) -> str:
-    """``text`` without the lessons it added to ``base``."""
+    """``text`` without the lessons it added to ``base``.
+
+    What :func:`append` put around them goes too: a blank line or a line end
+    left behind is a change in the place where the other lesson was added, and
+    so a conflict.
+    """
     lines = text.splitlines(keepends=True)
     found = _section(lines)
     if not found:
@@ -153,14 +164,27 @@ def _without(text: str, added: list[str], base: str) -> str:
             if (item := _ITEM.match(lines[i].rstrip("\r\n"))) and _has(added, item.group(1))}
     kept = [line for i, line in enumerate(lines) if i not in drop]
     end -= len(drop)
-    if _section(base.splitlines(keepends=True)) or any(x.strip() for x in kept[start + 1:end]):
+    section, tail = kept[start:end], kept[end:]
+    eol = "\r\n" if "\r\n" in text else "\n"
+    base_lines = base.splitlines(keepends=True)
+    was = _section(base_lines)
+    if was:
+        before = base_lines[was[0]:was[1]]
+        if _filled(section) == _filled(before):
+            section = before
+            if tail and not section[-1].endswith(("\n", "\r")):
+                section = [*section[:-1], section[-1] + eol, eol]
+        return "".join(kept[:start] + section + tail)
+    if any(line.strip() for line in section[1:]):
         return "".join(kept)
     # The section is new and now empty: take its heading away too.
-    head, tail = "".join(kept[:start]).rstrip("\r\n"), "".join(kept[end:])
-    if not tail and head == base.rstrip("\r\n"):
-        return base
-    eol = "\r\n" if "\r\n" in text else "\n"
-    return head + (eol if head else "") + (eol if head and tail else "") + tail
+    head = "".join(kept[:start]).rstrip("\r\n")
+    if tail:
+        return head + (eol + eol if head else "") + "".join(tail)
+    ending = base[len(base.rstrip("\r\n")):]
+    if _filled(kept[:start])[-1:] == _filled(base_lines)[-1:]:
+        return head + ending
+    return head + (eol if head else "")
 
 
 # ── Git, with exact bytes and no checkout ────────────────────────────────────
