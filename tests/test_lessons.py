@@ -204,6 +204,38 @@ def test_a_clean_ticket_gets_no_lesson_and_no_model_call(
     assert "Lesson" not in gh.pulls[0]["body"]
 
 
+def red_phase_note(run_id: int) -> None:
+    tracker.log_event(run_id, -1, "verify_red_phase",
+                      LLMResult(text="test_loader passes without the change"))
+
+
+def test_a_gate_note_on_a_build_that_passed_is_not_a_problem(
+    db: Path, gh: FakeGitHub, writer: Writer
+) -> None:
+    """In warn mode the red phase leaves its note and the build still passes."""
+    path = project(db)
+    ticket_id, run_id = build(path)
+    red_phase_note(run_id)
+    finish(ticket_id)
+
+    assert len(gh.pulls) == 1 and writer.prompts == []
+    assert claude_at(db / "origin.git", gh.pulls[0]["head"]) is None
+
+
+def test_a_gate_note_is_evidence_when_there_was_a_problem(
+    db: Path, gh: FakeGitHub, writer: Writer
+) -> None:
+    path = project(db)
+    ticket_id, run_id = build(path)
+    red_phase_note(run_id)
+    asked_for_changes(ticket_id)
+    finish(ticket_id)
+
+    assert rules(pushed(db, gh)) == [LESSON]
+    assert "passes without the change" in writer.prompts[0]
+    assert "the cache is not cleared" in writer.prompts[0]
+
+
 def test_a_failure_that_triage_calls_environment_is_not_a_problem(
     db: Path, gh: FakeGitHub, writer: Writer
 ) -> None:

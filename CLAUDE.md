@@ -414,7 +414,9 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   byte stays). It is committed with git plumbing on top of what is pushed, never
   on the default branch or in the checkout, and shown in the pull request body.
   The merge is the approval. A ticket gets one only if its record shows a failed
-  run, a repair pass or a `changes_requested` verdict. A `usage_limit` or
+  run, a repair pass or a `changes_requested` verdict. A gate note on a build
+  that passed (red phase in warn mode) is evidence only beside one of these. A
+  `usage_limit` or
   `resumed` run does not count, nor a failure of one computer: triage says
   `environment`, the gate logged `verify_environment` (every failing check timed
   out or did not launch), or a crash reads as a missing tool, timeout or

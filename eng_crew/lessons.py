@@ -379,6 +379,7 @@ def _evidence(ticket_id: int) -> list[str]:
     events = tickets.events(ticket_id)
     runs = tracker.get_ticket_runs(ticket_id)
     found: list[str] = []
+    gate_notes: list[str] = []
     for index, run in enumerate(runs):
         rows = tracker.get_run_events(run["id"])
         if any(r["agent_name"] == ENVIRONMENT_EVENT for r in rows):
@@ -402,13 +403,15 @@ def _evidence(ticket_id: int) -> list[str]:
             if name.startswith("verify_repair_"):
                 found.append(f"A repair pass was needed: {_tail(row['result_text'], 800)}")
             elif name in ("verify_red_phase", TEST_LOCK_EVENT):
-                found.append(f"The gate found: {_tail(row['result_text'], 500)}")
+                gate_notes.append(f"The gate found: {_tail(row['result_text'], 500)}")
     changes = f"{review.NOTE_PREFIX} {review.CHANGES_REQUESTED}"
     found += [f"The reviewer asked for changes: {_tail(e['note'][len(changes):], 1000)}"
               for e in events
               if e.get("actor") == review.REVIEWER_ACTOR
               and str(e.get("note") or "").startswith(changes)]
-    return found
+    # In warn mode the gate leaves a note on a build that passed: it can explain
+    # a problem, but it is not one.
+    return found + gate_notes if found else []
 
 
 # ── The one model call ───────────────────────────────────────────────────────
