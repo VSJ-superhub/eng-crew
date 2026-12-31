@@ -783,6 +783,20 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   dashboard. A pytest run that only timed out, with no failing test reported,
   gets no repair pass, in a build or a calibration replay (`only_slow`); the
   run still fails.
+- A failed check says which tests failed (`eng_crew/failed_tests.py`). The
+  names are read from the check's whole output, before it is cut: pytest's short
+  summary, and the reports of `cargo test`, `go test` and `npm test` (jest,
+  vitest, TAP). Each failing gate run, the first and the one after each repair,
+  puts them in the run log and in a `verify_failed_tests` run event. The run row
+  keeps those of the last gate run (`runs.failed_tests`; a pass clears it), and
+  the same text is added below the gate's line in `final_summary`, which stays
+  as it was. At most 20 names and 2000 characters, with the number left out. A
+  check that names no test keeps the end of its output instead (600 characters).
+  All of it is redacted first. Triage gets the names and the last repair pass's
+  closing note, together within `ENG_CREW_TRIAGE_MAX_LOG_CHARS`; the ticket's
+  Technical details and the Discord failed-run message show the names, the
+  message within its 2000 characters. It changes no verdict and retries
+  nothing. Tests: `tests/test_failed_tests.py`.
 - The gate also runs the linters and type checkers the project has *configured*
   — ruff, mypy, eslint/`npm run lint`, tsc/`npm run typecheck`, cargo clippy —
   detected from files in the repo, never from what happens to be installed, so

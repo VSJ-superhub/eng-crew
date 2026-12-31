@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import hooks, process_tree
+from . import failed_tests, hooks, process_tree
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,11 @@ class CheckResult:
     time_limit: int = 0
     # A timed-out check had already reported a failing test.
     failing_reported: bool = False
+    # For the run's record of a failed check (eng_crew/failed_tests.py), read
+    # from the whole output before ``output`` is cut: the tests it names, and
+    # its raw end.
+    failed_names: tuple[str, ...] = ()
+    output_end: str = ""
 
     @property
     def only_slow(self) -> bool:
@@ -556,7 +561,8 @@ def _timed_out(
     if partial:
         text += f"\n\nThe end of the output before the stop:\n{partial[-2000:]}"
     return CheckResult(check.name, check.kind, FAILED, text, printable,
-                       timed_out=True, time_limit=timeout, failing_reported=failing)
+                       timed_out=True, time_limit=timeout, failing_reported=failing,
+                       failed_names=tuple(failed_tests.names_in(check.name, partial)))
 
 
 def _cap_test_output(output: str, limit: int) -> str:
@@ -610,10 +616,17 @@ def run_check(
         return CheckResult(check.name, check.kind, SKIPPED, "no tests collected", printable)
 
     status = PASSED if proc.returncode == 0 else FAILED
+    names: tuple[str, ...] = ()
+    end = ""
+    # Not for a lint check: its record is of the new findings only.
+    if status == FAILED and check.kind != LINT:
+        names = tuple(failed_tests.names_in(check.name, output))
+        end = output[-failed_tests.KEPT_END_CHARS:]
     if max_output is not None:
         output = (_cap_test_output(output, max_output)
                   if check.name == "pytest" and status == FAILED else output[:max_output])
-    return CheckResult(check.name, check.kind, status, output, printable)
+    return CheckResult(check.name, check.kind, status, output, printable,
+                       failed_names=names, output_end=end)
 
 
 def changed_files(project_path: str | Path, base: str = "HEAD") -> list[str]:

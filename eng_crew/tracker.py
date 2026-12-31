@@ -605,6 +605,10 @@ def _init_db() -> None:
             # without the branch there is nothing to diff against.
             if "git_branch" not in run_cols:
                 _alter(_mig, "ALTER TABLE runs ADD COLUMN git_branch TEXT DEFAULT ''")
+            # The tests the run's last gate run found failed, as JSON
+            # (eng_crew/failed_tests.py).
+            if "failed_tests" not in run_cols:
+                _alter(_mig, "ALTER TABLE runs ADD COLUMN failed_tests TEXT DEFAULT ''")
             # What the run forked from, and why. A ticket's run may be stacked
             # on its prerequisites' unmerged branches (eng_crew/basing.py), and
             # "which code was this built on" is unanswerable after the fact
@@ -956,6 +960,15 @@ def finish_run(run_id: int, status: str = "completed", final_summary: str = "") 
                 )
     except Exception as e:
         print(f"[tracker] finish_run error: {e}", file=sys.stderr)
+
+
+def update_run_failed_tests(run_id: int, value: str) -> None:
+    try:
+        with _lock:
+            with _connect() as conn:
+                conn.execute("UPDATE runs SET failed_tests=? WHERE id=?", (value, run_id))
+    except Exception as e:
+        print(f"[tracker] update_run_failed_tests error: {e}", file=sys.stderr)
 
 
 def update_run_status(run_id: int, status: str) -> None:
