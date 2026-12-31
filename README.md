@@ -268,6 +268,8 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CF_ACCESS_AUD` | — (empty: Access sign-in off) | Audience (AUD) tag of the Access application in front of `/mcp` |
 | `ENG_CREW_CF_ACCESS_ALLOWED_EMAILS` | — (empty: admits nobody) | Comma-separated emails an Access JWT may carry to use `/mcp` |
 | `ENG_CREW_REQUIRE_APPROVAL` | `true` | Pause for human approval before coding |
+| `ENG_CREW_VERIFICATION_TIMEOUT` | `300` | Seconds that one check of the verification gate can run. See [The test check](#the-test-check) |
+| `ENG_CREW_VERIFICATION_TEST_WORKERS` | `2` | Most pytest processes for a project that selects parallel tests (`0` or `1` = one at a time). **A high number can hang a computer** |
 | `ENG_CREW_WIP_LIMIT` | `3` | Max tickets in flight per project at once. A project can have its own limit: `eng-crew wip-limit` |
 | `ENG_CREW_GITHUB_SYNC_INTERVAL_SECONDS` | `300` | How often the periodic check imports [GitHub issues](#github-issues) |
 | `ENG_CREW_PR_CHECK_BUDGET_USD` | `1.00` | What one [check of a shared pull request](#review-and-merge-shared-pull-requests) may spend on its reviewer |
@@ -294,6 +296,46 @@ All settings are environment variables (see `.env.example` for the full list).
 | `ENG_CREW_CALIBRATION_GOLDEN_SET` | eng-crew's own set | Shipped tickets calibration replays: `<ticket id>@<base commit>,...` or a path to a YAML/JSON file |
 | `ENG_CREW_CALIBRATION_SPEND_CAP_USD` | `25.00` | `eng-crew calibrate run` stops before the next replay that would pass this (`--cap` overrides) |
 | `ENG_CREW_CALIBRATION_REPLAY_ESTIMATE_USD` | `2.00` | Estimated cost of one replay on Sonnet at medium effort; the pre-approval estimate scales it per model and effort |
+
+## The test check
+
+The verification gate runs your project's own tests and build after each build.
+
+### Time limit
+
+Each check can run for `ENG_CREW_VERIFICATION_TIMEOUT` seconds. At the limit,
+eng-crew stops the check and each process that the check started. The run fails.
+The ticket, the dashboard and the repair prompt name the limit and the setting.
+If a pytest run reached the limit with no failed test, eng-crew starts no repair
+pass. A repair cannot make a slow test suite correct.
+
+### Parallel tests
+
+eng-crew can run a pytest suite in parallel with
+[pytest-xdist](https://pytest-xdist.readthedocs.io/). Do these steps:
+
+1. Make sure that your tests do not depend on their order or on shared data.
+2. Add `pytest-xdist` to the development dependencies of your project.
+3. Install it in the virtual environment of your project (`.venv` or `venv`).
+4. Add these lines to the `pyproject.toml` of your project:
+
+```toml
+[tool.eng-crew]
+parallel-tests = true
+```
+
+Without these lines, eng-crew runs your tests as before. If `pytest-xdist` is not
+installed, eng-crew runs the tests one at a time. eng-crew installs nothing in
+your project. Tests of one file stay in one process (`--dist=loadfile`). The
+check that new tests fail without the change stays serial.
+
+eng-crew uses 2 processes. `ENG_CREW_VERIFICATION_TEST_WORKERS` sets a different
+number. It never uses the number of processor cores.
+
+**Warning: a high number can hang a computer whose antivirus examines each new
+program.** Many tests start new programs. The antivirus can hold them all, and
+you then must restart the computer. More than one build can also run at the same
+time.
 
 ## Build worktree cleanup
 

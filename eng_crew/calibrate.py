@@ -515,13 +515,14 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
         gate = verify_mod.verify(
             wt, agent_output=outcome.text, timeout=cfg.verification_timeout,
             base=base, lint=cfg.verification_lint,
+            test_workers=cfg.verification_test_workers,
         )
         failed_before = [r.name for r in gate.failures]
         # Truncation is a fact about the build, not the repair's account of
         # it, so it survives the re-verify — exactly as in VerifierAgent.run.
         was_truncated = gate.truncated
         repair_passes, repair_cost, repair_turns = 0, 0.0, 0
-        while not gate.passed and repair_passes < max_repairs:
+        while not gate.passed and not gate.only_slow and repair_passes < max_repairs:
             repair_passes += 1
             fixed = repair(_repair_request(golden, task, wt, project_path, base,
                                            model, effort, repair_passes, gate))
@@ -530,6 +531,7 @@ def replay(golden: GoldenTicket, model: str, effort: str, *, settings: Any = Non
             gate = verify_mod.verify(
                 wt, agent_output="", truncated=was_truncated,
                 timeout=cfg.verification_timeout, base=base, lint=cfg.verification_lint,
+                test_workers=cfg.verification_test_workers,
             )
             if was_truncated and gate.ran_any and not gate.failures:
                 gate = dc_replace(gate, truncated=False)

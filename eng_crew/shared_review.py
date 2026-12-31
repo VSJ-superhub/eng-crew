@@ -354,6 +354,8 @@ def _run_gate(path: str, number: int, default: str, base_sha: str, head_sha: str
             changed=[f for f in files if (worktree / f).is_file()],
             lint=bool(getattr(settings, "verification_lint", True)),
             timeout=int(getattr(settings, "verification_timeout", 300)),
+            test_workers=int(getattr(settings, "verification_test_workers",
+                                     verify.DEFAULT_TEST_WORKERS)),
         )
     finally:
         try:
@@ -364,7 +366,8 @@ def _run_gate(path: str, number: int, default: str, base_sha: str, head_sha: str
     if result.failures:
         names = ", ".join(r.name for r in result.failures)
         output = console.redact(result.failure_report(), console.secret_values(path))
-        return FAILED, names, _clean(output)
+        note = result.time_limit_note()
+        return FAILED, f"{names} — {note}" if note else names, _clean(output)
     if not any(r.kind == "test" and r.status == verify.PASSED for r in result.results):
         return DID_NOT_RUN, "no test ran — eng-crew found no test that it can run", ""
     return PASSED, ran, ""

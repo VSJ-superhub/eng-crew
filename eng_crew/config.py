@@ -222,6 +222,10 @@ class Settings(BaseSettings):
     verification_enabled: bool = True
     verification_max_fix_attempts: int = 1
     verification_timeout: int = 300
+    # How many pytest processes the gate runs for a project that opted in to
+    # parallel tests (eng_crew.verify.parallel_opt_in); 0 or 1 is one at a time.
+    # A fixed number on purpose: see eng_crew.verify.DEFAULT_TEST_WORKERS.
+    verification_test_workers: int = Field(default=2, ge=0)
     # Repair passes may not quietly rewrite a test to make the gate go green.
     # Test files named in the failure output stay editable — fixing a broken
     # new test is legitimate. "strict" fails the run, "warn" only reports it.

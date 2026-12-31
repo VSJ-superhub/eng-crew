@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from . import verify
 from .config import load_settings
 from .pipeline import run_pipeline
 from .state import TeamState
@@ -171,11 +172,15 @@ def run_ticket(ticket_id: int, *, actor: str = "queue", log_path: str | None = N
 
     status = tracker.get_run_detail(run_id)
     landed = bool(status) and status["status"] in ("completed", "unverified")
+    note = f"run {run_id} finished as {status['status'] if status else 'unknown'}"
+    slow = verify.time_limit_of(str((status or {}).get("final_summary") or ""))
+    if slow and not landed:
+        note += f" — a check {slow}"
     _settle_ticket(
         ticket_id,
         tickets.IN_REVIEW if landed else tickets.REJECTED,
         actor,
-        f"run {run_id} finished as {status['status'] if status else 'unknown'}",
+        note,
     )
     if landed:
         _review_ticket(ticket_id, run_id, state, cfg)
