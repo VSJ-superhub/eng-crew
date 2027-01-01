@@ -776,6 +776,13 @@ This is a generalized, pip-installable version of a private internal tool. It mu
   safe under workers: `tests/conftest.py` gives each worker its own
   `ENG_CREW_DATA_DIR`. While you work on eng-crew, never run the suite with
   more than 2 workers, and run no other heavy check at the same time.
+- Tests start as few programs as they can, because process starts are the
+  suspected load that once hung a computer. A test repository is built once for
+  a session and copied (`tests/repo_templates.py`: `copy`, `read_ref`); do not
+  run `git init`/`commit`/`push` in each test. A fake pass or fail replaces a
+  Python child only where the child's behaviour is not what the test checks.
+  `git_skill.repo_root` reads an ordinary checkout or linked worktree from the
+  disk and asks git for every other layout.
 - A check that passes `ENG_CREW_VERIFICATION_TIMEOUT` has its whole process
   tree killed (`eng_crew/process_tree.py`: a Windows job object, a POSIX process
   group). The summary names the limit and the setting

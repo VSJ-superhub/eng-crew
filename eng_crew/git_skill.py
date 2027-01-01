@@ -338,9 +338,43 @@ def commit_all(
 # branch. A worktree gives the run its own directory and branch, and leaves the
 # main checkout — branch, working tree, and stash — untouched.
 
+def _is_plain_top(folder: Path) -> bool:
+    """Whether the disk alone shows that ``folder`` is its checkout's top level.
+
+    True for an ordinary checkout and for a linked worktree. False means "ask
+    git": a subfolder, a submodule, a redirected or bare repository, a changed
+    environment, or anything that cannot be read.
+    """
+    if "GIT_DIR" in os.environ or "GIT_WORK_TREE" in os.environ:
+        return False
+    dot_git = folder / ".git"
+    try:
+        if dot_git.is_dir():
+            config = (dot_git / "config").read_text("utf-8", "replace").lower()
+            return (not any(word in config for word in ("worktree", "include"))
+                    and not re.search(r"bare\s*=\s*(true|yes|on|1)", config)
+                    and (dot_git / "HEAD").is_file()
+                    and (dot_git / "objects").is_dir()
+                    and (dot_git / "refs").is_dir())
+        pointer = dot_git.read_text("utf-8").strip()
+        if not pointer.startswith("gitdir: "):
+            return False
+        own = folder / pointer.removeprefix("gitdir: ")
+        # Only a linked worktree has "commondir"; a submodule does not.
+        return (own / "HEAD").is_file() and (own / "commondir").is_file()
+    except (OSError, UnicodeError):
+        return False
+
+
 def repo_root(project_path: str | Path) -> Path:
-    """Absolute path of the repository's top level."""
+    """Absolute path of the repository's top level.
+
+    Asked many times in every build, so the usual answer is read from the disk
+    instead of starting git for it.
+    """
     root = Path(project_path).expanduser().resolve()
+    if _is_plain_top(root):
+        return root
     return Path(_git(["rev-parse", "--show-toplevel"], cwd=root))
 
 

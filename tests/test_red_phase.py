@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import NoReturn
 
+import repo_templates
+
 from eng_crew import git_skill, verify
 from eng_crew.verify import FAILED, PASSED, SKIPPED, new_test_files, verify_red
 
@@ -22,6 +24,11 @@ TAUTOLOGY = "def test_x():\n    assert True\n"
 def _repo() -> Path:
     """A git repo with one committed test, pytest-detectable."""
     root = Path(tempfile.mkdtemp(prefix="engcrew_red_"))
+    repo_templates.copy("red", _build_repo, root)
+    return root
+
+
+def _build_repo(root: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
@@ -30,7 +37,6 @@ def _repo() -> Path:
     (root / "tests" / "test_existing.py").write_text(TAUTOLOGY, encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
-    return root
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -352,6 +358,11 @@ mod tests {
 def _rust_repo() -> Path:
     """A git repo with a committed Rust source file and no tests in it."""
     root = Path(tempfile.mkdtemp(prefix="engcrew_rust_"))
+    repo_templates.copy("rust", _build_rust_repo, root)
+    return root
+
+
+def _build_rust_repo(root: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
@@ -359,7 +370,6 @@ def _rust_repo() -> Path:
     _write(root, "core/src/project.rs", RUST_SOURCE)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
-    return root
 
 
 def test_inline_rust_tests_in_a_changed_source_are_found() -> None:
@@ -465,7 +475,13 @@ def _stacked_repo() -> tuple[Path, str]:
     implements it and tests it. Returns the root and the ticket branch's tip,
     which is the base a follow-up run would be built on.
     """
-    root = _repo()
+    root = Path(tempfile.mkdtemp(prefix="engcrew_red_"))
+    repo_templates.copy("stacked", _build_stacked_repo, root)
+    return root, repo_templates.read_ref(root)
+
+
+def _build_stacked_repo(root: Path) -> None:
+    _build_repo(root)
     subprocess.run(["git", "checkout", "-q", "-b", "ai-team/prereq"], cwd=root, check=True)
     _write(root, "app.py", "def compute():\n    return 2\n")
     _write(
@@ -475,7 +491,6 @@ def _stacked_repo() -> tuple[Path, str]:
     )
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "prerequisite ticket"], cwd=root, check=True)
-    return root, git_skill.head_commit(root)
 
 
 def test_follow_up_on_an_unmerged_branch_is_not_rejected_by_the_red_phase() -> None:
