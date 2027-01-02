@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import repo_templates
 from typer.testing import CliRunner
 
 from eng_crew import (
@@ -132,6 +133,19 @@ def pushes(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 def project(tmp_path: Path, *, auto_pr: bool = True) -> str:
     """A shared, synced project whose github.com origin is a local bare repo."""
+    repo_templates.copy("pull-requests", _build_project, tmp_path)
+    root = tmp_path / "widgets"
+    path = str(root)
+    tracker.add_project("widgets", path, str(root / "CLAUDE.md"))
+    tracker.set_project_shared(path, True)
+    github_sync.configure(path, on=True)
+    if auto_pr:
+        pull_requests.configure(path, on=True)
+    return path
+
+
+def _build_project(tmp_path: Path) -> None:
+    """The repositories of :func:`project`, built once."""
     bare = tmp_path / "origin.git"
     _git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
     root = tmp_path / "widgets"
@@ -146,13 +160,6 @@ def project(tmp_path: Path, *, auto_pr: bool = True) -> str:
     _git("remote", "add", "origin", ORIGIN, cwd=root)
     _git("push", "-q", "origin", "main", cwd=root)
     _git("fetch", "-q", "origin", cwd=root)
-    path = str(root)
-    tracker.add_project("widgets", path, str(root / "CLAUDE.md"))
-    tracker.set_project_shared(path, True)
-    github_sync.configure(path, on=True)
-    if auto_pr:
-        pull_requests.configure(path, on=True)
-    return path
 
 
 def bare_refs(tmp_path: Path) -> dict[str, str]:

@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import repo_templates
 from typer.testing import CliRunner
 
 from eng_crew import (
@@ -29,6 +31,7 @@ from eng_crew import (
     skill_install,
     tickets,
     tracker,
+    verify,
 )
 from eng_crew.cli import app as cli_app
 from eng_crew.config import Settings
@@ -63,7 +66,7 @@ class FakeGitHub:
         self.dismiss_fails = False
 
     def ref(self, branch: str) -> str:
-        return _git("rev-parse", f"refs/heads/{branch}", cwd=self.bare)
+        return repo_templates.read_ref(self.bare, f"refs/heads/{branch}")
 
     def pull(self, number: int) -> dict[str, Any]:
         found = self.pulls[number]
@@ -166,7 +169,7 @@ class FakeGitHub:
         message = f"{data.get('commit_title') or 'Merge'}\n\n{data.get('commit_message') or ''}"
         sha = _git("-c", "user.name=GitHub", "-c", "user.email=noreply@github.com",
                    "commit-tree", tree, "-p", main, "-p", head, "-m", message, cwd=self.bare)
-        _git("update-ref", "refs/heads/main", sha, cwd=self.bare)
+        (self.bare / "refs" / "heads" / "main").write_text(f"{sha}\n", newline="\n")
         pull.update(state="closed", merged=True)
         self.merges.append(dict(data))
         if self.lost_reply:
@@ -240,6 +243,18 @@ def reviewer(monkeypatch: pytest.MonkeyPatch) -> Reviewer:
 
 def project(tmp_path: Path, *, shared: bool = True) -> str:
     """A shared, synced project with a test suite; its origin is a bare repo."""
+    repo_templates.copy("shared-review", _build_project, tmp_path)
+    root = tmp_path / "widgets"
+    path = str(root)
+    tracker.add_project("widgets", path, str(root / "CLAUDE.md"))
+    if shared:
+        tracker.set_project_shared(path, True)
+        github_sync.configure(path, on=True)
+    return path
+
+
+def _build_project(tmp_path: Path) -> None:
+    """The repositories of :func:`project`, built once."""
     bare = tmp_path / "origin.git"
     _git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
     root = tmp_path / "widgets"
@@ -258,33 +273,34 @@ def project(tmp_path: Path, *, shared: bool = True) -> str:
     _git("remote", "add", "origin", ORIGIN, cwd=root)
     _git("push", "-q", "origin", "main", cwd=root)
     _git("fetch", "-q", "origin", cwd=root)
-    path = str(root)
-    tracker.add_project("widgets", path, str(root / "CLAUDE.md"))
-    if shared:
-        tracker.set_project_shared(path, True)
-        github_sync.configure(path, on=True)
-    return path
 
 
 def commit_on(path: str, branch: str, files: dict[str, str], *, who: str = "bob",
               base: str = "origin/main", message: str = "work") -> str:
-    """One commit by ``who`` pushed to ``branch`` on origin; the checkout stays."""
+    """One commit by ``who`` on ``branch`` of origin; the checkout stays.
+
+    ``git fast-import`` writes it straight into the bare repository, so one
+    program does what a scratch worktree needed seven for. Like that, it
+    refuses to move a branch anywhere but forward.
+    """
     root = Path(path)
-    _git("fetch", "-q", "origin", cwd=root)
-    worktree = root.parent / f"author-{who}-{branch.replace('/', '-')}"
-    _git("worktree", "add", "-q", "--detach", str(worktree), base, cwd=root)
+    said = f"{message}\n".encode()
+    stream = [
+        f"commit refs/heads/{branch}\nmark :1\n".encode(),
+        f"committer {who} <{who}@example.com> now\n".encode(),
+        b"data %d\n%s\n" % (len(said), said),
+        f"from refs/heads/{base.removeprefix('origin/')}^0\n".encode(),
+    ]
     for name, content in files.items():
-        target = worktree / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-    _git("add", "-A", cwd=worktree)
-    _git("-c", f"user.name={who}", "-c", f"user.email={who}@example.com",
-         "commit", "-qm", message, cwd=worktree)
-    sha = _git("rev-parse", "HEAD", cwd=worktree)
-    _git("push", "-q", "origin", f"HEAD:refs/heads/{branch}", cwd=worktree)
-    _git("worktree", "remove", "--force", str(worktree), cwd=root)
+        data = content.replace("\n", os.linesep).encode()    # as write_text
+        stream.append(f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n")
+    stream.append(b"\nget-mark :1\n")
+    done = subprocess.run(["git", "fast-import", "--quiet", "--date-format=now"],
+                          cwd=root.parent / "origin.git", input=b"".join(stream),
+                          capture_output=True)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")
     _git("fetch", "-q", "origin", cwd=root)
-    return sha
+    return done.stdout.decode().strip()
 
 
 FEATURE = {
@@ -322,12 +338,28 @@ def open_pull(gh: FakeGitHub, path: str, number: int = 12, *, files: dict[str, s
 def checkout_state(path: str) -> tuple[str, ...]:
     root = Path(path)
     return (
-        _git("rev-parse", "HEAD", cwd=root),
-        _git("rev-parse", "--abbrev-ref", "HEAD", cwd=root),
-        _git("rev-parse", "refs/heads/main", cwd=root),
+        repo_templates.read_ref(root),
+        repo_templates.head_branch(root),
+        repo_templates.read_ref(root, "refs/heads/main"),
         _git("status", "--porcelain", "-uall", cwd=root),
         (root / "app.py").read_text("utf-8"),
     )
+
+
+@pytest.fixture
+def tests_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project's tests pass, and no Python starts to say so.
+
+    For a test of what happens *after* a check. A test of what the check itself
+    runs, finds or hands to a process does not take this.
+    """
+    def passed(cmd: list[str], cwd: Path, timeout: int,
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        assert cmd[1:3] == ["-m", "pytest"] and (cwd / "tests" / "test_app.py").is_file()
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    monkeypatch.setattr(verify, "_tool_available", lambda check, env=None: True)
+    monkeypatch.setattr(verify, "_launch", passed)
 
 
 # --- criterion 1: the list ------------------------------------------------------
@@ -402,6 +434,7 @@ def test_the_check_tests_the_merge_with_the_newest_default_branch(
     assert "approved" in text and "feature.py" in text
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_the_reviewer_judges_the_issues_list_and_reads_pr_text_as_data(
     db: Path, gh: FakeGitHub, reviewer: Reviewer
 ) -> None:
@@ -422,6 +455,7 @@ def test_the_reviewer_judges_the_issues_list_and_reads_pr_text_as_data(
 
 
 @pytest.mark.parametrize("author, who", [("ana", "ana"), ("bob", "ana")])
+@pytest.mark.usefixtures("tests_pass")
 def test_merge_refuses_a_pull_request_of_the_signed_in_person(
     db: Path, gh: FakeGitHub, author: str, who: str
 ) -> None:
@@ -456,6 +490,7 @@ def test_merge_refuses_failed_tests_and_tests_that_did_not_run(
 
 
 @pytest.mark.parametrize("branch", ["bob/change-12", "main"])
+@pytest.mark.usefixtures("tests_pass")
 def test_merge_refuses_when_the_head_or_the_default_branch_moved(
     db: Path, gh: FakeGitHub, branch: str
 ) -> None:
@@ -473,6 +508,7 @@ def test_merge_refuses_when_the_head_or_the_default_branch_moved(
     assert len(gh.merges) == 1
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_a_request_for_changes_needs_an_override_with_a_recorded_reason(
     db: Path, gh: FakeGitHub, reviewer: Reviewer
 ) -> None:
@@ -497,6 +533,7 @@ def test_a_request_for_changes_needs_an_override_with_a_recorded_reason(
     [{"name": "ci", "status": "in_progress", "conclusion": None}],
     [{"name": "ci", "status": "completed", "conclusion": "failure"}],
 ])
+@pytest.mark.usefixtures("tests_pass")
 def test_merge_refuses_a_required_github_check_that_is_not_green(
     db: Path, gh: FakeGitHub, runs: list[dict[str, Any]]
 ) -> None:
@@ -515,6 +552,7 @@ def test_merge_refuses_a_required_github_check_that_is_not_green(
 
 
 @pytest.mark.parametrize("dismiss_fails", [False, True])
+@pytest.mark.usefixtures("tests_pass")
 def test_a_merge_that_github_refuses_leaves_no_silent_approval(
     db: Path, gh: FakeGitHub, dismiss_fails: bool
 ) -> None:
@@ -532,6 +570,7 @@ def test_a_merge_that_github_refuses_leaves_no_silent_approval(
         assert [w.number for w in shared_review.waiting(path)] == [12]
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_a_merge_whose_reply_was_lost_counts_as_merged(db: Path, gh: FakeGitHub) -> None:
     path = project(db)
     open_pull(gh, path)
@@ -557,6 +596,7 @@ def test_no_robot_can_start_a_merge(db: Path, gh: FakeGitHub, actor: str) -> Non
     assert gh.calls == []
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_a_builder_session_cannot_start_a_merge(
     db: Path, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -749,6 +789,7 @@ def _done_ticket(path: str) -> tuple[int, str]:
     return ticket_id, f"eng-crew: A second answer\n\nRun {run_id} - verified [eng-crew:{marker}]."
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_after_the_merge_the_issue_closes_and_the_ticket_ships(
     db: Path, gh: FakeGitHub
 ) -> None:
@@ -756,7 +797,7 @@ def test_after_the_merge_the_issue_closes_and_the_ticket_ships(
     ticket_id, message = _done_ticket(path)
     open_pull(gh, path, message=message)
     shared_review.check(path, 12, "ana")
-    local_main = _git("rev-parse", "refs/heads/main", cwd=Path(path))
+    local_main = repo_templates.read_ref(Path(path), "refs/heads/main")
     before = checkout_state(path)
 
     merged = shared_review.merge(path, 12, "ana")
@@ -766,7 +807,7 @@ def test_after_the_merge_the_issue_closes_and_the_ticket_ships(
     assert gh.issues[7]["state_reason"] == "completed"
     assert (tracker.get_backlog_item(ticket_id) or {})["status"] == tickets.SHIPPED
     assert merged.shipped == [ticket_id]
-    assert _git("rev-parse", "refs/heads/main", cwd=Path(path)) == local_main
+    assert repo_templates.read_ref(Path(path), "refs/heads/main") == local_main
     assert checkout_state(path) == before
     assert gh.reviews[12][0]["event"] == "APPROVE"
 
@@ -774,6 +815,7 @@ def test_after_the_merge_the_issue_closes_and_the_ticket_ships(
 # --- the cost of a check --------------------------------------------------------
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_the_cost_of_a_check_is_recorded_and_has_a_limit(
     db: Path, gh: FakeGitHub, reviewer: Reviewer
 ) -> None:
@@ -798,6 +840,7 @@ def test_the_cost_of_a_check_is_recorded_and_has_a_limit(
 # --- the surfaces ---------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_the_cli_and_the_mcp_tools_drive_the_same_flow(db: Path, gh: FakeGitHub) -> None:
     path = project(db)
     open_pull(gh, path)
@@ -826,6 +869,7 @@ def test_the_cli_and_the_mcp_tools_drive_the_same_flow(db: Path, gh: FakeGitHub)
     assert refused.exit_code == 1
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_a_result_prints_on_a_pipe_that_takes_only_cp1252(
     db: Path, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -863,6 +907,7 @@ def test_the_pull_request_skill_is_installed_with_the_others(
     assert skill.read_bytes().endswith(b"My own note.\n")
 
 
+@pytest.mark.usefixtures("tests_pass")
 def test_the_check_keeps_both_lessons_when_two_pull_requests_add_one(
     db: Path, gh: FakeGitHub
 ) -> None:

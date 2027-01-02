@@ -24,6 +24,8 @@ apart. Each test answers one acceptance criterion:
 
 Real git repositories and the real gate (ruff included); the builder, the
 repairer and the reviewer's model are stand-ins, so no test makes a paid call.
+Where a test needs only the gate's pass or fail, its pytest is a stand-in too
+(``quick_pytest``).
 """
 from __future__ import annotations
 
@@ -33,9 +35,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import repo_templates
 from typer.testing import CliRunner
 
-from eng_crew import calibrate, models, prompts, providers, tickets, tracker
+from eng_crew import calibrate, models, prompts, providers, tickets, tracker, verify
 from eng_crew.config import Settings
 from eng_crew.providers.base import LLMResult
 
@@ -73,7 +76,13 @@ def cfg(tmp_path: Path) -> Settings:
 @pytest.fixture
 def repo(tmp_path: Path) -> tuple[Path, str]:
     """A project with ruff configured, whose ticket was built on ``base``."""
-    root = tmp_path / "proj"
+    base = repo_templates.copy("calibrate", _build_project, tmp_path)
+    return tmp_path / "proj", base
+
+
+def _build_project(into: Path) -> str:
+    """The project of :func:`repo`, built once; returns the ticket's base."""
+    root = into / "proj"
     root.mkdir()
     _git("init", "-q", "-b", "main", cwd=root)
     _git("config", "user.email", "t@example.com", cwd=root)
@@ -87,7 +96,7 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
     base = _git("rev-parse", "HEAD", cwd=root).stdout.strip()
     (root / "calc.py").write_text(GOOD, encoding="utf-8")
     _git("commit", "-qam", "the ticket shipped", cwd=root)
-    return root, base
+    return base
 
 
 @pytest.fixture
@@ -110,6 +119,34 @@ def reviewer(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr("eng_crew.agents.base.call_llm", call_llm)
     return box
+
+
+@pytest.fixture
+def quick_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate's pytest answers in this process: does ``add(2, 3)`` give 5?
+
+    That is all :data:`TEST` asks, so the pass or fail is the real one without a
+    Python to start. Ruff still runs for real: what it finds is what repair is
+    handed. A test of the gate's own pytest child does not take this.
+    """
+    real = verify._launch
+
+    def launch(cmd: list[str], cwd: Path, timeout: int,
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] != ["-m", "pytest"]:
+            return real(cmd, cwd, timeout, env)
+        module: dict[str, Any] = {}
+        try:
+            exec((cwd / "calc.py").read_text(encoding="utf-8"), module)
+            passed = module["add"](2, 3) == 5
+        except Exception:
+            passed = False
+        return subprocess.CompletedProcess(
+            cmd, 0 if passed else 1,
+            "1 passed" if passed else "FAILED tests/test_calc.py::test_add", "")
+
+    monkeypatch.setattr(verify, "_tool_available", lambda check, env=None: True)
+    monkeypatch.setattr(verify, "_launch", launch)
 
 
 def builder(write: str, *, cost: float = 1.0, turns: int = 10,
@@ -145,7 +182,7 @@ def repairer(*writes: str, cost: float = 0.5, turns: int = 4,
 
 def snapshot(root: Path) -> dict[str, Any]:
     return {
-        "main": _git("rev-parse", "main", cwd=root).stdout.strip(),
+        "main": repo_templates.read_ref(root, "refs/heads/main"),
         "status": _git("status", "--porcelain", cwd=root).stdout,
         "branches": sorted(_git("branch", "--format=%(refname:short)", cwd=root).stdout.split()),
         "worktrees": _git("worktree", "list", "--porcelain", cwd=root).stdout,
@@ -161,6 +198,7 @@ def test_the_repair_bound_defaults_to_a_real_builds_fix_attempts() -> None:
                                            calibration_max_repair_passes=1)) == 1
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_a_bound_of_zero_is_the_old_one_shot_replay(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
 ) -> None:
@@ -222,6 +260,7 @@ def test_repair_repeats_until_the_bound(
     assert reviewer["calls"] == []
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_repair_stops_once_the_gate_passes(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
 ) -> None:
@@ -236,6 +275,7 @@ def test_repair_stops_once_the_gate_passes(
     assert result.failed_after == []
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_a_replay_that_needs_no_repair_reports_no_failures_and_no_passes(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
 ) -> None:
@@ -250,6 +290,7 @@ def test_a_replay_that_needs_no_repair_reports_no_failures_and_no_passes(
     assert result.cost_usd == pytest.approx(1.30)
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_the_default_repairer_runs_the_replays_model_and_effort_in_the_worktree(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
         monkeypatch: pytest.MonkeyPatch,
@@ -279,6 +320,7 @@ def test_the_default_repairer_runs_the_replays_model_and_effort_in_the_worktree(
 
 # --- 4. cost and turns --------------------------------------------------------
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_repair_cost_and_turns_are_added_to_the_replay(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
 ) -> None:
@@ -295,6 +337,7 @@ def test_repair_cost_and_turns_are_added_to_the_replay(
 
 # --- 5. nothing on the ticket, cleanup, review only on a final pass ----------
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_a_repaired_replay_records_nothing_on_the_ticket(
         golden: calibrate.GoldenTicket, repo: tuple[Path, str], cfg: Settings,
         reviewer: dict[str, Any],
@@ -319,6 +362,7 @@ def test_a_repaired_replay_records_nothing_on_the_ticket(
     assert spend is not None and spend["spent_usd"] == 0.0
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_a_repair_that_raises_still_leaves_nothing_behind(
         golden: calibrate.GoldenTicket, repo: tuple[Path, str], cfg: Settings,
         reviewer: dict[str, Any],
@@ -335,6 +379,7 @@ def test_a_repair_that_raises_still_leaves_nothing_behind(
     assert reviewer["calls"] == []
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_the_reviewer_runs_only_when_the_final_gate_passes(
         golden: calibrate.GoldenTicket, cfg: Settings, reviewer: dict[str, Any],
 ) -> None:
@@ -372,6 +417,7 @@ def _invoke(*args: str) -> Any:
     return CliRunner().invoke(app, ["calibrate", "replay", *args])
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_the_cli_compares_pairs_side_by_side(
         two_golden: list[int], reviewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -419,6 +465,7 @@ def test_the_cli_compares_pairs_side_by_side(
     assert "before: pytest" in second_line and "after: pytest" in second_line
 
 
+@pytest.mark.usefixtures("quick_pytest")
 def test_a_replay_that_raises_is_reported_against_its_ticket_and_the_rest_run(
         two_golden: list[int], reviewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
