@@ -13,7 +13,8 @@ import sys
 from dataclasses import replace as dc_replace
 
 from .base import BaseAgent
-from .. import budget, hooks, models, prompts, tickets, tracker, usage_limit, verify as verify_mod
+from .. import (budget, failed_tests, hooks, models, prompts, tickets, tracker,
+                usage_limit, verify as verify_mod)
 from ..providers import call_llm
 from ..providers.base import LLMResult
 from ..state import TeamState
@@ -24,9 +25,14 @@ CONTINUATION_TESTS_EVENT = "verify_continuation_tests"
 #: Run event naming the test files a repair changed that the failures never
 #: named. In warn mode the run still passes, so the reviewer is told too.
 TEST_LOCK_EVENT = "verify_test_lock"
+#: A repair pass is the run event with this name and its number.
+REPAIR_EVENT_PREFIX = "verify_repair_"
 #: Run event: the gate failed only because checks could not start or end on this
 #: computer, so the run teaches the team nothing (eng_crew/lessons.py).
 ENVIRONMENT_EVENT = "verify_environment"
+#: Run event: the tests one gate run found failed, the first run and each repair.
+#: The run row holds those of the last gate run (runs.failed_tests).
+FAILED_TESTS_EVENT = "verify_failed_tests"
 
 
 def repair_prompt(task: str, result: verify_mod.VerificationResult, *,
@@ -85,6 +91,7 @@ class VerifierAgent(BaseAgent):
         # account of it, so it has to survive the re-verify below.
         was_truncated = result.truncated
         print(f"[verify] {result.summary()}", file=sys.stderr)
+        failed = self._record_failures(state, result, run_id, "failed in the first check")
 
         lock_mode = getattr(self.settings, "verification_test_lock", verify_mod.LOCK_STRICT)
         locking = lock_mode != verify_mod.LOCK_OFF and max_fixes > 0
@@ -152,6 +159,8 @@ class VerifierAgent(BaseAgent):
                 result = dc_replace(result, truncated=False)
                 was_truncated = False
             print(f"[verify] after repair {attempts}: {result.summary()}", file=sys.stderr)
+            failed = self._record_failures(
+                state, result, run_id, f"failed after repair {attempts}")
             if continuation and attempts == 1:
                 tests_after = verify_mod.snapshot_tests(project_path)
                 touched = verify_mod.changed_tests(tests_before, tests_after)
@@ -262,6 +271,9 @@ class VerifierAgent(BaseAgent):
             final_summary = f"{final_summary}\n\n[TEST LOCK WARNING] {summary}".strip()
         elif result.unverified:
             final_summary = f"{final_summary}\n\n[UNVERIFIED] {summary}".strip()
+        if failed:
+            # Below the gate's own line, which others read and compare.
+            final_summary = f"{final_summary}\n{failed}"
 
         return {
             **state,
@@ -314,6 +326,28 @@ class VerifierAgent(BaseAgent):
         test it wrote looks pre-existing.
         """
         return state.get("base_commit") or "HEAD"
+
+    def _record_failures(self, state: TeamState, result: verify_mod.VerificationResult,
+                         run_id: int, label: str) -> str:
+        """Put the tests this gate run found failed on the run and in its log.
+
+        Returns their text, or "" when no check failed. Never raises: the record
+        is not part of the verdict.
+        """
+        try:
+            entries = failed_tests.record(
+                result.results,
+                state.get("main_project_path") or state.get("project_path", "."))
+            text = failed_tests.as_text(entries)
+            if run_id:
+                tracker.update_run_failed_tests(run_id, failed_tests.dumps(entries))
+            if text:
+                print(f"[verify] {label}:\n{text}", file=sys.stderr)
+                self._note(run_id, FAILED_TESTS_EVENT, f"{label}:\n{text}")
+            return text
+        except Exception as exc:
+            print(f"[verify] could not record the failed tests: {exc}", file=sys.stderr)
+            return ""
 
     def _note(self, run_id: int, name: str, text: str) -> None:
         """Record a gate finding as a zero-cost event on the run's timeline.
@@ -401,7 +435,7 @@ class VerifierAgent(BaseAgent):
 
         if run_id:
             try:
-                tracker.log_event(run_id, -1, f"verify_repair_{attempt}", llm_result)
+                tracker.log_event(run_id, -1, f"{REPAIR_EVENT_PREFIX}{attempt}", llm_result)
             except Exception as exc:
                 print(f"[tracker] log_event error: {exc}", file=sys.stderr)
         text = (llm_result.text or "").strip()

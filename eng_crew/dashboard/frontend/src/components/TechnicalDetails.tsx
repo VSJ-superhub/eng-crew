@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { getTicketTechnical, type TicketTechnical } from '../api/client';
+import { getTicketTechnical, type FailedCheck, type TicketTechnical } from '../api/client';
 import { dateTime, money } from '../format';
 
 const RUN_STATUS: Record<string, { label: string; tone: string }> = {
@@ -31,6 +31,45 @@ function Prose({ text, empty }: { text: string; empty: string }) {
       className={'max-h-48 overflow-auto rounded bg-black/20 px-2 py-1.5 text-xs text-gray-400 whitespace-pre-wrap break-words ' + FOCUS}>
       {text}
     </div>
+  )
+}
+
+function FailedChecks({ checks }: { checks: FailedCheck[] }) {
+  return (
+    <>
+      {checks.map(({ check, names, left_out, end }) => {
+        const named = names.length > 0 || left_out > 0
+        return (
+          <div key={check} className='mt-1.5 border-t border-white/5 pt-1.5'>
+            <h5 className='text-[11px] font-medium text-red-300 break-words'>
+              {named ? 'Failed tests' : 'No failed test name could be read'} · <span className='font-mono'>{check}</span>
+            </h5>
+            {named ? (
+              <>
+                <ul className='mt-0.5 space-y-0.5 font-mono text-[11px] text-gray-300'>
+                  {names.map((name, i) => <li key={i} className='break-all'>{name}</li>)}
+                </ul>
+                {left_out > 0 && (
+                  <p className='mt-0.5 text-[11px] text-gray-500'>
+                    {left_out} more failed {left_out === 1 ? 'test' : 'tests'} not shown
+                  </p>
+                )}
+              </>
+            ) : end ? (
+              <>
+                <p className='text-[11px] text-gray-500'>The end of its output:</p>
+                <pre tabIndex={0} aria-label={`End of the output of ${check}`}
+                  className={'mt-0.5 max-h-32 overflow-auto rounded bg-black/20 px-2 py-1.5 text-[11px] text-gray-400 whitespace-pre-wrap break-all ' + FOCUS}>
+                  {end}
+                </pre>
+              </>
+            ) : (
+              <p className='text-[11px] text-gray-500'>The check gave no output.</p>
+            )}
+          </div>
+        )
+      })}
+    </>
   )
 }
 
@@ -127,6 +166,7 @@ export default function TechnicalDetails({ ticketId, defaultOpen, version, budge
                               ? <>Models: <span className='font-mono text-gray-400'>{run.models.join(', ')}</span></>
                               : 'No model calls recorded.'}
                           </p>
+                          <FailedChecks checks={run.failed_checks ?? []} />
                         </li>
                       )
                     })}

@@ -69,7 +69,10 @@ export interface Diagnosis { category: DiagnosisCategory | string; summary: stri
 export interface BacklogItem { id: number; title: string; name?: string; summary?: string; display_name?: string; details_open?: boolean; needs_approval?: boolean; description?: string; project_path?: string; claude_md_path?: string; priority: number; status: TicketStatus | string; acceptance_criteria?: string; created_at: string; project_id?: number; plan_id?: number; type?: string; run_id?: number; budget_usd?: number; spent_usd?: number; budget_exhausted?: boolean; depends_on?: number[]; prerequisites?: TicketRef[]; unmet_prerequisites?: TicketRef[]; blocked?: boolean; area?: string; awaiting_review?: boolean; review_stopped?: string | null; waiting_on?: string | null; approval_blocked?: string | null; resolving?: boolean; resolution?: string | null; triageable?: boolean; diagnosing?: boolean; diagnosis?: Diagnosis | null; github?: TicketIssue | null; pull_request?: PullRequest | null; can_open_pr?: boolean; pr_opening?: boolean; pull_request_failure?: string }
 
 /** One build of a ticket, as its "Technical details" section lists it. */
-export interface TicketRun { id: number; status: string; started_at: string | null; finished_at: string | null; cost_usd: number; models: string[] }
+/** One failed check of a run: the tests it named and how many more there were,
+ *  or the end of its output when no name could be read. */
+export interface FailedCheck { check: string; names: string[]; left_out: number; end: string }
+export interface TicketRun { id: number; status: string; started_at: string | null; finished_at: string | null; cost_usd: number; models: string[]; failed_checks: FailedCheck[] }
 export interface TicketTechnical { original_request: string; agent_prompt: string; runs: TicketRun[]; spent_usd: number }
 /** A ticket this one waits on, as the tracker reports it. */
 export interface TicketRef { id: number; title: string; status: string; issue?: string; url?: string }

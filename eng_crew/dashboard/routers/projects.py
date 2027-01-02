@@ -10,7 +10,7 @@ import re
 import json
 from pathlib import Path
 
-from ... import budget, tickets
+from ... import budget, failed_tests, tickets
 
 from ...tracker import (
     add_backlog_item,
@@ -227,6 +227,7 @@ async def api_ticket_technical(ticket_id: int) -> JSONResponse:
             "cost_usd": max(float(run.get("total_cost_usd") or 0.0),
                             sum(float(c.get("cost_usd") or 0.0) for c in calls)),
             "models": list(dict.fromkeys(c["model"] for c in calls if c.get("model"))),
+            "failed_checks": failed_tests.load(run.get("failed_tests")),
         }
 
     return JSONResponse({

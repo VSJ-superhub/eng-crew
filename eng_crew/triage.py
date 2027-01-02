@@ -50,7 +50,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from . import prompts, tracker
+from . import failed_tests, prompts, tracker
 
 log = logging.getLogger(__name__)
 
@@ -633,6 +633,8 @@ def evidence(ticket: Row, events: list[Row], *, kind: str = "",
         if summary:
             parts += ["", "### The run's final summary (the gate's own words)",
                       summary]
+        for title, body in failure_data(run, limit):
+            parts += ["", f"### {title}", body]
         tail = log_tail(run, limit)
         if tail:
             parts += ["", "### The end of the run's log", tail]
@@ -644,6 +646,36 @@ def evidence(ticket: Row, events: list[Row], *, kind: str = "",
 
     parts += ["", "## The ticket's history (oldest first)", _history(events)]
     return "\n".join(parts)
+
+
+def failure_data(run: Row | None, limit: int) -> list[tuple[str, str]]:
+    """The run's failed test names and its last repair pass's closing note, as
+    (title, text) pairs whose texts together are at most ``limit`` characters.
+
+    The note may have at least a third of the room; it is cut from its start.
+    """
+    from . import verify
+    from .agents.verifier import REPAIR_EVENT_PREFIX
+
+    run = run or {}
+    repairs = [e for e in tracker.get_run_events(int(run.get("id") or 0))
+               if str(e.get("agent_name")).startswith(REPAIR_EVENT_PREFIX)]
+    note = str(repairs[-1].get("result_text") or "").strip() if repairs else ""
+    # A pass cut off by its turn limit left no account of its work.
+    if verify.TRUNCATION_MARKER in note:
+        note = ""
+    if note:
+        note = failed_tests.redact(note, str(run.get("project_path") or ""))
+
+    names = failed_tests.as_text(failed_tests.load(run.get("failed_tests")),
+                                 limit - min(len(note), limit // 3))
+    room = limit - len(names)
+    if len(note) > room:
+        marker = f"{TRUNCATION_NOTE}\n"
+        note = marker + note[len(note) - room + len(marker):] if room > len(marker) else ""
+    found = [("The checks that failed (read from their output)", names),
+             ("The last repair pass's closing note", note)]
+    return [(title, body) for title, body in found if body]
 
 
 def log_tail(run: Row | None, limit: int) -> str:

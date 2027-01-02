@@ -51,7 +51,7 @@ from typing import Any
 import certifi
 import httpx
 
-from . import tracker
+from . import failed_tests, tracker
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +124,9 @@ _ZWSP = "​"
 
 #: One line of reason is a notification; a reviewer's full argument is a wall.
 MAX_REASON_CHARS = 400
+
+#: Discord refuses a longer message.
+MAX_MESSAGE_CHARS = 2000
 
 #: Facts already handled, so one fact is one push and one triage even if the
 #: surface asks twice (a double-clicked Run review, a retried settle).
@@ -213,13 +216,17 @@ def ticket_link(ticket: dict, settings: Any = None) -> str:
 
 
 def compose(ticket: dict, kind: str, reason: str = "",
-            settings: Any = None, *, diagnosis: dict | None = None) -> dict:
+            settings: Any = None, *, diagnosis: dict | None = None,
+            run_id: int | None = None) -> dict[str, Any]:
     """The webhook payload: what happened, what it cost, why, and where to look.
 
     ``diagnosis`` is the failure triage of this ticket when one was made
     (:mod:`eng_crew.triage`): its category and suggested next step are the two
     things that turn "a thing went wrong" into something actionable from a
     phone. Omitted or None, the message is exactly what it was before triage.
+
+    A failed run's message also names its failed tests (``run_id``, else the
+    ticket's latest run), in the room the other lines leave.
     """
     from . import tickets
 
@@ -247,15 +254,45 @@ def compose(ticket: dict, kind: str, reason: str = "",
         from . import triage as triage_mod
 
         lines.append(defang(_one_line(triage_mod.push_line(diagnosis))))
+    last = []
     trailer = TRAILERS.get(kind)
     if trailer:
-        lines.append(trailer.format(id=ticket.get("id")))
-    lines.append(f"<{ticket_link(ticket, cfg)}>")
+        last.append(trailer.format(id=ticket.get("id")))
+    last.append(f"<{ticket_link(ticket, cfg)}>")
+    if kind == RUN_FAILED:
+        room = MAX_MESSAGE_CHARS - len("\n".join([*lines, *last])) - 1
+        block = _failed_block(ticket, run_id, room)
+        if block:
+            lines.append(block)
+    lines += last
 
     return {
         "content": "\n".join(lines),
         "allowed_mentions": {"parse": [], "users": [user_id] if user_id else []},
     }
+
+
+def _failed_block(ticket: dict[str, Any], run_id: int | None, room: int) -> str:
+    """The run's failed tests as a code block of at most ``room`` characters."""
+    try:
+        run = (tracker.get_run_detail(run_id) if run_id
+               else tracker.get_ticket_run(ticket["id"])) or {}
+
+        def inert(text: str) -> str:
+            # A backtick would close the block.
+            return defang(text.replace("`", "'"))
+
+        entries = [{**e, "check": inert(e["check"]), "end": inert(e["end"]),
+                    "names": [inert(n) for n in e["names"]]}
+                   for e in failed_tests.load(run.get("failed_tests"))]
+        room -= len("```\n\n```")
+        # Too little room to say anything useful.
+        if not entries or room < 80:
+            return ""
+        return f"```\n{failed_tests.as_text(entries, room)}\n```"
+    except Exception as exc:
+        log.warning("failed tests not added to the message: %s", redact(exc))
+        return ""
 
 
 @functools.lru_cache(maxsize=1)
@@ -331,11 +368,12 @@ def ticket_event(ticket_id: int, kind: str, reason: str = "",
             # returns now, and the message arrives when the diagnosis does.
             from . import triage as triage_mod
 
-            triage_mod.in_background(_triage_then_post, ticket_id, kind, reason, cfg)
+            triage_mod.in_background(_triage_then_post, ticket_id, kind, reason, cfg,
+                                     run_id)
             return False
         if not enabled(cfg):
             return False
-        return post(compose(ticket, kind, reason, cfg), cfg)
+        return post(compose(ticket, kind, reason, cfg, run_id=run_id), cfg)
     except Exception as exc:                                  # pragma: no cover
         log.warning("discord notification failed: %s", redact(exc, settings))
         return False
@@ -508,7 +546,7 @@ def _triage_wanted(kind: str, settings: Any) -> bool:
 
 
 def _triage_then_post(ticket_id: int, kind: str, reason: str,
-                      settings: Any) -> bool:
+                      settings: Any, run_id: int | None = None) -> bool:
     """On the triage thread: diagnose the ticket, then push with the diagnosis.
 
     A diagnosis that fails still lets the push go out without one.
@@ -519,8 +557,8 @@ def _triage_then_post(ticket_id: int, kind: str, reason: str,
     ticket = tracker.get_backlog_item(ticket_id)
     if not ticket:
         return False
-    return post(compose(ticket, kind, reason, settings, diagnosis=diagnosis),
-                settings)
+    return post(compose(ticket, kind, reason, settings, diagnosis=diagnosis,
+                        run_id=run_id), settings)
 
 
 def _triage(ticket_id: int, kind: str, reason: str,
